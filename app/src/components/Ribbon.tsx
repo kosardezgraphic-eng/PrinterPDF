@@ -23,6 +23,7 @@ import {
   RefreshCw,
   Ruler,
   Search,
+  Grid,
   VectorSquare,
   Maximize2,
   FlipHorizontal2,
@@ -43,8 +44,9 @@ import { SettingsPresetMenu } from './SettingsPresets';
 import { MarginPresetsMenu } from './MarginPresetsMenu';
 import { ShapePicker } from './ShapeControlPanel';
 import { useAppStore, type RibbonTabId } from '../store/useAppStore';
+import { DEFAULT_SHADOW_BALANCE, resolvePageEffects, resolvePageShadowBalance } from '../engine/effectsPipeline';
 import { resolvePrinterMinMargins } from '../engine/sheetInteraction';
-import { getSheetDimensionsMm } from '../engine/layoutEngine';
+import { cellOccurrenceKey, getSheetDimensionsMm } from '../engine/layoutEngine';
 import { t } from '../i18n/translations';
 import { formatLocalizedNumber } from '../i18n/shamsi';
 import {
@@ -85,6 +87,8 @@ export const Ribbon: React.FC<RibbonProps> = ({
     viewMode,
     showRulers,
     snapEnabled,
+    snapToGridEnabled,
+    gridSizeMm,
     smartGuidesEnabled,
     loupeEnabled,
     transparentMode,
@@ -99,7 +103,18 @@ export const Ribbon: React.FC<RibbonProps> = ({
     resetMarginsToPrinter,
     refreshPrinterMargins,
     updateEffects,
+    updateShadowBalance,
+    autoBalanceShadowLighting,
+    setPageShadowBalance,
+    applyEffectsToPages,
+    applyEffectsToCell,
+    resetPageAndCellEffects,
+    activePageId,
+    editScope,
+    setEditScope,
+    activeOccurrenceKey,
     toggleGlobalInvert,
+    toggleMirrorPrint,
     eraseTool,
     eraseBrushMm,
     eraseColor,
@@ -127,6 +142,8 @@ export const Ribbon: React.FC<RibbonProps> = ({
     setViewMode,
     setShowRulers,
     setSnapEnabled,
+    setSnapToGridEnabled,
+    setGridSizeMm,
     setSmartGuidesEnabled,
     setLoupeEnabled,
     setTransparentMode,
@@ -222,9 +239,15 @@ export const Ribbon: React.FC<RibbonProps> = ({
                 >
                   {tab.icon}
                   <span className="sr-only">{tab.label}</span>
-                  {tab.id === 'effects' && effects.invert && (
-                    <span className="h-2 w-2 rounded-full bg-fuchsia-500 dark:bg-fuchsia-400" />
-                  )}
+                  {tab.id === 'effects' &&
+                    (effects.invert ||
+                      effects.shadowBalance?.enabled ||
+                      pages.some((p) => p.overrides?.invert || p.overrides?.shadowBalance?.enabled) ||
+                      Object.values(layout.cellOverrides ?? {}).some(
+                        (ov) => ov.effects?.invert || ov.effects?.shadowBalance?.enabled
+                      )) && (
+                      <span className="h-2 w-2 rounded-full bg-fuchsia-500 dark:bg-fuchsia-400" />
+                    )}
                   {tab.id === 'batch' && (
                     <span className="rounded-full bg-sky-100 px-1.5 text-[10px] text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
                       {batchQueue.length}
@@ -557,212 +580,666 @@ export const Ribbon: React.FC<RibbonProps> = ({
                     <FlipHorizontal2 className="h-3.5 w-3.5" />
                     <span>{lang === 'fa' ? 'راهنمای ۳بعدی دوروی دستی' : '3D Manual Duplex'}</span>
                   </button>
+                  <button
+                    type="button"
+                    data-layout-mirror-toggle
+                    aria-pressed={Boolean(layout.mirrorPrint)}
+                    onClick={() => toggleMirrorPrint()}
+                    className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      layout.mirrorPrint
+                        ? 'border-fuchsia-500 bg-fuchsia-600 text-white'
+                        : 'border-slate-300 bg-white text-slate-700 hover:border-fuchsia-400 hover:bg-fuchsia-50/40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                    }`}
+                  >
+                    <FlipHorizontal2 className="h-3.5 w-3.5" />
+                    <span>{lang === 'fa' ? 'چاپ معکوس آینه‌ای (Mirror)' : 'Mirror Print (Transfer)'}</span>
+                  </button>
                 </div>
               </div>
             </>
           )}
 
           {/* 3. EFFECTS & FILTERS TAB (E1 - E2) */}
-          {activeRibbonTab === 'effects' && (
-            <>
-              {/* E1: Prominent Invert Toggle */}
-              <div className="flex items-center gap-2 border-e border-slate-200 pe-4 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={toggleGlobalInvert}
-                  className={`flex w-full items-center gap-2.5 rounded-xl border px-4 py-2.5 font-bold transition cursor-pointer ${
-                    effects.invert
-                      ? 'border-fuchsia-400 bg-fuchsia-600 text-white shadow-lg shadow-fuchsia-600/30'
-                      : 'border-slate-300 bg-white text-slate-800 hover:border-fuchsia-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-fuchsia-500/50'
+          {activeRibbonTab === 'effects' && (() => {
+            const targetPage =
+              pages.find((p) => p.id === activePageId) ??
+              pages.find((p) => p.isHighlighted) ??
+              pages[0];
+            const highlightedIds = pages.filter((p) => p.isHighlighted).map((p) => p.id);
+            const targetPageIds = highlightedIds.length > 0 ? highlightedIds : targetPage ? [targetPage.id] : [];
+            const isStepAndRepeat = layout.placementMode === 'step-and-repeat';
+            const targetOccKey =
+              targetPage && isStepAndRepeat
+                ? activeOccurrenceKey ?? cellOccurrenceKey(targetPage.id, 'step-and-repeat', 0, 0)
+                : null;
+            const effectMode: 'cell' | 'selected' | 'all' =
+              effects.scope === 'all'
+                ? 'all'
+                : isStepAndRepeat && editScope === 'current' && targetOccKey
+                  ? 'cell'
+                  : 'selected';
+            const activeCellEffects =
+              effectMode === 'cell' && targetOccKey
+                ? layout.cellOverrides?.[targetOccKey]?.effects
+                : undefined;
+            const resolvedFx =
+              targetPage && effectMode !== 'all'
+                ? resolvePageEffects(targetPage, effects, activeCellEffects)
+                : null;
+
+            const shownInvert = resolvedFx ? resolvedFx.effectiveInvert : effects.invert;
+            const shownGrayscale = resolvedFx ? resolvedFx.effectiveGrayscale : effects.grayscale;
+            const shownBlackAndWhite = resolvedFx ? resolvedFx.effectiveBlackAndWhite : effects.blackAndWhite;
+            const shownThreshold = resolvedFx ? resolvedFx.threshold : effects.threshold;
+            const shownBlackText = resolvedFx ? resolvedFx.blackText : effects.blackText;
+            const shownBrightness = resolvedFx ? resolvedFx.brightness : effects.brightness;
+            const shownContrast = resolvedFx ? resolvedFx.contrast : effects.contrast;
+            const shownGamma = resolvedFx ? resolvedFx.gamma : effects.gamma;
+
+            const commitVisualEffect = (
+              patch: Partial<{
+                invert: boolean;
+                grayscale: boolean;
+                blackAndWhite: boolean;
+                threshold: number;
+                blackText: boolean;
+                brightness: number;
+                contrast: number;
+                gamma: number;
+              }>,
+              recordUndo = false
+            ) => {
+              if (effectMode === 'all') {
+                updateEffects(patch, recordUndo);
+                return;
+              }
+              const scopedPatch = {
+                ...(patch.invert !== undefined ? { invert: patch.invert } : {}),
+                ...(patch.grayscale !== undefined ? { grayscale: patch.grayscale } : {}),
+                ...(patch.blackAndWhite !== undefined ? { threshold: patch.blackAndWhite } : {}),
+                ...(patch.threshold !== undefined ? { thresholdValue: patch.threshold } : {}),
+                ...(patch.blackText !== undefined ? { blackText: patch.blackText } : {}),
+                ...(patch.brightness !== undefined ? { brightness: patch.brightness } : {}),
+                ...(patch.contrast !== undefined ? { contrast: patch.contrast } : {}),
+                ...(patch.gamma !== undefined ? { gamma: patch.gamma } : {}),
+              };
+              if (effectMode === 'cell' && targetPage && targetOccKey) {
+                applyEffectsToCell(targetPage.id, targetOccKey, scopedPatch, recordUndo);
+                return;
+              }
+              if (targetPageIds.length > 0) {
+                applyEffectsToPages(targetPageIds, scopedPatch, recordUndo);
+              }
+            };
+
+            const hasPerPageShadow = Boolean(targetPage?.overrides?.shadowBalance);
+            const hasPerCellShadow = Boolean(activeCellEffects?.shadowBalance);
+            const useScopedShadow =
+              effectMode === 'cell' ||
+              hasPerPageShadow ||
+              (effectMode === 'selected' && pages.length > 1);
+            const activeShadow =
+              effectMode === 'cell' && resolvedFx
+                ? resolvedFx.shadowBalance
+                : targetPage && (hasPerPageShadow || (effectMode === 'selected' && pages.length > 1))
+                  ? resolvePageShadowBalance(targetPage, effects)
+                  : { ...DEFAULT_SHADOW_BALANCE, ...(effects.shadowBalance ?? {}) };
+            const targetPageIndex = targetPage ? pages.findIndex((p) => p.id === targetPage.id) + 1 : 0;
+
+            const applyShadowPatch = (
+              patch: Partial<typeof DEFAULT_SHADOW_BALANCE>,
+              recordUndo = false
+            ) => {
+              if (effectMode === 'cell' && targetPage && targetOccKey) {
+                applyEffectsToCell(
+                  targetPage.id,
+                  targetOccKey,
+                  { shadowBalance: { ...activeShadow, ...patch } },
+                  recordUndo
+                );
+                return;
+              }
+              if (effectMode === 'selected' && targetPage && (pages.length > 1 || hasPerPageShadow)) {
+                if (targetPageIds.length > 1 && !hasPerPageShadow) {
+                  applyEffectsToPages(
+                    targetPageIds,
+                    { shadowBalance: { ...activeShadow, ...patch } },
+                    recordUndo
+                  );
+                } else {
+                  setPageShadowBalance(targetPage.id, patch, recordUndo);
+                }
+                return;
+              }
+              updateShadowBalance(patch, recordUndo);
+            };
+
+            return (
+              <>
+                {/* E3: Adaptive Shadow Removal & Illumination Balance for Mobile Document Scans */}
+                <div
+                  data-shadow-balance-panel
+                  className={`flex flex-col gap-2 rounded-xl border p-2.5 ${
+                    panelMode
+                      ? 'border-amber-300/70 bg-amber-50/50 dark:border-amber-500/30 dark:bg-amber-950/20'
+                      : 'min-w-[270px] border-amber-300/70 bg-amber-50/50 dark:border-amber-500/30 dark:bg-amber-950/20'
                   }`}
                 >
-                  <Contrast className="h-5 w-5" />
-                  <div className="text-start leading-tight">
-                    <div className="text-xs font-extrabold">
-                      {lang === 'fa' ? 'معکوس کردن رنگ‌ها (Invert)' : 'Invert Colors (Ctrl+I)'}
-                    </div>
-                    <div className="text-[10px] opacity-80">
-                      {effects.invert
-                        ? lang === 'fa'
-                          ? 'فعال در پیش‌نمایش (GPU)، چاپ و خروجی PDF (Vector)'
-                          : 'Active in Preview, Print & Vector PDF'
-                        : lang === 'fa'
-                          ? 'مناسب اسلایدهای تیره و نقشه‌های نگاتیو'
-                          : 'Ideal for dark slides & blueprints'}
-                    </div>
-                  </div>
-                </button>
-              </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      data-shadow-balance-toggle
+                      aria-pressed={activeShadow.enabled}
+                      onClick={() => {
+                        if (!activeShadow.enabled) {
+                          void autoBalanceShadowLighting(
+                            effectMode === 'cell' && targetPage && targetOccKey
+                              ? { pageId: targetPage.id, occurrenceKey: targetOccKey }
+                              : useScopedShadow && targetPage
+                                ? { pageId: targetPage.id, perPage: true }
+                                : undefined
+                          );
+                        } else {
+                          applyShadowPatch({ enabled: false }, true);
+                        }
+                      }}
+                      className={`flex flex-1 items-center gap-2 rounded-lg border px-3 py-1.5 font-bold transition cursor-pointer ${
+                        activeShadow.enabled
+                          ? 'border-amber-500 bg-amber-500 text-white shadow-sm'
+                          : 'border-amber-300 bg-white text-slate-800 hover:border-amber-400 dark:border-amber-700/60 dark:bg-slate-800 dark:text-slate-100'
+                      }`}
+                    >
+                      <SunMedium className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      <div className="text-start leading-tight">
+                        <div className="text-[11px] font-extrabold">
+                          {lang === 'fa' ? 'حذف سایه و تعادل نور' : 'Shadow & Light Balance'}
+                        </div>
+                        <div className="text-[9.5px] opacity-85">
+                          {activeShadow.enabled
+                            ? activeShadow.auto
+                              ? lang === 'fa'
+                                ? 'تنظیم خودکار فعال (قابل ویرایش)'
+                                : 'Auto-balanced (editable)'
+                              : lang === 'fa'
+                                ? 'ویرایش دستی فعال'
+                                : 'Custom edited'
+                            : lang === 'fa'
+                              ? 'متعادل‌سازی خودکار عکس‌های موبایل'
+                              : 'Auto-fix uneven mobile scan shadows'}
+                        </div>
+                      </div>
+                    </button>
 
-              {/* E2: Grayscale, B&W Threshold, Black Text */}
-              <div className="flex flex-wrap items-center gap-2 border-e border-slate-200 pe-4 dark:border-slate-800">
-                <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={effects.grayscale}
-                    onChange={(e) =>
-                      updateEffects({ grayscale: e.target.checked }, true)
-                    }
-                    className="accent-sky-500"
-                  />
-                  <span>{lang === 'fa' ? 'سیاه‌وسفید (Grayscale)' : 'Grayscale'}</span>
-                </label>
-
-                <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={effects.blackAndWhite}
-                    onChange={(e) =>
-                      updateEffects({ blackAndWhite: e.target.checked }, true)
-                    }
-                    className="accent-sky-500"
-                  />
-                  <span>{lang === 'fa' ? 'آستانه تک‌بیتی (Threshold)' : 'B&W Threshold'}</span>
-                </label>
-
-                {effects.blackAndWhite && (
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="range"
-                      min={30}
-                      max={230}
-                      value={effects.threshold}
-                      onChange={(e) =>
-                        updateEffects({ threshold: Number(e.target.value) })
+                    <button
+                      type="button"
+                      data-shadow-auto-calibrate
+                      title={
+                        lang === 'fa'
+                          ? 'تحلیل خودکار نور از صفحه فعلی'
+                          : 'Auto-analyze lighting from current page'
                       }
-                      className="w-20 accent-sky-500"
-                    />
-                    <span className="w-8 font-mono text-[11px] text-sky-700 dark:text-sky-300">
-                      {effects.threshold}
-                    </span>
+                      onClick={() =>
+                        void autoBalanceShadowLighting(
+                          effectMode === 'cell' && targetPage && targetOccKey
+                            ? { pageId: targetPage.id, occurrenceKey: targetOccKey }
+                            : useScopedShadow && targetPage
+                              ? { pageId: targetPage.id, perPage: true }
+                              : undefined
+                        )
+                      }
+                      className="flex shrink-0 items-center gap-1 rounded-lg border border-amber-400/70 bg-white px-2 py-1.5 text-[10.5px] font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-600/60 dark:bg-slate-800 dark:text-amber-200 dark:hover:bg-amber-900/40 cursor-pointer"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{lang === 'fa' ? 'خودکار' : 'Auto'}</span>
+                    </button>
                   </div>
-                )}
 
-                <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={effects.blackText}
-                    onChange={(e) =>
-                      updateEffects({ blackText: e.target.checked }, true)
-                    }
-                    className="accent-sky-500"
-                  />
-                  <span>{lang === 'fa' ? 'تثبیت متن مشکی (Black Text)' : 'Black Text'}</span>
-                </label>
-              </div>
+                  {activeShadow.enabled && (
+                    <div className="flex flex-col gap-1.5 pt-0.5">
+                      <label className="flex items-center gap-2 text-[10px] text-slate-700 dark:text-slate-200">
+                        <span className="w-20 shrink-0">
+                          {lang === 'fa' ? 'شدت حذف سایه' : 'Balance'}
+                        </span>
+                        <input
+                          aria-label={lang === 'fa' ? 'شدت حذف سایه' : 'Shadow Balance Strength'}
+                          data-shadow-slider="strength"
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={activeShadow.strength}
+                          onChange={(e) =>
+                            applyShadowPatch({
+                              enabled: true,
+                              auto: false,
+                              strength: Number(e.target.value),
+                            })
+                          }
+                          className="min-w-0 flex-1 accent-amber-500"
+                        />
+                        <output className="w-8 shrink-0 text-end font-mono tabular-nums text-amber-700 dark:text-amber-300">
+                          {activeShadow.strength}%
+                        </output>
+                      </label>
 
-              {/* E2: compact icon-led brightness, contrast and gamma sliders */}
-              <div data-icon-effect-sliders className="flex min-w-0 flex-col gap-2 border-e border-slate-200 pe-3 dark:border-slate-800">
-                <label className="flex min-w-0 items-center gap-2 text-[10px] text-slate-700 dark:text-slate-300">
-                  <SunMedium className="h-4 w-4 shrink-0 text-amber-500 dark:text-amber-300" aria-hidden="true" />
-                  <span className="w-16 shrink-0">{lang === 'fa' ? 'روشنایی' : 'Brightness'}</span>
-                  <input
-                    aria-label={lang === 'fa' ? 'روشنایی' : 'Brightness'}
-                    type="range" min={-60} max={60} value={effects.brightness}
-                    onChange={(e) => updateEffects({ brightness: Number(e.target.value) })}
-                    className="min-w-0 flex-1 accent-sky-500"
-                  />
-                  <output className="w-8 shrink-0 text-end font-mono tabular-nums text-sky-700 dark:text-sky-300">{effects.brightness}</output>
-                </label>
-                <label className="flex min-w-0 items-center gap-2 text-[10px] text-slate-700 dark:text-slate-300">
-                  <Contrast className="h-4 w-4 shrink-0 text-violet-500 dark:text-violet-300" aria-hidden="true" />
-                  <span className="w-16 shrink-0">{lang === 'fa' ? 'کنتراست' : 'Contrast'}</span>
-                  <input
-                    aria-label={lang === 'fa' ? 'کنتراست' : 'Contrast'}
-                    type="range" min={-60} max={80} value={effects.contrast}
-                    onChange={(e) => updateEffects({ contrast: Number(e.target.value) })}
-                    className="min-w-0 flex-1 accent-sky-500"
-                  />
-                  <output className="w-8 shrink-0 text-end font-mono tabular-nums text-sky-700 dark:text-sky-300">{effects.contrast}</output>
-                </label>
-                <label className="flex min-w-0 items-center gap-2 text-[10px] text-slate-700 dark:text-slate-300">
-                  <Droplets className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-300" aria-hidden="true" />
-                  <span className="w-16 shrink-0">{lang === 'fa' ? 'گاما' : 'Gamma'}</span>
-                  <input
-                    aria-label={lang === 'fa' ? 'گاما' : 'Gamma'}
-                    type="range" min={0.4} max={2.4} step={0.1} value={effects.gamma}
-                    onChange={(e) => updateEffects({ gamma: Number(e.target.value) })}
-                    className="min-w-0 flex-1 accent-sky-500"
-                  />
-                  <output className="w-8 shrink-0 text-end font-mono tabular-nums text-sky-700 dark:text-sky-300">{effects.gamma.toFixed(1)}</output>
-                </label>
-              </div>
+                      <label className="flex items-center gap-2 text-[10px] text-slate-700 dark:text-slate-200">
+                        <span className="w-20 shrink-0">
+                          {lang === 'fa' ? 'سفیدی کاغذ' : 'White Point'}
+                        </span>
+                        <input
+                          aria-label={lang === 'fa' ? 'سفیدی کاغذ' : 'Paper White Point'}
+                          data-shadow-slider="whitePoint"
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={activeShadow.whitePoint}
+                          onChange={(e) =>
+                            applyShadowPatch({
+                              enabled: true,
+                              auto: false,
+                              whitePoint: Number(e.target.value),
+                            })
+                          }
+                          className="min-w-0 flex-1 accent-amber-500"
+                        />
+                        <output className="w-8 shrink-0 text-end font-mono tabular-nums text-amber-700 dark:text-amber-300">
+                          {activeShadow.whitePoint}%
+                        </output>
+                      </label>
 
-              {/* Scope & Reset */}
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label={lang === 'fa' ? 'دامنه افکت‌ها' : 'Effects scope'}
-                  value={effects.scope}
-                  onChange={(e) =>
-                    updateEffects({ scope: e.target.value as 'all' | 'selected' })
-                  }
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                >
-                  <option value="all">
-                    {lang === 'fa' ? 'اعمال روی کل سند' : 'Apply to Entire Document'}
-                  </option>
-                  <option value="selected">
-                    {lang === 'fa' ? 'فقط صفحات انتخاب‌شده' : 'Selected Pages Only'}
-                  </option>
-                </select>
-                {effects.scope === 'selected' && (() => {
-                  const targetSet = new Set(
-                    effects.targetPageIds !== undefined
-                      ? effects.targetPageIds
-                      : pages.filter((p) => p.isHighlighted).map((p) => p.id)
-                  );
-                  const targetNumbers = pages
-                    .map((p, idx) => (targetSet.has(p.id) ? idx + 1 : -1))
-                    .filter((n) => n > 0);
-                  const highlightedIds = pages.filter((p) => p.isHighlighted).map((p) => p.id);
-                  return (
-                    <div className="flex flex-wrap items-center gap-1.5" data-effects-targets>
-                      <span className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-800 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200">
-                        {targetNumbers.length > 0
-                          ? (lang === 'fa'
-                              ? `صفحات هدف: ${targetNumbers.map((n) => `#${formatLocalizedNumber(n, lang)}`).join('، ')}`
-                              : `Targets: ${targetNumbers.map((n) => `#${n}`).join(', ')}`)
-                          : (lang === 'fa' ? 'هیچ صفحه‌ای هدف نیست' : 'No target pages')}
-                      </span>
-                      <button
-                        type="button"
-                        data-effects-retarget
-                        disabled={highlightedIds.length === 0}
-                        onClick={() => updateEffects({ targetPageIds: highlightedIds }, true)}
-                        className="rounded-lg border border-sky-300 bg-white px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-50 disabled:opacity-40 dark:border-sky-700 dark:bg-slate-800 dark:text-sky-300 dark:hover:bg-slate-700 cursor-pointer"
-                      >
-                        {lang === 'fa' ? 'اعمال روی انتخاب فعلی' : 'Use selected thumbnails'}
-                      </button>
+                      <label className="flex items-center gap-2 text-[10px] text-slate-700 dark:text-slate-200">
+                        <span className="w-20 shrink-0">
+                          {lang === 'fa' ? 'وسعت سایه' : 'Shadow Radius'}
+                        </span>
+                        <input
+                          aria-label={lang === 'fa' ? 'وسعت سایه' : 'Shadow Radius'}
+                          data-shadow-slider="radius"
+                          type="range"
+                          min={4}
+                          max={30}
+                          value={activeShadow.radius}
+                          onChange={(e) =>
+                            applyShadowPatch({
+                              enabled: true,
+                              auto: false,
+                              radius: Number(e.target.value),
+                            })
+                          }
+                          className="min-w-0 flex-1 accent-amber-500"
+                        />
+                        <output className="w-8 shrink-0 text-end font-mono tabular-nums text-amber-700 dark:text-amber-300">
+                          {activeShadow.radius}
+                        </output>
+                      </label>
+
+                      <label className="flex items-center gap-2 text-[10px] text-slate-700 dark:text-slate-200">
+                        <span className="w-20 shrink-0">
+                          {lang === 'fa' ? 'وضوح متن' : 'Text Clarity'}
+                        </span>
+                        <input
+                          aria-label={lang === 'fa' ? 'وضوح متن' : 'Text Clarity'}
+                          data-shadow-slider="textClarity"
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={activeShadow.textClarity}
+                          onChange={(e) =>
+                            applyShadowPatch({
+                              enabled: true,
+                              auto: false,
+                              textClarity: Number(e.target.value),
+                            })
+                          }
+                          className="min-w-0 flex-1 accent-amber-500"
+                        />
+                        <output className="w-8 shrink-0 text-end font-mono tabular-nums text-amber-700 dark:text-amber-300">
+                          {activeShadow.textClarity}%
+                        </output>
+                      </label>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
+                        {targetPage && effectMode !== 'cell' && (
+                          <button
+                            type="button"
+                            data-shadow-per-page-toggle
+                            onClick={() => {
+                              if (hasPerPageShadow) {
+                                setPageShadowBalance(targetPage.id, null, true);
+                              } else {
+                                setPageShadowBalance(targetPage.id, activeShadow, true);
+                              }
+                            }}
+                            className={`rounded border px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                              hasPerPageShadow
+                                ? 'border-sky-500 bg-sky-600 text-white'
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                            }`}
+                          >
+                            {hasPerPageShadow
+                              ? lang === 'fa'
+                                ? `صفحه #${formatLocalizedNumber(targetPageIndex, lang)} اختصاصی (بازگشت به کل)`
+                                : `Page #${targetPageIndex} custom (Use global)`
+                              : lang === 'fa'
+                                ? `ویرایش اختصاصی صفحه #${formatLocalizedNumber(targetPageIndex, lang)}`
+                                : `Customize Page #${targetPageIndex} only`}
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          data-shadow-reset
+                          onClick={() => {
+                            if (effectMode === 'cell' && targetPage && targetOccKey && hasPerCellShadow) {
+                              applyEffectsToCell(targetPage.id, targetOccKey, { shadowBalance: undefined }, true);
+                            } else if (hasPerPageShadow && targetPage) {
+                              setPageShadowBalance(targetPage.id, null, true);
+                            } else {
+                              updateShadowBalance({ ...DEFAULT_SHADOW_BALANCE }, true);
+                            }
+                          }}
+                          className="flex items-center gap-1 rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                        >
+                          <RefreshCw className="h-2.5 w-2.5" aria-hidden="true" />
+                          <span>{lang === 'fa' ? 'بازنشانی' : 'Reset'}</span>
+                        </button>
+                      </div>
                     </div>
-                  );
-                })()}
-                {effects.invert && (
-                  <select
-                    aria-label={lang === 'fa' ? 'روش خروجی PDF برای معکوس رنگ' : 'PDF invert method'}
-                    value={effects.invertPdfStrategy}
-                    onChange={(e) =>
-                      updateEffects({ invertPdfStrategy: e.target.value as 'vector-blend' | 'raster' }, true)
-                    }
-                    className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  )}
+                </div>
+
+                {/* E1: Prominent Invert Toggle */}
+                <div className="flex items-center gap-2 border-e border-slate-200 pe-4 dark:border-slate-800">
+                  <button
+                    type="button"
+                    data-effects-invert-toggle
+                    aria-pressed={shownInvert}
+                    onClick={() => {
+                      if (effectMode === 'all') {
+                        toggleGlobalInvert();
+                      } else {
+                        commitVisualEffect({ invert: !shownInvert }, true);
+                      }
+                    }}
+                    className={`flex w-full items-center gap-2.5 rounded-xl border px-4 py-2.5 font-bold transition cursor-pointer ${
+                      shownInvert
+                        ? 'border-fuchsia-400 bg-fuchsia-600 text-white shadow-lg shadow-fuchsia-600/30'
+                        : 'border-slate-300 bg-white text-slate-800 hover:border-fuchsia-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-fuchsia-500/50'
+                    }`}
                   >
-                    <option value="vector-blend">
-                      {lang === 'fa' ? 'PDF: برداری (Vector)' : 'PDF: Vector Blend'}
+                    <Contrast className="h-5 w-5" />
+                    <div className="text-start leading-tight">
+                      <div className="text-xs font-extrabold">
+                        {lang === 'fa' ? 'معکوس کردن رنگ‌ها (Invert)' : 'Invert Colors (Ctrl+I)'}
+                      </div>
+                      <div className="text-[10px] opacity-80">
+                        {shownInvert
+                          ? lang === 'fa'
+                            ? 'فعال در پیش‌نمایش (GPU)، چاپ و خروجی PDF (Vector)'
+                            : 'Active in Preview, Print & Vector PDF'
+                          : lang === 'fa'
+                            ? 'مناسب اسلایدهای تیره و نقشه‌های نگاتیو'
+                            : 'Ideal for dark slides & blueprints'}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    data-effects-mirror-toggle
+                    aria-pressed={Boolean(layout.mirrorPrint)}
+                    onClick={() => toggleMirrorPrint()}
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 font-bold transition cursor-pointer ${
+                      layout.mirrorPrint
+                        ? 'border-sky-500 bg-sky-600 text-white shadow-sm'
+                        : 'border-slate-300 bg-white text-slate-800 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-sky-500/50'
+                    }`}
+                  >
+                    <FlipHorizontal2 className="h-4 w-4 shrink-0" />
+                    <div className="text-start leading-tight">
+                      <div className="text-xs font-bold whitespace-nowrap">
+                        {lang === 'fa' ? 'چاپ آینه‌ای (Mirror)' : 'Mirror Print'}
+                      </div>
+                      <div className="text-[10px] opacity-80 whitespace-nowrap">
+                        {lang === 'fa' ? 'تی‌شرت، لیوان و ترانسفر' : 'T-shirt, mug & transfer'}
+                      </div>
+                    </div>
+                  </button>
+                </div>
+
+                {/* E2: Grayscale, B&W Threshold, Black Text */}
+                <div className="flex flex-wrap items-center gap-2 border-e border-slate-200 pe-4 dark:border-slate-800">
+                  <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 cursor-pointer">
+                    <input
+                      data-effects-grayscale
+                      type="checkbox"
+                      checked={shownGrayscale}
+                      onChange={(e) => commitVisualEffect({ grayscale: e.target.checked }, true)}
+                      className="accent-sky-500"
+                    />
+                    <span>{lang === 'fa' ? 'سیاه‌وسفید (Grayscale)' : 'Grayscale'}</span>
+                  </label>
+
+                  <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 cursor-pointer">
+                    <input
+                      data-effects-bw
+                      type="checkbox"
+                      checked={shownBlackAndWhite}
+                      onChange={(e) => commitVisualEffect({ blackAndWhite: e.target.checked }, true)}
+                      className="accent-sky-500"
+                    />
+                    <span>{lang === 'fa' ? 'آستانه تک‌بیتی (Threshold)' : 'B&W Threshold'}</span>
+                  </label>
+
+                  {shownBlackAndWhite && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        data-effects-threshold-slider
+                        type="range"
+                        min={30}
+                        max={230}
+                        value={shownThreshold}
+                        onChange={(e) => commitVisualEffect({ threshold: Number(e.target.value) })}
+                        className="w-20 accent-sky-500"
+                      />
+                      <span className="w-8 font-mono text-[11px] text-sky-700 dark:text-sky-300">
+                        {shownThreshold}
+                      </span>
+                    </div>
+                  )}
+
+                  <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 cursor-pointer">
+                    <input
+                      data-effects-black-text
+                      type="checkbox"
+                      checked={shownBlackText}
+                      onChange={(e) => commitVisualEffect({ blackText: e.target.checked }, true)}
+                      className="accent-sky-500"
+                    />
+                    <span>{lang === 'fa' ? 'تثبیت متن مشکی (Black Text)' : 'Black Text'}</span>
+                  </label>
+                </div>
+
+                {/* E2: compact icon-led brightness, contrast and gamma sliders */}
+                <div data-icon-effect-sliders className="flex min-w-0 flex-col gap-2 border-e border-slate-200 pe-3 dark:border-slate-800">
+                  <label className="flex min-w-0 items-center gap-2 text-[10px] text-slate-700 dark:text-slate-300">
+                    <SunMedium className="h-4 w-4 shrink-0 text-amber-500 dark:text-amber-300" aria-hidden="true" />
+                    <span className="w-16 shrink-0">{lang === 'fa' ? 'روشنایی' : 'Brightness'}</span>
+                    <input
+                      aria-label={lang === 'fa' ? 'روشنایی' : 'Brightness'}
+                      data-effects-brightness
+                      type="range"
+                      min={-60}
+                      max={60}
+                      value={shownBrightness}
+                      onChange={(e) => commitVisualEffect({ brightness: Number(e.target.value) })}
+                      className="min-w-0 flex-1 accent-sky-500"
+                    />
+                    <output className="w-8 shrink-0 text-end font-mono tabular-nums text-sky-700 dark:text-sky-300">
+                      {shownBrightness}
+                    </output>
+                  </label>
+                  <label className="flex min-w-0 items-center gap-2 text-[10px] text-slate-700 dark:text-slate-300">
+                    <Contrast className="h-4 w-4 shrink-0 text-violet-500 dark:text-violet-300" aria-hidden="true" />
+                    <span className="w-16 shrink-0">{lang === 'fa' ? 'کنتراست' : 'Contrast'}</span>
+                    <input
+                      aria-label={lang === 'fa' ? 'کنتراست' : 'Contrast'}
+                      data-effects-contrast
+                      type="range"
+                      min={-60}
+                      max={80}
+                      value={shownContrast}
+                      onChange={(e) => commitVisualEffect({ contrast: Number(e.target.value) })}
+                      className="min-w-0 flex-1 accent-sky-500"
+                    />
+                    <output className="w-8 shrink-0 text-end font-mono tabular-nums text-sky-700 dark:text-sky-300">
+                      {shownContrast}
+                    </output>
+                  </label>
+                  <label className="flex min-w-0 items-center gap-2 text-[10px] text-slate-700 dark:text-slate-300">
+                    <Droplets className="h-4 w-4 shrink-0 text-cyan-600 dark:text-cyan-300" aria-hidden="true" />
+                    <span className="w-16 shrink-0">{lang === 'fa' ? 'گاما' : 'Gamma'}</span>
+                    <input
+                      aria-label={lang === 'fa' ? 'گاما' : 'Gamma'}
+                      data-effects-gamma
+                      type="range"
+                      min={0.4}
+                      max={2.4}
+                      step={0.1}
+                      value={shownGamma}
+                      onChange={(e) => commitVisualEffect({ gamma: Number(e.target.value) })}
+                      className="min-w-0 flex-1 accent-sky-500"
+                    />
+                    <output className="w-8 shrink-0 text-end font-mono tabular-nums text-sky-700 dark:text-sky-300">
+                      {shownGamma.toFixed(1)}
+                    </output>
+                  </label>
+                </div>
+
+                {/* Scope & Reset */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    data-effects-scope-select
+                    aria-label={lang === 'fa' ? 'دامنه افکت‌ها' : 'Effects scope'}
+                    value={effectMode}
+                    onChange={(e) => {
+                      const val = e.target.value as 'cell' | 'selected' | 'all';
+                      if (val === 'all') {
+                        updateEffects({ scope: 'all' });
+                      } else if (val === 'cell') {
+                        setEditScope('current');
+                        if (effects.scope === 'all') updateEffects({ scope: 'selected' });
+                      } else {
+                        if (isStepAndRepeat && editScope === 'current') setEditScope('selected');
+                        updateEffects({ scope: 'selected' });
+                      }
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    <option value="selected">
+                      {lang === 'fa' ? 'فقط انتخاب‌شده‌های سایدبار' : 'Selected Pages Only'}
                     </option>
-                    <option value="raster">
-                      {lang === 'fa' ? 'PDF: تصویری (Raster 300 DPI)' : 'PDF: Raster Bake'}
+                    {isStepAndRepeat && (
+                      <option value="cell">
+                        {lang === 'fa' ? 'فقط همین سلول (در تکرار)' : 'This Repeat Cell Only'}
+                      </option>
+                    )}
+                    <option value="all">
+                      {lang === 'fa' ? 'اعمال روی همه' : 'Apply to All'}
                     </option>
                   </select>
-                )}
-                <button
-                  type="button"
-                  onClick={resetEffects}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
-                >
-                  {lang === 'fa' ? 'بازنشانی افکت‌ها' : 'Reset'}
-                </button>
-              </div>
-            </>
-          )}
+                  {isStepAndRepeat && effectMode !== 'all' && (
+                    <button
+                      type="button"
+                      data-effects-cell-scope-toggle
+                      aria-pressed={effectMode === 'cell'}
+                      onClick={() => {
+                        if (effectMode === 'cell') {
+                          setEditScope('selected');
+                        } else {
+                          setEditScope('current');
+                        }
+                      }}
+                      className={`rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                        effectMode === 'cell'
+                          ? 'border-indigo-500 bg-indigo-50 text-indigo-800 dark:border-indigo-500/60 dark:bg-indigo-950/50 dark:text-indigo-200'
+                          : 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-950/50 dark:text-amber-200'
+                      }`}
+                    >
+                      {effectMode === 'cell'
+                        ? lang === 'fa'
+                          ? 'سلول فعلی (تکی)'
+                          : 'This Cell Only'
+                        : lang === 'fa'
+                          ? 'کل سلول‌های تکرار'
+                          : 'All Repeat Cells'}
+                    </button>
+                  )}
+                  {effectMode === 'selected' && (() => {
+                    const targetSet = new Set(
+                      effects.targetPageIds !== undefined ? effects.targetPageIds : highlightedIds
+                    );
+                    const targetNumbers = pages
+                      .map((p, idx) => (targetSet.has(p.id) ? idx + 1 : -1))
+                      .filter((n) => n > 0);
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5" data-effects-targets>
+                        <span className="rounded border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-800 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200">
+                          {targetNumbers.length > 0
+                            ? lang === 'fa'
+                              ? `تصاویر انتخاب‌شده: ${targetNumbers.map((n) => `#${formatLocalizedNumber(n, lang)}`).join('، ')}`
+                              : `Targets: ${targetNumbers.map((n) => `#${n}`).join(', ')}`
+                            : lang === 'fa'
+                              ? 'هیچ صفحه‌ای هدف نیست'
+                              : 'No target pages'}
+                        </span>
+                        <button
+                          type="button"
+                          data-effects-retarget
+                          disabled={highlightedIds.length === 0}
+                          onClick={() => updateEffects({ targetPageIds: highlightedIds }, true)}
+                          className="rounded-lg border border-sky-300 bg-white px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-50 disabled:opacity-40 dark:border-sky-700 dark:bg-slate-800 dark:text-sky-300 dark:hover:bg-slate-700 cursor-pointer"
+                        >
+                          {lang === 'fa' ? 'اعمال روی انتخاب فعلی' : 'Use selected thumbnails'}
+                        </button>
+                      </div>
+                    );
+                  })()}
+                  {shownInvert && (
+                    <select
+                      aria-label={lang === 'fa' ? 'روش خروجی PDF برای معکوس رنگ' : 'PDF invert method'}
+                      value={effects.invertPdfStrategy}
+                      onChange={(e) =>
+                        updateEffects(
+                          { invertPdfStrategy: e.target.value as 'vector-blend' | 'raster' },
+                          true
+                        )
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[11px] text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      <option value="vector-blend">
+                        {lang === 'fa' ? 'PDF: برداری (Vector)' : 'PDF: Vector Blend'}
+                      </option>
+                      <option value="raster">
+                        {lang === 'fa' ? 'PDF: تصویری (Raster 300 DPI)' : 'PDF: Raster Bake'}
+                      </option>
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    data-effects-reset
+                    onClick={() => {
+                      if (effectMode === 'all') {
+                        resetEffects();
+                      } else {
+                        resetPageAndCellEffects(effectMode, targetPageIds, targetOccKey);
+                      }
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    {lang === 'fa' ? 'بازنشانی افکت‌ها' : 'Reset'}
+                  </button>
+                </div>
+              </>
+            );
+          })()}
 
           {/* 4. INSERT TAB: WATERMARK & PAGE/BATES NUMBERING (F1 - F2) */}
           {activeRibbonTab === 'insert' && (
@@ -1171,6 +1648,31 @@ export const Ribbon: React.FC<RibbonProps> = ({
                 <Sparkles className="h-3.5 w-3.5 text-purple-600 dark:text-purple-400" />
                 <span>{lang === 'fa' ? 'خطوط راهنمای بنفش' : 'Purple Smart Guides'}</span>
               </label>
+
+              <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={snapToGridEnabled}
+                    onChange={(e) => setSnapToGridEnabled(e.target.checked)}
+                    className="accent-sky-500"
+                  />
+                  <Grid className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>{lang === 'fa' ? 'چسبندگی به شبکه' : 'Snap to Grid'}</span>
+                </label>
+                <select
+                  aria-label={lang === 'fa' ? 'فاصله خطوط شبکه' : 'Grid spacing'}
+                  value={gridSizeMm}
+                  onChange={(e) => setGridSizeMm(Number(e.target.value))}
+                  className="rounded border border-slate-200 bg-slate-50 px-1 py-0.5 text-[10px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 tabular-nums cursor-pointer"
+                >
+                  {[2, 5, 10, 20].map((size) => (
+                    <option key={size} value={size}>
+                      {size}mm
+                    </option>
+                  ))}
+                </select>
+              </div>
 
               <label
                 className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"

@@ -19,6 +19,7 @@ import {
   Zap,
   Boxes,
   ClipboardPaste,
+  RotateCw,
 } from 'lucide-react';
 import { useAppStore, type CanvasTool, type PageEditScope } from '../store/useAppStore';
 import { VirtualPrinterCard } from './VirtualPrinterCard';
@@ -46,8 +47,9 @@ import {
   sortCellsByLayer,
   convertMmToUnit,
 } from '../engine/layoutEngine';
+import { computePosterMasterSheets } from '../engine/posterTiling';
 import { checkPreflight } from '../engine/preflight';
-import { moveLayoutGuide, resolvePrinterMinMargins } from '../engine/sheetInteraction';
+import { moveLayoutGuide, resolvePrinterMinMargins, snapMmToGrid } from '../engine/sheetInteraction';
 import {
   collectStudioSheetPeers,
   resolveStudioCellAlignTransform,
@@ -93,11 +95,16 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     selectOverlay,
     settings,
     activeSheetIndex,
+    posterPreviewMode,
+    setPosterPreviewMode,
+    activePosterTileIndex,
     previewPageRequest,
     zoomPercent,
     viewMode,
     showRulers,
     snapEnabled,
+    snapToGridEnabled,
+    gridSizeMm,
     smartGuidesEnabled,
     loupeEnabled,
     cornerMagnifierEnabled,
@@ -114,11 +121,16 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     batchQueue,
     canvasTool,
     setCanvasTool,
+    editScope,
+    setEditScope,
+    activeOccurrenceKey: currentOccurrenceKey,
+    setActiveOccurrenceKey: setCurrentOccurrenceKey,
     perspectiveDrafts,
     isApplyingPerspectiveCrop,
     isAutoDetectingPerspective,
     isDeskewing,
     setCropDraft,
+    setCellCropDraft,
     discardCropDrafts,
     setPerspectiveDraft,
     resetPerspectiveDraft,
@@ -127,6 +139,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     applyPerspectiveCrop,
     deskewPages,
     revertPageDeskew,
+    autoBalanceShadowLighting,
     showPreflight,
     setShowPreflight,
     fitPageNonce,
@@ -138,8 +151,11 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     addImageOverlayFiles,
     applyPageGeometry,
     applyAspectRatioCrop,
+    applyAspectRatioCellCrop,
     applyCellTransform,
     resetCellGeometry,
+    rotatePages,
+    rotateCell,
     updateOverlay,
     commitLayoutGuides,
     selectPrinter,
@@ -186,11 +202,9 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     | { sheetIndex: number; kind: 'gutter'; axis: 'horizontal' | 'vertical'; index: number }
     | null
   >(null);
-  const [editScope, setEditScope] = useState<PageEditScope>('current');
   const [studioAlignRef, setStudioAlignRef] = useState<AlignReferenceMode>('sheet');
   const [studioAlignPeerId, setStudioAlignPeerId] = useState<string>('all');
   const [currentEditPageId, setCurrentEditPageId] = useState<string | null>(null);
-  const [currentOccurrenceKey, setCurrentOccurrenceKey] = useState<string | null>(null);
   const [activeGuideSheet, setActiveGuideSheet] = useState<number | null>(null);
   const [previewOnlyPageId, setPreviewOnlyPageId] = useState<string | null>(null);
   const [navigationTarget, setNavigationTarget] = useState<{pageId: string; sheetIndex: number; previewOnly: boolean} | null>(null);
@@ -243,12 +257,40 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     [isCropOrPersp, pages]
   );
 
-  const outputSheets = useMemo(() => computeImpositionSheets(displayPages, layout), [displayPages, layout]);
+  const displayLayout = useMemo(() => {
+    if (!isCropOrPersp || !layout.cellOverrides) return layout;
+    let changed = false;
+    const stripped: NonNullable<LayoutSettings['cellOverrides']> = {};
+    for (const [k, ov] of Object.entries(layout.cellOverrides)) {
+      if (ov.cropBoxMm) {
+        changed = true;
+        stripped[k] = { ...ov, cropBoxMm: undefined };
+      } else {
+        stripped[k] = ov;
+      }
+    }
+    return changed ? { ...layout, cellOverrides: stripped } : layout;
+  }, [isCropOrPersp, layout]);
+
+  const outputSheets = useMemo(() => computeImpositionSheets(displayPages, displayLayout), [displayPages, displayLayout]);
   const previewOnlyPage = displayPages.find(page => page.id === previewOnlyPageId && !page.selectedForPrint);
+  const isPosterMode = !previewOnlyPage && !layout.booklet?.enabled && Boolean(layout.poster?.enabled);
+  const isPosterMasterMode = isPosterMode && posterPreviewMode === 'master';
+  const posterMasterSheets = useMemo(
+    () =>
+      isPosterMasterMode
+        ? computePosterMasterSheets(
+            displayPages.filter((p) => p.selectedForPrint),
+            layout
+          )
+        : [],
+    [isPosterMasterMode, displayPages, layout]
+  );
   // The imposition engine keeps an empty back side when duplex output has an odd
   // number of sides. That blank side is required in the print PDF, but it is not
   // an editable/visible page in the workspace preview.
   const sheets = useMemo(() => {
+    if (isPosterMasterMode) return posterMasterSheets;
     const computed = previewOnlyPage
       ? computeImpositionSheets([{ ...previewOnlyPage, selectedForPrint: true }], { ...layout, duplexMode: 'none' })
       : outputSheets;
@@ -258,7 +300,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     const isPrintPaddingBackSide =
       last.side === 'back' && last.cells.every(cell => cell.page === null);
     return isPrintPaddingBackSide ? computed.slice(0, -1) : computed;
-  }, [previewOnlyPage, layout, outputSheets]);
+  }, [isPosterMasterMode, posterMasterSheets, previewOnlyPage, layout, outputSheets]);
   const pageNumbers = useMemo(() => new Map(pages.map((page, index) => [page.id, index + 1])), [pages]);
   const textEditing = useAppStore(s => !!s.textEdit || s.overlays.some(o=>o.id===s.selectedOverlayId && (o.kind==='numbering'||o.kind==='image')));
   // The eraser paints on the overlay layer, and that layer only accepts the pointer in the move tool — arming
@@ -271,7 +313,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     if (!selectedOverlayId) return;
     const dismiss = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (!target?.closest('[data-overlay-id],[data-text-control-panel],[data-shape-control-panel],[data-tool-panel],[data-top-tool-ribbon],[data-page-context-menu],[data-studio-align-bar]')) selectOverlay(null);
+      if (!target?.closest('[data-overlay-id],[data-overlay-group-box],[data-image-context-menu],[data-text-control-panel],[data-shape-control-panel],[data-tool-panel],[data-top-tool-ribbon],[data-page-context-menu],[data-studio-align-bar]')) selectOverlay(null);
     };
     document.addEventListener('pointerdown', dismiss, true);
     return () => document.removeEventListener('pointerdown', dismiss, true);
@@ -368,16 +410,21 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
 
   useEffect(() => {
     if (!currentOccurrenceKey) return;
-    // Dismiss only the canvas handles; thumbnail multi-selection remains intact.
+    // Dismiss only the canvas handles; thumbnail multi-selection and toolbar interactions remain intact.
     const dismiss = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null;
       const cell = target?.closest<HTMLElement>('[data-occurrence-key]');
-      if (cell?.dataset.occurrenceKey === currentOccurrenceKey || target?.closest('[data-layer-menu]')) return;
+      if (
+        cell?.dataset.occurrenceKey === currentOccurrenceKey ||
+        target?.closest('[data-layer-menu], [data-studio-toolbar], .psp-tool-panel-ribbon, [data-tool-panel]')
+      ) {
+        return;
+      }
       setCurrentOccurrenceKey(null);
     };
     document.addEventListener('pointerdown', dismiss, true);
     return () => document.removeEventListener('pointerdown', dismiss, true);
-  }, [currentOccurrenceKey]);
+  }, [currentOccurrenceKey, setCurrentOccurrenceKey]);
 
   useEffect(() => {
     if (!sheetContextMenu) return;
@@ -462,7 +509,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
   const fitPage = () => {
     const viewport = viewportRef.current;
     const sheet = sheets[safeSheetIdx];
-    if (!viewport || !sheet) return;
+    if (!viewport || !sheet || viewport.clientWidth <= 0 || viewport.clientHeight <= 0) return;
     setZoomPercent(fitPageZoom(viewport.clientWidth, viewport.clientHeight, sheet.widthMm, sheet.heightMm, showRulers));
     setPan({ x: 0, y: 0 });
   };
@@ -472,6 +519,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
   }, [fitPageNonce]);
 
   const renderSingleSheet = (sheetSide: ComputedSheetSide, idxInList: number) => {
+    const isPosterMasterSheet = Boolean(sheetSide.cells[0]?.posterMaster);
     const widthPx = Math.round(sheetSide.widthMm * basePxPerMm);
     const heightPx = Math.round(sheetSide.heightMm * basePxPerMm);
     const bookletCells = layout.booklet?.enabled
@@ -547,6 +595,32 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
             {tr.preview.sheet}{' '}
             {formatLocalizedNumber(sheetSide.sheetNumber, lang)}
           </span>
+          {sheetSide.cells[0]?.posterMaster && (
+            <>
+              <span>•</span>
+              <span
+                data-poster-master-badge
+                className="font-mono text-indigo-700 dark:text-indigo-300 tabular-nums"
+              >
+                {lang === 'fa'
+                  ? `کل پوستر · ${formatLocalizedNumber(sheetSide.cells[0].posterMaster.rows, lang)}×${formatLocalizedNumber(sheetSide.cells[0].posterMaster.cols, lang)} برگه ${sheetSide.cells[0].posterMaster.paperSizeLabel}`
+                  : `Master Poster · ${sheetSide.cells[0].posterMaster.rows}×${sheetSide.cells[0].posterMaster.cols} sheets (${sheetSide.cells[0].posterMaster.paperSizeLabel})`}
+              </span>
+            </>
+          )}
+          {sheetSide.cells[0]?.posterTile && (
+            <>
+              <span>•</span>
+              <span
+                data-poster-sheet-badge
+                className="font-mono text-indigo-700 dark:text-indigo-300 tabular-nums"
+              >
+                {lang === 'fa'
+                  ? `پازل ردیف ${formatLocalizedNumber(sheetSide.cells[0].posterTile.row, lang)} · ستون ${formatLocalizedNumber(sheetSide.cells[0].posterTile.col, lang)} (${formatLocalizedNumber(sheetSide.cells[0].posterTile.rows, lang)}×${formatLocalizedNumber(sheetSide.cells[0].posterTile.cols, lang)})`
+                  : `Poster R${sheetSide.cells[0].posterTile.row}-C${sheetSide.cells[0].posterTile.col} (${sheetSide.cells[0].posterTile.rows}×${sheetSide.cells[0].posterTile.cols})`}
+              </span>
+            </>
+          )}
           <span>•</span>
           <span
             className={
@@ -567,6 +641,17 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
             {convertMmToUnit(sheetSide.widthMm, settings.unit)}×
             {convertMmToUnit(sheetSide.heightMm, settings.unit)} {settings.unit}
           </span>
+          {layout.mirrorPrint && (
+            <>
+              <span>•</span>
+              <span
+                data-sheet-mirror-badge
+                className="font-semibold text-fuchsia-700 dark:text-fuchsia-300"
+              >
+                {lang === 'fa' ? 'چاپ آینه‌ای' : 'Mirror'}
+              </span>
+            </>
+          )}
         </div>
 
         {/* Rulers use a left/top origin even in RTL, matching the sheet coordinates. */}
@@ -585,7 +670,12 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 e.preventDefault(); e.stopPropagation();
                 e.dataTransfer.dropEffect = 'copy';
                 const rect = e.currentTarget.getBoundingClientRect();
-                movePictureHint(sheetSide.sideIndex - 1, (e.clientX - rect.left) / rect.width * 100, (e.clientY - rect.top) / rect.height * 100);
+                const dropRatioX = (e.clientX - rect.left) / rect.width;
+                movePictureHint(
+                  sheetSide.sideIndex - 1,
+                  (layout.mirrorPrint ? 1 - dropRatioX : dropRatioX) * 100,
+                  ((e.clientY - rect.top) / rect.height) * 100
+                );
                 // Which sheet is hovered changes when the drag crosses into it, and not before.
                 setPictureDropSheet(current => (current === sheetSide.sideIndex - 1 ? current : sheetSide.sideIndex - 1));
               }}
@@ -606,7 +696,8 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 if (others.length) void importFiles(others);
                 if (!images.length) return;
                 const rect = e.currentTarget.getBoundingClientRect();
-                const xMm = (e.clientX - rect.left) / rect.width * sheetSide.widthMm;
+                const dropRatioX = (e.clientX - rect.left) / rect.width;
+                const xMm = (layout.mirrorPrint ? 1 - dropRatioX : dropRatioX) * sheetSide.widthMm;
                 const yMm = (e.clientY - rect.top) / rect.height * sheetSide.heightMm;
                 void addImageOverlayFiles(images, sheetSide, { xMm, yMm });
               }}
@@ -663,10 +754,54 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 pxPerMm={basePxPerMm}
                 unit={settings.unit}
                 snapEnabled={snapEnabled}
+                snapToGridEnabled={snapToGridEnabled}
+                gridSizeMm={gridSizeMm}
                 smartGuidesEnabled={smartGuidesEnabled}
+                mirrorPrint={Boolean(layout.mirrorPrint)}
               >
+              {/* Non-printing Workspace Alignment Grid */}
+              {snapToGridEnabled && gridSizeMm > 0 && !isPosterMasterSheet && (() => {
+                const patternId = `ps-grid-${sheetSide.sideIndex}`;
+                const majorPatternId = `ps-grid-major-${sheetSide.sideIndex}`;
+                const majorStep = gridSizeMm >= 10 ? gridSizeMm * 2 : gridSizeMm * 5;
+                return (
+                  <svg
+                    data-workspace-grid
+                    data-grid-size-mm={gridSizeMm}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 z-[13]"
+                    width="100%"
+                    height="100%"
+                    viewBox={`0 0 ${sheetSide.widthMm} ${sheetSide.heightMm}`}
+                    preserveAspectRatio="none"
+                  >
+                    <defs>
+                      <pattern id={patternId} width={gridSizeMm} height={gridSizeMm} patternUnits="userSpaceOnUse">
+                        <path
+                          d={`M ${gridSizeMm} 0 L 0 0 0 ${gridSizeMm}`}
+                          fill="none"
+                          stroke="rgba(14, 165, 233, 0.24)"
+                          strokeWidth="1"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      </pattern>
+                      <pattern id={majorPatternId} width={majorStep} height={majorStep} patternUnits="userSpaceOnUse">
+                        <rect width={majorStep} height={majorStep} fill={`url(#${patternId})`} />
+                        <path
+                          d={`M ${majorStep} 0 L 0 0 0 ${majorStep}`}
+                          fill="none"
+                          stroke="rgba(2, 132, 199, 0.38)"
+                          strokeWidth="1"
+                          vectorEffect="non-scaling-stroke"
+                        />
+                      </pattern>
+                    </defs>
+                    <rect width={sheetSide.widthMm} height={sheetSide.heightMm} fill={`url(#${majorPatternId})`} />
+                  </svg>
+                );
+              })()}
               {/* Fixed hardware printable boundary from the selected printer driver (cannot shrink outward past this). */}
-              {minMargins && (minMargins.top > 0 || minMargins.right > 0 || minMargins.bottom > 0 || minMargins.left > 0) && (
+              {!isPosterMasterSheet && minMargins && (minMargins.top > 0 || minMargins.right > 0 || minMargins.bottom > 0 || minMargins.left > 0) && (
                 <div
                   data-printer-min-margins
                   aria-hidden="true"
@@ -681,6 +816,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
               )}
 
               {/* The shaded area is the configured layout margin, rendered with the same gray hatched style as the spine guide. */}
+              {!isPosterMasterSheet && (
               <div data-layout-margin-shading aria-label={lang === 'fa' ? 'حاشیه تنظیم‌شدهٔ چیدمان' : 'Configured layout margin'}
                 className="pointer-events-none absolute inset-0 z-10">
                 <div
@@ -718,9 +854,10 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 <div style={{left:marginLeftMm*basePxPerMm,top:marginTopMm*basePxPerMm,right:marginRightMm*basePxPerMm,bottom:marginBottomMm*basePxPerMm}}
                   className="absolute border border-dashed border-slate-500/70" />
               </div>
+              )}
 
               {/* Preview-only direct margin drag bands styled & operated identically to the spine guide (gray hatched, col/row-resize cursor, no circles). */}
-              {!previewOnlyPage && (
+              {!previewOnlyPage && !isPosterMasterSheet && (
                 <>
                   {(['left', 'right', 'top', 'bottom'] as const).map((side) => {
                     const isHorizontal = side === 'left' || side === 'right';
@@ -776,7 +913,15 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                           ...base,
                           marginsMm: getEffectiveSideMarginsMm(base, sheetSide.side),
                         };
-                        const moved = moveLayoutGuide(effectiveBase, sheetSide, { type: 'margin', side }, dxMm, dyMm, sideMinMargins);
+                        const moved = moveLayoutGuide(
+                          effectiveBase,
+                          sheetSide,
+                          { type: 'margin', side },
+                          dxMm,
+                          dyMm,
+                          sideMinMargins,
+                          snapToGridEnabled && gridSizeMm > 0 ? { snapToGridMm: gridSizeMm } : undefined,
+                        );
                         return Math.round(moved.marginsMm[side] * 10) / 10;
                       }
                       const effectiveBaseMargins = getEffectiveSideMarginsMm(base, sheetSide.side);
@@ -791,7 +936,11 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                             : side === 'top'
                               ? Math.max(minMargin, sheetSide.heightMm - effectiveBaseMargins.bottom - 10)
                               : Math.max(minMargin, sheetSide.heightMm - effectiveBaseMargins.top - 10);
-                      return Math.round(Math.max(minMargin, Math.min(maxMargin, startMargin + deltaMm)) * 10) / 10;
+                      const rawMargin = Math.max(minMargin, Math.min(maxMargin, startMargin + deltaMm));
+                      const nextMargin = snapToGridEnabled && gridSizeMm > 0
+                        ? snapMmToGrid(rawMargin, gridSizeMm, minMargin, maxMargin)
+                        : rawMargin;
+                      return Math.round(nextMargin * 10) / 10;
                     };
                     const isDraggingThisBand =
                       activeBandDrag?.sheetIndex === sheetSide.sideIndex - 1 &&
@@ -899,7 +1048,9 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                     event.preventDefault();
                     event.stopPropagation();
                     const deltaMm = ((event.clientX - dragState.startX) / Math.max(0.01, basePxPerMm)) * dragState.sign;
-                    const nextWidth = Math.round(Math.max(0, Math.min(30, dragState.startWidthMm + deltaMm * 2)) * 10) / 10;
+                    const rawWidth = Math.max(0, Math.min(30, dragState.startWidthMm + deltaMm * 2));
+                    const snappedWidth = snapToGridEnabled && gridSizeMm > 0 ? snapMmToGrid(rawWidth, gridSizeMm, 0, 30) : rawWidth;
+                    const nextWidth = Math.round(snappedWidth * 10) / 10;
                     setDraftLayout({
                       ...dragState.baseLayout,
                       booklet: { ...dragState.baseLayout.booklet, spineWidthMm: nextWidth },
@@ -916,7 +1067,9 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                     setDraftLayout(null);
                     if (!dragState.baseLayout.booklet?.enabled) return;
                     const deltaMm = ((event.clientX - dragState.startX) / Math.max(0.01, basePxPerMm)) * dragState.sign;
-                    const nextWidth = Math.round(Math.max(0, Math.min(30, dragState.startWidthMm + deltaMm * 2)) * 10) / 10;
+                    const rawWidth = Math.max(0, Math.min(30, dragState.startWidthMm + deltaMm * 2));
+                    const snappedWidth = snapToGridEnabled && gridSizeMm > 0 ? snapMmToGrid(rawWidth, gridSizeMm, 0, 30) : rawWidth;
+                    const nextWidth = Math.round(snappedWidth * 10) / 10;
                     if (nextWidth !== dragState.baseLayout.booklet.spineWidthMm) {
                       commitLayoutGuides({ booklet: { ...dragState.baseLayout.booklet, spineWidthMm: nextWidth } });
                     }
@@ -942,7 +1095,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
               )}
 
               {/* Preview-only direct matrix gutter drag bands matching the booklet spine style (centered full-gap hatched bands). */}
-              {!previewOnlyPage && !layout.booklet?.enabled && !layout.customCells?.length && activeGuideSheet !== sheetSide.sideIndex - 1 && (() => {
+              {!previewOnlyPage && !layout.booklet?.enabled && !layout.poster?.enabled && !layout.customCells?.length && activeGuideSheet !== sheetSide.sideIndex - 1 && (() => {
                 const matrixCols = Math.max(1, Math.min(100, Math.floor(layout.cols)));
                 const matrixRows = Math.max(1, Math.min(100, Math.floor(layout.rows)));
                 const hGutterMm = Math.max(0, layout.horizontalGutterMm);
@@ -971,6 +1124,8 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                     { type: 'gutter', axis: dragState.axis, index: dragState.index, edge: dragState.edge },
                     dxMm,
                     dyMm,
+                    undefined,
+                    snapToGridEnabled && gridSizeMm > 0 ? { snapToGridMm: gridSizeMm } : undefined,
                   );
                   const key = dragState.axis === 'horizontal' ? 'horizontalGutterMm' : 'verticalGutterMm';
                   return Math.round(moved[key] * 10) / 10;
@@ -1105,6 +1260,11 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 });
               })()}
 
+              <div
+                data-mirror-preview={layout.mirrorPrint ? 'true' : 'false'}
+                className="pointer-events-none absolute inset-0"
+                style={layout.mirrorPrint ? { transform: 'scaleX(-1)' } : undefined}
+              >
               {/* Transparent Mode Back-Side Ghost Overlay (J2) */}
               {pairedBackSide &&
                 pairedBackSide.cells.map((backCell) => {
@@ -1171,6 +1331,165 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                       setActiveSheetIndex(sheetSide.sideIndex - 1);
                       focusPageFromPreview(id, preserveSelection, occurrenceKey);
                     }} />}
+
+                    {cell.posterTile && (() => {
+                      const tile = cell.posterTile;
+                      const boxLeft = (cell.clipBoxMm?.x ?? cell.cellXMm) * basePxPerMm;
+                      const boxTop = (cell.clipBoxMm?.y ?? cell.cellYMm) * basePxPerMm;
+                      const boxW = (cell.clipBoxMm?.width ?? cell.cellWidthMm) * basePxPerMm;
+                      const boxH = (cell.clipBoxMm?.height ?? cell.cellHeightMm) * basePxPerMm;
+                      const ovL = tile.overlapEdgesMm.left * basePxPerMm;
+                      const ovR = tile.overlapEdgesMm.right * basePxPerMm;
+                      const ovT = tile.overlapEdgesMm.top * basePxPerMm;
+                      const ovB = tile.overlapEdgesMm.bottom * basePxPerMm;
+                      return (
+                        <div
+                          data-poster-tile-overlay={`${tile.row}-${tile.col}`}
+                          style={{ left: boxLeft, top: boxTop, width: boxW, height: boxH }}
+                          className="pointer-events-none absolute z-[15]"
+                        >
+                          {tile.showCutMarks && (
+                            <>
+                              <span className="absolute -top-2 -left-2 h-2 w-2 border-r border-b border-slate-800 dark:border-slate-200" />
+                              <span className="absolute -top-2 -right-2 h-2 w-2 border-l border-b border-slate-800 dark:border-slate-200" />
+                              <span className="absolute -bottom-2 -left-2 h-2 w-2 border-r border-t border-slate-800 dark:border-slate-200" />
+                              <span className="absolute -bottom-2 -right-2 h-2 w-2 border-l border-t border-slate-800 dark:border-slate-200" />
+                            </>
+                          )}
+                          {tile.showCutMarks && ovL > 0 && (
+                            <div
+                              style={{ left: 0, top: 0, bottom: 0, width: ovL }}
+                              className="absolute border-r border-dashed border-sky-600/80 bg-sky-500/10"
+                            />
+                          )}
+                          {tile.showCutMarks && ovR > 0 && (
+                            <div
+                              style={{ right: 0, top: 0, bottom: 0, width: ovR }}
+                              className="absolute border-l border-dashed border-sky-600/80 bg-sky-500/10"
+                            />
+                          )}
+                          {tile.showCutMarks && ovT > 0 && (
+                            <div
+                              style={{ left: 0, right: 0, top: 0, height: ovT }}
+                              className="absolute border-b border-dashed border-sky-600/80 bg-sky-500/10"
+                            />
+                          )}
+                          {tile.showCutMarks && ovB > 0 && (
+                            <div
+                              style={{ left: 0, right: 0, bottom: 0, height: ovB }}
+                              className="absolute border-t border-dashed border-sky-600/80 bg-sky-500/10"
+                            />
+                          )}
+                          {tile.showTileLabels && (
+                            <span
+                              data-poster-tile-label
+                              dir="ltr"
+                              style={{ top: marginTopMm >= 5 ? -14 : 4, left: 4 }}
+                              className="absolute rounded bg-slate-900/85 px-1.5 py-0.5 font-mono text-[9px] font-bold text-white shadow-xs tabular-nums"
+                            >
+                              R{tile.row}-C{tile.col} ({tile.rows}×{tile.cols})
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {cell.posterMaster && (() => {
+                      const pm = cell.posterMaster;
+                      const tiles: Array<{ r: number; c: number; x: number; y: number; w: number; h: number; idx: number }> = [];
+                      for (let r = 0; r < pm.rows; r++) {
+                        for (let c = 0; c < pm.cols; c++) {
+                          tiles.push({
+                            r,
+                            c,
+                            x: c * pm.stepXMm * basePxPerMm,
+                            y: r * pm.stepYMm * basePxPerMm,
+                            w: pm.printableWidthMm * basePxPerMm,
+                            h: pm.printableHeightMm * basePxPerMm,
+                            idx: r * pm.cols + c,
+                          });
+                        }
+                      }
+                      const activeTileIdx = Math.min(Math.max(0, activePosterTileIndex), Math.max(0, tiles.length - 1));
+                      const showAllLabels = pm.showTileLabels && pm.rows * pm.cols <= 64;
+
+                      return (
+                        <div
+                          data-poster-master-grid={`${pm.rows}x${pm.cols}`}
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 z-[15]"
+                        >
+                          {pm.overlapMm > 0 && Array.from({ length: Math.max(0, pm.cols - 1) }).map((_, c) => (
+                            <div
+                              key={`ov-col-${c}`}
+                              data-poster-overlap-band={`col-${c + 1}`}
+                              style={{
+                                left: (c + 1) * pm.stepXMm * basePxPerMm,
+                                width: pm.overlapMm * basePxPerMm,
+                                top: 0,
+                                bottom: 0,
+                              }}
+                              className="absolute border-x border-dashed border-sky-500/60 bg-sky-500/12"
+                            />
+                          ))}
+                          {pm.overlapMm > 0 && Array.from({ length: Math.max(0, pm.rows - 1) }).map((_, r) => (
+                            <div
+                              key={`ov-row-${r}`}
+                              data-poster-overlap-band={`row-${r + 1}`}
+                              style={{
+                                top: (r + 1) * pm.stepYMm * basePxPerMm,
+                                height: pm.overlapMm * basePxPerMm,
+                                left: 0,
+                                right: 0,
+                              }}
+                              className="absolute border-y border-dashed border-sky-500/60 bg-sky-500/12"
+                            />
+                          ))}
+                          {tiles.map((tTile) => {
+                            const isHighlightedTile = tTile.idx === activeTileIdx;
+                            return (
+                              <div
+                                key={`tile-${tTile.r}-${tTile.c}`}
+                                data-poster-master-tile={`${tTile.r + 1}-${tTile.c + 1}`}
+                                style={{
+                                  left: tTile.x,
+                                  top: tTile.y,
+                                  width: tTile.w,
+                                  height: tTile.h,
+                                }}
+                                className={`absolute ${
+                                  isHighlightedTile
+                                    ? 'border-2 border-indigo-600/85 bg-indigo-500/5 dark:border-indigo-400/90'
+                                    : 'border border-dashed border-slate-700/55 dark:border-slate-300/50'
+                                }`}
+                              >
+                                {pm.showCutMarks && (
+                                  <>
+                                    <span className="absolute top-0 left-0 h-2 w-2 border-r border-b border-slate-900/75 dark:border-white/75" />
+                                    <span className="absolute top-0 right-0 h-2 w-2 border-l border-b border-slate-900/75 dark:border-white/75" />
+                                    <span className="absolute bottom-0 left-0 h-2 w-2 border-r border-t border-slate-900/75 dark:border-white/75" />
+                                    <span className="absolute bottom-0 right-0 h-2 w-2 border-l border-t border-slate-900/75 dark:border-white/75" />
+                                  </>
+                                )}
+                                {showAllLabels && (
+                                  <span
+                                    data-poster-master-tile-label={`${tTile.r + 1}-${tTile.c + 1}`}
+                                    dir="ltr"
+                                    className={`absolute top-1 left-1 rounded px-1 py-0.5 font-mono text-[9px] font-bold shadow-xs tabular-nums ${
+                                      isHighlightedTile
+                                        ? 'bg-indigo-600 text-white'
+                                        : 'bg-slate-900/75 text-white'
+                                    }`}
+                                  >
+                                    R{tTile.r + 1}-C{tTile.c + 1}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </React.Fragment>
                 );
               })}
@@ -1249,8 +1568,10 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                   </span>
                 </div>
               )}
+              </div>
 
               {(canvasTool === 'layout' || canvasTool === 'move') && activeGuideSheet === sheetSide.sideIndex - 1 && !previewOnlyPage && <LayoutGuides sheet={sheetSide} layout={layout} pxPerMm={basePxPerMm} spaceDown={spaceDown} language={lang} unit={settings.unit} minMargins={minMargins}
+                snapToGridEnabled={snapToGridEnabled} gridSizeMm={gridSizeMm}
                 onDraft={setDraftLayout} onCommit={next => commitLayoutGuides(next.booklet?.enabled ? { marginsMm: next.marginsMm, booklet: next.booklet } : { marginsMm:next.marginsMm, horizontalGutterMm:next.horizontalGutterMm, verticalGutterMm:next.verticalGutterMm })} />}
               {canvasTool === 'measure' && <MeasurementTool sheet={sheetSide} unit={settings.unit} language={lang} spaceDown={spaceDown} />}
               <UserGuideLines />
@@ -1372,7 +1693,10 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
 
       {/* Slim Contextual Sheet Navigation & Active Crop/Geometry Strip */}
       {sheets.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/90 bg-white/80 px-3 py-1 text-xs text-slate-700 backdrop-blur-xs dark:border-slate-800/80 dark:bg-slate-900/70 dark:text-slate-200">
+        <div
+          data-studio-toolbar
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/90 bg-white/80 px-3 py-1 text-xs text-slate-700 backdrop-blur-xs dark:border-slate-800/80 dark:bg-slate-900/70 dark:text-slate-200"
+        >
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -1401,6 +1725,58 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
             >
               <ChevronLeft className="h-3.5 w-3.5" />
             </button>
+
+            {isPosterMode && (
+              <div
+                data-poster-view-switch
+                className="ms-2 flex items-center rounded border border-indigo-200 bg-indigo-50/70 p-0.5 dark:border-indigo-700/60 dark:bg-indigo-950/40"
+              >
+                <button
+                  type="button"
+                  data-poster-view-toggle="master"
+                  aria-pressed={posterPreviewMode === 'master'}
+                  onClick={() => {
+                    if (posterPreviewMode === 'master') return;
+                    const activeTileSheet = outputSheets[safeSheetIdx];
+                    const pageId = activeTileSheet?.cells[0]?.page?.id;
+                    const activePages = displayPages.filter((p) => p.selectedForPrint);
+                    const masterIdx = pageId ? Math.max(0, activePages.findIndex((p) => p.id === pageId)) : 0;
+                    setPosterPreviewMode('master');
+                    setActiveSheetIndex(masterIdx);
+                  }}
+                  className={`cursor-pointer rounded px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                    posterPreviewMode === 'master'
+                      ? 'bg-white text-indigo-700 shadow-xs dark:bg-indigo-600 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                  }`}
+                >
+                  {lang === 'fa' ? 'کل شیت (ویرایش تصویر)' : 'Full Poster (Edit)'}
+                </button>
+                <button
+                  type="button"
+                  data-poster-view-toggle="tiles"
+                  aria-pressed={posterPreviewMode === 'tiles'}
+                  onClick={() => {
+                    if (posterPreviewMode === 'tiles') return;
+                    const masterSheet = posterMasterSheets[safeSheetIdx];
+                    const pageId = masterSheet?.cells[0]?.page?.id;
+                    const firstTileIdx = pageId
+                      ? Math.max(0, outputSheets.findIndex((s) => s.cells[0]?.page?.id === pageId))
+                      : 0;
+                    const tileOffset = Math.max(0, activePosterTileIndex);
+                    setPosterPreviewMode('tiles');
+                    setActiveSheetIndex(Math.min(Math.max(0, outputSheets.length - 1), firstTileIdx + tileOffset));
+                  }}
+                  className={`cursor-pointer rounded px-2 py-0.5 text-[10.5px] font-semibold transition-colors ${
+                    posterPreviewMode === 'tiles'
+                      ? 'bg-white text-indigo-700 shadow-xs dark:bg-indigo-600 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                  }`}
+                >
+                  {lang === 'fa' ? 'برگه به برگه (چاپ)' : 'Tile Sheets'}
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-[11px]">
@@ -1422,19 +1798,42 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
             <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300">
               <span>{lang === 'fa' ? 'اعمال روی:' : 'Apply to:'}</span>
               <select
+                data-edit-scope-select
                 value={editScope}
                 onChange={(e) => setEditScope(e.target.value as PageEditScope)}
                 className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               >
                 <option value="current">
-                  {canvasTool === 'crop'
-                    ? (lang === 'fa' ? 'این صفحه (همه تکرارها)' : 'This page (all repeats)')
-                    : (lang === 'fa' ? 'فقط این خانه' : 'This cell')}
+                  {layout.placementMode === 'step-and-repeat'
+                    ? (lang === 'fa' ? 'فقط همین سلول (جداگانه در تکرار)' : 'This cell only (independent)')
+                    : (lang === 'fa' ? 'فقط همین خانه' : 'This cell only')}
                 </option>
-                <option value="selected">{lang === 'fa' ? 'صفحات انتخاب‌شده در پنل' : 'Selected thumbnails'}</option>
-                <option value="all">{lang === 'fa' ? 'همه صفحات' : 'All pages'}</option>
+                <option value="selected">{lang === 'fa' ? 'فقط انتخاب‌شده‌های سایدبار' : 'Selected thumbnails'}</option>
+                <option value="all">{lang === 'fa' ? 'اعمال روی همه' : 'Apply to all'}</option>
               </select>
             </label>
+            {layout.placementMode === 'step-and-repeat' && (
+              <button
+                type="button"
+                data-step-repeat-cell-toggle
+                aria-pressed={editScope === 'current'}
+                title={
+                  lang === 'fa'
+                    ? 'تغییر سریع بین ویرایش جداگانه هر سلول یا اعمال هم‌زمان روی تمام سلول‌های تکرارشده'
+                    : 'Toggle between independent single-cell editing vs all repeated cells'
+                }
+                onClick={() => setEditScope(editScope === 'current' ? 'selected' : 'current')}
+                className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer transition-colors ${
+                  editScope === 'current'
+                    ? 'border-indigo-500 bg-indigo-50 text-indigo-800 dark:border-indigo-500/60 dark:bg-indigo-950/50 dark:text-indigo-200'
+                    : 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-950/50 dark:text-amber-200'
+                }`}
+              >
+                {editScope === 'current'
+                  ? (lang === 'fa' ? 'حالت تکرار: تکی روی همین سلول' : 'Repeat: This cell only')
+                  : (lang === 'fa' ? 'حالت تکرار: تمام سلول‌ها' : 'Repeat: All cells')}
+              </button>
+            )}
 
             {canvasTool === 'move' && !previewOnlyPage && (() => {
               const activeSheet = sheets[safeSheetIdx];
@@ -1543,6 +1942,37 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                       </button>
                     ))}
                   </div>
+                  {selectedCell?.page && (
+                    <button
+                      type="button"
+                      data-studio-rotate-90
+                      title={
+                        editScope === 'current' && layout.placementMode === 'step-and-repeat'
+                          ? lang === 'fa'
+                            ? 'چرخش ۹۰ درجه همین سلول'
+                            : 'Rotate this cell 90°'
+                          : lang === 'fa'
+                            ? 'چرخش ۹۰ درجه'
+                            : 'Rotate 90°'
+                      }
+                      onClick={() => {
+                        if (editScope === 'current' && layout.placementMode === 'step-and-repeat' && selectedCell.occurrenceKey) {
+                          rotateCell(selectedCell.page!.id, selectedCell.occurrenceKey, 90);
+                        } else if (editScope === 'all') {
+                          rotatePages(pages.map((p) => p.id), 90);
+                        } else if (editScope === 'selected') {
+                          const targetIds = pages.filter((p) => p.isHighlighted).map((p) => p.id);
+                          rotatePages(targetIds.length ? targetIds : [selectedCell.page!.id], 90);
+                        } else {
+                          rotatePages([selectedCell.page!.id], 90);
+                        }
+                      }}
+                      className="flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                    >
+                      <RotateCw className="h-3 w-3" aria-hidden="true" />
+                      <span>90°</span>
+                    </button>
+                  )}
                 </div>
               );
             })()}
@@ -1551,18 +1981,32 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
               const cropTargetPage =
                 pages.find((item) => item.id === currentEditPageId && item.isHighlighted) ??
                 pages.find((item) => item.isHighlighted);
+              const activeSheet = sheets[safeSheetIdx];
+              const cropTargetCell =
+                activeSheet?.cells.find((c) => c.occurrenceKey === currentOccurrenceKey && c.page) ??
+                (cropTargetPage ? activeSheet?.cells.find((c) => c.page?.id === cropTargetPage.id) : undefined);
+              const isPerCellCrop =
+                editScope === 'current' &&
+                layout.placementMode === 'step-and-repeat' &&
+                Boolean(cropTargetCell?.occurrenceKey);
               const detectedBounds = cropTargetPage?.overrides?.detectedBoundaries;
               const cropDeskewInfo = cropTargetPage?.overrides?.deskewInfo;
               const cropTargetDoc = cropTargetPage
                 ? documents.find((d) => d.id === cropTargetPage.documentId)
                 : undefined;
-              const autoDeskewEnabled = settings.autoDeskewOnImport ?? true;
+              const autoDeskewEnabled = settings.autoDeskewOnImport ?? false;
               return (
                 <>
                   <AspectCropControls
                     language={lang}
                     disabled={!!previewOnlyPage || !cropTargetPage}
-                    onApply={(ratio) => !!cropTargetPage && applyAspectRatioCrop(cropTargetPage.id, editScope, ratio)}
+                    onApply={(ratio) => {
+                      if (!cropTargetPage) return false;
+                      if (isPerCellCrop && cropTargetCell?.occurrenceKey) {
+                        return applyAspectRatioCellCrop(cropTargetPage.id, cropTargetCell.occurrenceKey, ratio);
+                      }
+                      return applyAspectRatioCrop(cropTargetPage.id, editScope, ratio);
+                    }}
                   />
                   {detectedBounds && cropTargetPage && (
                     <>
@@ -1570,7 +2014,13 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                         type="button"
                         data-crop-snap-detected
                         disabled={!!previewOnlyPage}
-                        onClick={() => setCropDraft(cropTargetPage.id, editScope, detectedBounds.bounds)}
+                        onClick={() => {
+                          if (isPerCellCrop && cropTargetCell?.occurrenceKey) {
+                            setCellCropDraft(cropTargetCell.occurrenceKey, detectedBounds.bounds);
+                          } else {
+                            setCropDraft(cropTargetPage.id, editScope, detectedBounds.bounds);
+                          }
+                        }}
                         className="flex items-center gap-1 rounded border border-emerald-400/70 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-45 dark:border-emerald-600/60 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-900/60 cursor-pointer"
                       >
                         <span>{lang === 'fa' ? 'انطباق با مرز برگه' : 'Snap to Scan Bounds'}</span>
@@ -1642,6 +2092,22 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                   >
                     {lang === 'fa' ? 'تراز خودکار ورود' : 'Auto-Deskew Scans'}
                   </button>
+                  {cropTargetPage && (
+                    <button
+                      type="button"
+                      data-scan-shadow-balance
+                      onClick={() =>
+                        void autoBalanceShadowLighting(
+                          isPerCellCrop && cropTargetCell?.occurrenceKey
+                            ? { pageId: cropTargetPage.id, occurrenceKey: cropTargetCell.occurrenceKey }
+                            : { pageId: cropTargetPage.id, perPage: pages.length > 1 }
+                        )
+                      }
+                      className="rounded border border-amber-400/70 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-600/60 dark:bg-amber-950/60 dark:text-amber-200 cursor-pointer"
+                    >
+                      {lang === 'fa' ? 'حذف سایه و تعادل نور' : 'Balance Shadow'}
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-crop-apply
@@ -1735,6 +2201,16 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                             : 'Auto-Deskew'}
                       </button>
                     )
+                  )}
+                  {targetPage && (
+                    <button
+                      type="button"
+                      data-scan-shadow-balance
+                      onClick={() => void autoBalanceShadowLighting({ pageId: targetPage.id })}
+                      className="rounded border border-amber-400/70 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-600/60 dark:bg-amber-950/60 dark:text-amber-200 cursor-pointer"
+                    >
+                      {lang === 'fa' ? 'حذف سایه و تعادل نور' : 'Balance Shadow'}
+                    </button>
                   )}
                   <button
                     type="button"

@@ -31,6 +31,22 @@ export function clampMarginsToMin(margins: MarginsMm, minMargins?: Partial<Margi
   };
 }
 
+export function snapMmToGrid(
+  valueMm: number,
+  gridSizeMm: number,
+  minMm = 0,
+  maxMm = Number.POSITIVE_INFINITY,
+): number {
+  const safeMin = Math.max(0, minMm);
+  const safeMax = Math.max(safeMin, maxMm);
+  if (!(gridSizeMm > 0) || !Number.isFinite(gridSizeMm)) {
+    return clamp(valueMm, safeMin, safeMax);
+  }
+  const snapped = Math.round(valueMm / gridSizeMm) * gridSizeMm;
+  const rounded = Math.round(snapped * 100) / 100;
+  return clamp(rounded === 0 ? 0 : rounded, safeMin, safeMax);
+}
+
 /** Use sheet coordinates in mm; gutters expand/shrink symmetrically from their center or track the dragged edge. */
 export function moveLayoutGuide(
   layout: LayoutSettings,
@@ -39,7 +55,9 @@ export function moveLayoutGuide(
   dx: number,
   dy: number,
   minMargins?: Partial<MarginsMm>,
+  options?: { snapToGridMm?: number },
 ): LayoutSettings {
+  const gridStep = options?.snapToGridMm && options.snapToGridMm > 0 ? options.snapToGridMm : 0;
   const rows = Math.max(1, Math.min(100, Math.floor(layout.rows)));
   const cols = Math.max(1, Math.min(100, Math.floor(layout.cols)));
   const margins = layout.marginsMm;
@@ -54,7 +72,9 @@ export function moveLayoutGuide(
     const min = Math.max(0, minMargins?.[guide.side] ?? 0);
     const minCell = count > 20 ? 0.5 : 5;
     const max = Math.max(min, length - margins[opposite[guide.side]] - Math.max(10, minCell * count + Math.max(0, gutter) * (count - 1)));
-    return { ...layout, marginsMm: { ...margins, [guide.side]: clamp(margins[guide.side] + sign * delta, min, max) } };
+    const rawMargin = clamp(margins[guide.side] + sign * delta, min, max);
+    const nextMargin = gridStep > 0 ? snapMmToGrid(rawMargin, gridStep, min, max) : rawMargin;
+    return { ...layout, marginsMm: { ...margins, [guide.side]: nextMargin } };
   }
   const horizontal = guide.axis === 'horizontal';
   const count = horizontal ? cols : rows;
@@ -71,7 +91,9 @@ export function moveLayoutGuide(
       : edge === 'leading'
         ? (-delta * count) / (count - guide.index - 1)
         : (delta * count) / (guide.index + 1);
-  return { ...layout, [key]: clamp(layout[key] + gutterDelta, 0, max) };
+  const rawGutter = clamp(layout[key] + gutterDelta, 0, max);
+  const nextGutter = gridStep > 0 ? snapMmToGrid(rawGutter, gridStep, 0, max) : rawGutter;
+  return { ...layout, [key]: nextGutter };
 }
 
 export function measureEndpoint(start: Point, end: Point, shift: boolean): Point {

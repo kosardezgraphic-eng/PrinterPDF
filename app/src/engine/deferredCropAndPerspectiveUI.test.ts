@@ -584,7 +584,7 @@ describe('Deferred full-image Crop mode and Perspective Crop UI', () => {
     expect(cropTooltip?.textContent).toContain('mm');
   });
 
-  it('auto-deskews tilted scans on import and supports Revert Deskew and manual Auto-Deskew with Undo', async () => {
+  it('keeps auto-deskew disabled by default on import, straightens when toggled on, and supports Revert Deskew and manual Auto-Deskew with Undo', async () => {
     const W = 160;
     const H = 160;
     const raw = new Uint8ClampedArray(W * H * 4);
@@ -608,17 +608,38 @@ describe('Deferred full-image Crop mode and Perspective Crop UI', () => {
     }
     const pngBytes = await encodeRgbaToPngBytesUniversal(raw, W, H);
     const buf = new Uint8Array(pngBytes);
-    const tiltedFile = new File([buf], 'tilted-scan.png', { type: 'image/png' });
-    Object.defineProperty(tiltedFile, 'arrayBuffer', {
-      value: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+    const makeTiltedFile = () => {
+      const f = new File([buf], 'tilted-scan.png', { type: 'image/png' });
+      Object.defineProperty(f, 'arrayBuffer', {
+        value: async () => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength),
+      });
+      return f;
+    };
+
+    // 1) Default autoDeskewOnImport === false keeps imported images un-rotated
+    expect(useAppStore.getState().settings.autoDeskewOnImport).toBe(false);
+    act(() => {
+      useAppStore.setState({ documents: [], pages: [], bookmarks: [] });
     });
+    await act(async () => {
+      await useAppStore.getState().importFiles([makeTiltedFile()]);
+    });
+    expect(useAppStore.getState().pages[0].overrides?.deskewInfo).toBeUndefined();
+    expect(useAppStore.getState().documents[0].preDeskewRawBytes).toBeUndefined();
+
+    // 2) Open Crop tool -> Auto-Deskew Scans toggle starts off; enable it and re-import
+    const cropBtn = container.querySelector<HTMLButtonElement>('[data-ribbon-tool="crop"]')!;
+    act(() => cropBtn.click());
+    const autoToggle = container.querySelector<HTMLButtonElement>('[data-auto-deskew-toggle]')!;
+    expect(autoToggle.getAttribute('aria-pressed')).toBe('false');
+    act(() => autoToggle.click());
+    expect(useAppStore.getState().settings.autoDeskewOnImport).toBe(true);
 
     act(() => {
       useAppStore.setState({ documents: [], pages: [], bookmarks: [] });
     });
-
     await act(async () => {
-      await useAppStore.getState().importFiles([tiltedFile]);
+      await useAppStore.getState().importFiles([makeTiltedFile()]);
     });
 
     const imported = useAppStore.getState();
@@ -626,9 +647,7 @@ describe('Deferred full-image Crop mode and Perspective Crop UI', () => {
     expect(imported.pages[0].overrides?.deskewInfo?.applied).toBe(true);
     expect(imported.documents[0].preDeskewRawBytes).toBeDefined();
 
-    // Open Crop tool -> deskew badge and Revert Deskew button are shown
-    const cropBtn = container.querySelector<HTMLButtonElement>('[data-ribbon-tool="crop"]')!;
-    act(() => cropBtn.click());
+    // Deskew badge and Revert Deskew button are shown
     expect(container.querySelector('[data-deskew-badge]')?.textContent).toContain('Deskewed');
     const revertBtn = container.querySelector<HTMLButtonElement>('[data-revert-deskew]')!;
     expect(revertBtn).not.toBeNull();

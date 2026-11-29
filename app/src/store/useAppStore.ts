@@ -7,6 +7,7 @@ import type {
   AppSettings,
   BatchJobItem,
   BookmarkItem,
+  CellEffectsOverride,
   DuplexMode,
   EffectsSettings,
   LayoutSettings,
@@ -31,6 +32,7 @@ import type {
   PrintJobRequest,
   PspProjectFile,
   SettingsPreset,
+  ShadowBalanceSettings,
   SourceDocument,
   SpoolerJobInfo,
   VirtualPrinterConfig,
@@ -59,8 +61,15 @@ import {
 } from '../engine/vectorPreviewBridge';
 import { sanitizeEraseColor, sanitizeEraseShapes, type EraseShape } from '@shared/models';
 import { commitEraseShape } from '../engine/imageErase';
+import { DEFAULT_POSTER_SETTINGS } from '../engine/posterTiling';
 import { sanitizeSequence } from '../engine/numberingSequence';
-import { effectiveInvert, inheritedInvert } from '../engine/effectsPipeline';
+import {
+  DEFAULT_SHADOW_BALANCE,
+  effectiveInvert,
+  inheritedInvert,
+  normalizeShadowBalance,
+} from '../engine/effectsPipeline';
+import { analyzePageIllumination } from '../engine/shadowRemoval';
 import { CommandHistoryManager } from '../engine/commandHistory';
 import {
   getDefaultPageNumberSettings,
@@ -98,6 +107,7 @@ import {
   sheetImagePlacement,
 } from '../engine/imageOverlays';
 import { defaultShapeStyle, normalizeShapeStyle, shapeCapabilities } from '../engine/shapes';
+import { resolveMultiOverlayAlignUpdates, type AlignDirection } from '../engine/alignEngine';
 import { isImageFile, measureImage, readFileAsDataUrl } from '../engine/imageImport';
 import { centeredAspectCrop, cropToMm, IDENTITY_TRANSFORM, normalizeInsets, pageCropFractions, type Insets } from '../engine/pageGeometry';
 import {
@@ -117,6 +127,12 @@ import { ipcBridge, selectOptimalPrinter } from '../engine/ipcBridge';
 import { adjustScriptRanges, setScriptRange } from '../engine/textFormatting';
 import { buildBatchExecutionPlan, nUpToRowsCols } from '../engine/batchService';
 import { computeAutoPackPlan, type AutoPackPlan } from '../engine/autoPack';
+import {
+  mergeEditedPagesToSingleImage,
+  type MergeAlignment,
+  type MergeCrossAxisMode,
+  type MergeDirection,
+} from '../engine/imageMerge';
 import {
   buildTicketStudioLayout,
   buildTicketStudioOverlays,
@@ -146,6 +162,7 @@ import {
 import { decodedPageToDataUrl, isSupportedDocumentFileNameOrType } from '../engine/universalImageDecoder';
 import {
   autoDeskewDecodedImage,
+  decodeImageBytesToRgba,
   detectRawScanBoundariesFromEncodedBytes,
   toDetectedDocumentBoundaries,
 } from '../engine/scanBoundaryDetector';
@@ -196,6 +213,7 @@ export type InspectorToolId =
   | 'eraser'
   | 'watermark'
   | 'booklet'
+  | 'poster'
   | 'pdf'
   | 'batch'
   | 'printers'
@@ -370,7 +388,9 @@ export const DEFAULT_LAYOUT: LayoutSettings = {
   manualDuplex: false,
   showCellBorders: false,
   showCropMarks: false,
+  mirrorPrint: false,
   booklet: { enabled: false, direction: 'rtl', signatureSize: 0, spineWidthMm: 4, creepMm: 0.2, duplexMode: 'short-edge', outerMarginMm: 10, compensateCreep: true },
+  poster: { ...DEFAULT_POSTER_SETTINGS },
 };
 
 function cloneDefaultLayout(): LayoutSettings {
@@ -378,12 +398,13 @@ function cloneDefaultLayout(): LayoutSettings {
     ...DEFAULT_LAYOUT,
     marginsMm: { ...DEFAULT_LAYOUT.marginsMm },
     ...(DEFAULT_LAYOUT.booklet ? { booklet: { ...DEFAULT_LAYOUT.booklet } } : {}),
+    ...(DEFAULT_LAYOUT.poster ? { poster: { ...DEFAULT_LAYOUT.poster } } : {}),
   };
 }
 
 export const DEFAULT_EFFECTS: EffectsSettings = {
   enabled: true,
-  scope: 'all',
+  scope: 'selected',
   invert: false,
   invertPdfStrategy: 'vector-blend',
   grayscale: false,
@@ -394,6 +415,7 @@ export const DEFAULT_EFFECTS: EffectsSettings = {
   contrast: 0,
   gamma: 1.0,
   sharpness: 0,
+  shadowBalance: { ...DEFAULT_SHADOW_BALANCE },
 };
 
 function hasActiveVisualEffects(effects: EffectsSettings): boolean {
@@ -406,7 +428,8 @@ function hasActiveVisualEffects(effects: EffectsSettings): boolean {
         effects.brightness !== 0 ||
         effects.contrast !== 0 ||
         Math.abs(effects.gamma - 1) > 0.001 ||
-        effects.sharpness !== 0)
+        effects.sharpness !== 0 ||
+        effects.shadowBalance?.enabled)
   );
 }
 
@@ -452,7 +475,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   duplexDiscountPercent: 12,
   autoSaveIntervalSec: 30,
   autoSelectPrinterByPaperAndColor: true,
-  autoDeskewOnImport: true,
+  autoDeskewOnImport: false,
   // Vector pages are re-rendered at the size they are shown — the only way a hairline stays a hairline.
   // The cost is bounded by the cache limit and the render queue, not by how big the file is.
   previewFidelity: 'crisp',
@@ -502,6 +525,7 @@ interface AppState {
   pageNumbering: PageNumberSettings;
   overlays: PageOverlay[];
   selectedOverlayId: string | null;
+  selectedOverlayIds: string[];
   activePageId: string | null;
   textEdit: TextEditSession | null;
   /**
@@ -572,7 +596,10 @@ interface AppState {
   activeInspectorTool: InspectorToolId;
   inspectorCollapsed: boolean;
   canvasTool: CanvasTool;
+  editScope: PageEditScope;
+  activeOccurrenceKey: string | null;
   cropDrafts: Record<string, Insets>;
+  cellCropDrafts: Record<string, Insets>;
   perspectiveDrafts: Record<
     string,
     {
@@ -586,6 +613,7 @@ interface AppState {
   isApplyingPerspectiveCrop: boolean;
   isAutoDetectingPerspective: boolean;
   isDeskewing: boolean;
+  isMergingPages: boolean;
   showPreflight: boolean;
   fitPageNonce: number;
   pdfExportOptions: PdfExportOptions;
@@ -596,12 +624,16 @@ interface AppState {
   sidebarWidthPx: number;
   sidebarThumbnailSizePx: number;
   activeSheetIndex: number;
+  posterPreviewMode: 'master' | 'tiles';
+  activePosterTileIndex: number;
   sidebarReveal: { pageId: string; occurrenceKey?: string } | null;
   previewPageRequest: { pageId: string } | null;
   zoomPercent: number;
   viewMode: PreviewViewMode;
   showRulers: boolean;
   snapEnabled: boolean;
+  snapToGridEnabled: boolean;
+  gridSizeMm: number;
   smartGuidesEnabled: boolean;
   loupeEnabled: boolean;
   cornerMagnifierEnabled: boolean;
@@ -621,6 +653,7 @@ interface AppState {
   showShortcutsModal: boolean;
   lastCustomMarginsMm: MarginsMm | null;
   quickPrintCopies: number;
+  quickPrintCollate: boolean;
   pendingDuplexPrint: PrintJobRequest | null;
   printProgress: PrintProgressState | null;
 
@@ -658,11 +691,18 @@ interface AppState {
   reversePageOrder: () => void;
   reorderPage: (fromIndex: number, toIndex: number) => void;
   reorderPages: (pageIds: string[], targetPageId: string, position: 'before' | 'after') => void;
+  movePagesToBookmark: (pageIds: string[], targetBookmarkId: string) => void;
   moveHighlightedPages: (direction: 'up' | 'down') => void;
   rotatePages: (pageIds: string[], deltaDeg: 90 | 180 | 270) => void;
+  rotateCell: (pageId: string, occurrenceKey: string, deltaDeg: 90 | 180 | 270) => void;
+  setEditScope: (scope: PageEditScope) => void;
+  setActiveOccurrenceKey: (occurrenceKey: string | null) => void;
   applyAspectRatioCrop: (pageId: string, scope: PageEditScope, ratio: number) => boolean;
+  applyAspectRatioCellCrop: (pageId: string, occurrenceKey: string, ratio: number) => boolean;
   applyPageGeometry: (pageId: string, scope: PageEditScope, edit: { kind: 'crop'; crop: Insets } | { kind: 'transform'; transform: NonNullable<PageItem['overrides']>['transform'] } | { kind: 'reset' }) => void;
   setCropDraft: (pageId: string, scope: PageEditScope, crop: Insets) => void;
+  setCellCropDraft: (occurrenceKey: string, crop: Insets) => void;
+  applyCellCrop: (pageId: string, occurrenceKey: string, crop: Insets) => void;
   commitCropDrafts: () => void;
   discardCropDrafts: () => void;
   setPerspectiveDraft: (
@@ -685,6 +725,16 @@ interface AppState {
   resetCellGeometry: (pageId: string, occurrenceKey: string) => void;
   reorderCellLayer: (sheetIndex: number, occurrenceKey: string, direction: 'front' | 'back' | 'forward' | 'backward') => void;
   duplicatePages: (pageIds: string[]) => void;
+  /** Merges two or more selected edited pages seamlessly horizontally or vertically into a single unified image page. */
+  mergePagesAsImage: (
+    pageIds: string[],
+    direction: MergeDirection,
+    options?: {
+      crossAxisMode?: MergeCrossAxisMode;
+      align?: MergeAlignment;
+      replaceOriginals?: boolean;
+    }
+  ) => Promise<string | null>;
   makePageArray: (pageId: string, count: number) => void;
   /** Repeats every given page as an array, in one undo step. */
   makePagesArray: (pageIds: string[], count: number) => void;
@@ -714,14 +764,31 @@ interface AppState {
   refreshPrinterMargins: () => void;
   commitLayoutGuides: (patch: Partial<Pick<LayoutSettings, 'marginsMm' | 'horizontalGutterMm' | 'verticalGutterMm' | 'booklet'>>) => void;
   updateEffects: (patch: Partial<EffectsSettings>, recordUndo?: boolean) => void;
+  applyEffectsToPages: (pageIds: string[], patch: Partial<NonNullable<PageItem['overrides']>>, recordUndo?: boolean) => void;
+  applyEffectsToCell: (pageId: string, occurrenceKey: string, patch: Partial<CellEffectsOverride>, recordUndo?: boolean) => void;
+  resetPageAndCellEffects: (scopeMode: 'selected' | 'cell' | 'all', pageIds?: string[], occurrenceKey?: string | null) => void;
+  updateShadowBalance: (patch: Partial<ShadowBalanceSettings>, recordUndo?: boolean) => void;
+  autoBalanceShadowLighting: (options?: { pageId?: string; perPage?: boolean; occurrenceKey?: string | null }) => Promise<void>;
+  setPageShadowBalance: (
+    pageId: string,
+    patch: Partial<ShadowBalanceSettings> | null,
+    recordUndo?: boolean
+  ) => void;
   toggleGlobalInvert: () => void;
   resetEffects: () => void;
   updateWatermark: (patch: Partial<WatermarkSettings>) => void;
   updatePageNumbering: (patch: Partial<PageNumberSettings>) => void;
   addOverlay: (overlay: PageOverlay) => void;
   updateOverlay: (id: string, patch: Partial<PageOverlay>) => void;
+  updateOverlaysBatch: (updates: Array<{ id: string; patch: Partial<PageOverlay> }>, labelFa?: string, labelEn?: string) => void;
   removeOverlay: (id: string) => void;
-  selectOverlay: (id: string | null) => void;
+  removeOverlays: (ids: string[]) => void;
+  selectOverlay: (id: string | null, options?: { additive?: boolean; ignoreGroup?: boolean; keepMultiIfSelected?: boolean }) => void;
+  setSelectedOverlayIds: (ids: string[]) => void;
+  groupOverlays: (ids?: string[]) => string | null;
+  ungroupOverlays: (idsOrGroupId?: string | string[]) => void;
+  alignOverlays: (direction: AlignDirection, ids?: string[]) => void;
+  toggleMirrorPrint: () => void;
   addTextOverlay: () => void;
   addNumberingOverlay: (convertLegacy?: boolean) => void;
   /**
@@ -790,6 +857,7 @@ interface AppState {
   openPrinterPreferences: (printerName: string) => Promise<void>;
   submitPrintJob: (request: PrintJobRequest) => Promise<void>;
   setQuickPrintCopies: (copies: number) => void;
+  setQuickPrintCollate: (collate: boolean) => void;
   silentPrintNow: () => Promise<void>;
   confirmDuplexPrint: (override?: Partial<PrintJobRequest>) => Promise<void>;
   dismissDuplexPrint: () => void;
@@ -884,10 +952,14 @@ interface AppState {
   setSidebarWidthPx: (widthPx: number) => void;
   setSidebarThumbnailSizePx: (sizePx: number) => void;
   setActiveSheetIndex: (idx: number) => void;
+  setPosterPreviewMode: (mode: 'master' | 'tiles') => void;
+  setActivePosterTileIndex: (idx: number) => void;
   setZoomPercent: (zoom: number) => void;
   setViewMode: (mode: PreviewViewMode) => void;
   setShowRulers: (show: boolean) => void;
   setSnapEnabled: (enabled: boolean) => void;
+  setSnapToGridEnabled: (enabled: boolean) => void;
+  setGridSizeMm: (sizeMm: number) => void;
   setSmartGuidesEnabled: (enabled: boolean) => void;
   setLoupeEnabled: (enabled: boolean) => void;
   setCornerMagnifierEnabled: (enabled: boolean) => void;
@@ -1169,6 +1241,7 @@ export const useAppStore = create<AppState>((set, get) => {
     pageNumbering: getDefaultPageNumberSettings(),
     overlays: [],
     selectedOverlayId: null,
+    selectedOverlayIds: [],
     activePageId: null,
     textEdit: null,
     eraseTool: 'off',
@@ -1238,11 +1311,15 @@ export const useAppStore = create<AppState>((set, get) => {
     activeInspectorTool: 'layout',
     inspectorCollapsed: false,
     canvasTool: 'move',
+    editScope: 'current',
+    activeOccurrenceKey: null,
     cropDrafts: {},
+    cellCropDrafts: {},
     perspectiveDrafts: {},
     isApplyingPerspectiveCrop: false,
     isAutoDetectingPerspective: false,
     isDeskewing: false,
+    isMergingPages: false,
     showPreflight: false,
     fitPageNonce: 0,
     pdfExportOptions: { imageHandling: 'preserve', compression: 'lossless' },
@@ -1253,12 +1330,16 @@ export const useAppStore = create<AppState>((set, get) => {
     sidebarWidthPx: readStoredNumber('printstudio:sidebar-width-px', SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_DEFAULT),
     sidebarThumbnailSizePx: readStoredNumber('printstudio:sidebar-thumb-px', THUMB_SIZE_MIN, THUMB_SIZE_MAX, THUMB_SIZE_DEFAULT),
     activeSheetIndex: 0,
+    posterPreviewMode: 'master',
+    activePosterTileIndex: 0,
     sidebarReveal: null,
     previewPageRequest: null,
     zoomPercent: 100,
     viewMode: 'single',
     showRulers: true,
     snapEnabled: true,
+    snapToGridEnabled: false,
+    gridSizeMm: 5,
     smartGuidesEnabled: true,
     loupeEnabled: false,
     cornerMagnifierEnabled: true,
@@ -1277,6 +1358,7 @@ export const useAppStore = create<AppState>((set, get) => {
     showShortcutsModal: false,
     lastCustomMarginsMm: null,
     quickPrintCopies: 1,
+    quickPrintCollate: true,
     pendingDuplexPrint: null,
     printProgress: null,
 
@@ -1335,7 +1417,7 @@ export const useAppStore = create<AppState>((set, get) => {
         documents: sample.documents,
         pages: sample.pages,
         bookmarks: sample.bookmarks,
-        overlays: [], selectedOverlayId: null, textEdit: null, activePageId: null, eraseTool: 'off', erasePending: null,
+        overlays: [], selectedOverlayId: null, selectedOverlayIds: [], textEdit: null, activePageId: null, eraseTool: 'off', erasePending: null,
         layout: { ...get().layout, cellOverrides: {} },
         activeSheetIndex: 0,
       });
@@ -1357,7 +1439,7 @@ export const useAppStore = create<AppState>((set, get) => {
     importFiles: async (files: File[]) => {
       if (files.length === 0) return;
       const before = captureSnapshot(get());
-      const autoDeskew = get().settings.autoDeskewOnImport ?? true;
+      const autoDeskew = get().settings.autoDeskewOnImport ?? false;
       const result = await importFilesBatch(files, undefined, { autoDeskew });
 
       if (result.documents.length > 0) {
@@ -1457,7 +1539,7 @@ export const useAppStore = create<AppState>((set, get) => {
         documents: [],
         pages: [],
         bookmarks: [],
-        overlays: [], selectedOverlayId: null, textEdit: null, activePageId: null, eraseTool: 'off', erasePending: null,
+        overlays: [], selectedOverlayId: null, selectedOverlayIds: [], textEdit: null, activePageId: null, eraseTool: 'off', erasePending: null,
         cropDrafts: {},
         perspectiveDrafts: {},
         layout: { ...get().layout, cellOverrides: {} },
@@ -1475,12 +1557,19 @@ export const useAppStore = create<AppState>((set, get) => {
       const lang = get().settings.language;
       const undoPeek = historyManager.peekUndo();
       const redoPeek = historyManager.peekRedo();
+      const beforeIds = new Set(snap.before.overlays.map((item) => item.id));
+      const keptIds = get().selectedOverlayIds.filter((id) => beforeIds.has(id));
+      const nextPrimary = beforeIds.has(get().selectedOverlayId ?? '')
+        ? get().selectedOverlayId
+        : (keptIds[0] ?? null);
       set({
         ...snap.before,
         cropDrafts: {},
+        cellCropDrafts: {},
         perspectiveDrafts: {},
         printers: syncPrintersDuplex(get().printers, snap.before.layout.duplexMode),
-        selectedOverlayId: snap.before.overlays.some(item => item.id === get().selectedOverlayId) ? get().selectedOverlayId : null,
+        selectedOverlayId: nextPrimary,
+        selectedOverlayIds: nextPrimary && !keptIds.includes(nextPrimary) ? [nextPrimary, ...keptIds] : keptIds,
         canUndo: historyManager.canUndo(),
         canRedo: historyManager.canRedo(),
         undoLabel: undoPeek ? (lang === 'fa' ? undoPeek.labelFa : undoPeek.labelEn) : '',
@@ -1502,12 +1591,19 @@ export const useAppStore = create<AppState>((set, get) => {
       const lang = get().settings.language;
       const undoPeek = historyManager.peekUndo();
       const redoPeek = historyManager.peekRedo();
+      const afterIds = new Set(snap.after.overlays.map((item) => item.id));
+      const keptIds = get().selectedOverlayIds.filter((id) => afterIds.has(id));
+      const nextPrimary = afterIds.has(get().selectedOverlayId ?? '')
+        ? get().selectedOverlayId
+        : (keptIds[0] ?? null);
       set({
         ...snap.after,
         cropDrafts: {},
+        cellCropDrafts: {},
         perspectiveDrafts: {},
         printers: syncPrintersDuplex(get().printers, snap.after.layout.duplexMode),
-        selectedOverlayId: snap.after.overlays.some(item => item.id === get().selectedOverlayId) ? get().selectedOverlayId : null,
+        selectedOverlayId: nextPrimary,
+        selectedOverlayIds: nextPrimary && !keptIds.includes(nextPrimary) ? [nextPrimary, ...keptIds] : keptIds,
         canUndo: historyManager.canUndo(),
         canRedo: historyManager.canRedo(),
         undoLabel: undoPeek ? (lang === 'fa' ? undoPeek.labelFa : undoPeek.labelEn) : '',
@@ -1745,6 +1841,94 @@ export const useAppStore = create<AppState>((set, get) => {
       pushUndo('جابجایی ترتیب صفحات', 'Reorder pages', before, captureSnapshot(get()));
     },
 
+    movePagesToBookmark: (pageIds, targetBookmarkId) => {
+      const state = get();
+      const targetBm = state.bookmarks.find((bm) => bm.id === targetBookmarkId);
+      if (!targetBm) return;
+      const moveSet = new Set(pageIds.filter((id) => state.pages.some((p) => p.id === id)));
+      if (moveSet.size === 0) return;
+
+      const matchesBookmark = (page: PageItem, bm: BookmarkItem): boolean => {
+        if (page.bookmarkId !== undefined) return page.bookmarkId === bm.id;
+        if (bm.pageIds && bm.pageIds.length > 0) return bm.pageIds.includes(page.id);
+        if (bm.documentIds && bm.documentIds.length > 0) return bm.documentIds.includes(page.documentId);
+        return page.documentId === bm.documentId;
+      };
+
+      const alreadyAllInTarget = Array.from(moveSet).every((id) => {
+        const pg = state.pages.find((p) => p.id === id);
+        return pg ? matchesBookmark(pg, targetBm) : false;
+      });
+      if (alreadyAllInTarget) return;
+
+      const before = captureSnapshot(state);
+      const updatedPages = state.pages.map((p) =>
+        moveSet.has(p.id) ? { ...p, bookmarkId: targetBookmarkId } : p
+      );
+      const remaining = updatedPages.filter((p) => !moveSet.has(p.id));
+      const moved = updatedPages.filter((p) => moveSet.has(p.id));
+
+      let insertIdx = -1;
+      for (let i = remaining.length - 1; i >= 0; i--) {
+        if (matchesBookmark(remaining[i], targetBm)) {
+          insertIdx = i + 1;
+          break;
+        }
+      }
+      if (insertIdx < 0) {
+        insertIdx = Math.max(0, Math.min(remaining.length, targetBm.pageIndex ?? remaining.length));
+      }
+
+      const reorderedPages = [
+        ...remaining.slice(0, insertIdx),
+        ...moved,
+        ...remaining.slice(insertIdx),
+      ];
+
+      const nextBookmarks: BookmarkItem[] = state.bookmarks.map((bm) => {
+        const members = reorderedPages.filter((p) => matchesBookmark(p, bm));
+        if (members.length === 0) {
+          return {
+            ...bm,
+            documentIds: [],
+            pageIds: [],
+            targetPageId: '',
+            itemCount: 0,
+          };
+        }
+        const memberDocIds = Array.from(new Set(members.map((m) => m.documentId)));
+        const firstIdx = reorderedPages.findIndex((p) => p.id === members[0].id);
+        return {
+          ...bm,
+          documentId: memberDocIds.includes(bm.documentId) ? bm.documentId : memberDocIds[0],
+          documentIds: memberDocIds,
+          pageIds: members.map((m) => m.id),
+          targetPageId: members[0].id,
+          pageIndex: Math.max(0, firstIdx),
+          itemCount: members.length,
+        };
+      });
+
+      set({
+        pages: reorderedPages,
+        bookmarks: nextBookmarks,
+      });
+
+      const isFa = state.settings.language === 'fa';
+      pushUndo(
+        `انتقال ${moved.length} تصویر به بوکمارک «${targetBm.title}»`,
+        `Move ${moved.length} item(s) to "${targetBm.title}"`,
+        before,
+        captureSnapshot(get())
+      );
+      get().addToast({
+        type: 'success',
+        title: isFa
+          ? `${moved.length} مورد به بوکمارک «${targetBm.title}» منتقل شد`
+          : `Moved ${moved.length} item(s) to "${targetBm.title}"`,
+      });
+    },
+
     moveHighlightedPages: (direction) => {
       const state = get();
       const next = state.pages.slice();
@@ -1762,6 +1946,10 @@ export const useAppStore = create<AppState>((set, get) => {
       set({pages:next});
       pushUndo('جابجایی صفحات انتخاب‌شده', 'Move selected pages', before, captureSnapshot(get()));
     },
+
+    setEditScope: (scope) => set({ editScope: scope }),
+
+    setActiveOccurrenceKey: (occurrenceKey) => set({ activeOccurrenceKey: occurrenceKey }),
 
     applyAspectRatioCrop: (pageId, scope, ratio) => {
       const state = get();
@@ -1790,6 +1978,32 @@ export const useAppStore = create<AppState>((set, get) => {
         }),
       });
       pushUndo('برش با نسبت ابعاد', 'Crop to aspect ratio', before, captureSnapshot(get()));
+      return true;
+    },
+
+    applyAspectRatioCellCrop: (pageId, occurrenceKey, ratio) => {
+      const state = get();
+      const page = state.pages.find((p) => p.id === pageId);
+      if (!page || !occurrenceKey) return false;
+      const existingCellCrop = state.layout.cellOverrides?.[occurrenceKey]?.cropBoxMm;
+      const crop = centeredAspectCrop(page, ratio, existingCellCrop);
+      if (!crop) return false;
+      const before = captureSnapshot(state);
+      const nextCellCropDrafts = { ...state.cellCropDrafts };
+      delete nextCellCropDrafts[occurrenceKey];
+      const existing = state.layout.cellOverrides?.[occurrenceKey] ?? { pageId };
+      const { transform: _transform, allowOverflow: _overflow, ...rest } = existing;
+      set({
+        cellCropDrafts: nextCellCropDrafts,
+        layout: {
+          ...state.layout,
+          cellOverrides: {
+            ...state.layout.cellOverrides,
+            [occurrenceKey]: { ...rest, pageId, cropBoxMm: cropToMm(page, crop) },
+          },
+        },
+      });
+      pushUndo('برش اختصاصی سلول با نسبت ابعاد', 'Crop cell to aspect ratio', before, captureSnapshot(get()));
       return true;
     },
 
@@ -1841,13 +2055,54 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ cropDrafts: next });
     },
 
+    setCellCropDraft: (occurrenceKey, crop) => {
+      if (!occurrenceKey) return;
+      const normalized = normalizeInsets(crop);
+      set((state) => ({
+        cellCropDrafts: {
+          ...state.cellCropDrafts,
+          [occurrenceKey]: normalized,
+        },
+      }));
+    },
+
+    applyCellCrop: (pageId, occurrenceKey, crop) => {
+      const state = get();
+      const page = state.pages.find((p) => p.id === pageId);
+      if (!page || !occurrenceKey) return;
+      const normalized = normalizeInsets(crop);
+      const before = captureSnapshot(state);
+      const nextCellCropDrafts = { ...state.cellCropDrafts };
+      delete nextCellCropDrafts[occurrenceKey];
+      const existing = { ...(state.layout.cellOverrides?.[occurrenceKey] ?? { pageId }) };
+      delete existing.transform;
+      delete existing.allowOverflow;
+      if (normalized.top === 0 && normalized.right === 0 && normalized.bottom === 0 && normalized.left === 0) {
+        delete existing.cropBoxMm;
+      } else {
+        existing.cropBoxMm = cropToMm(page, normalized);
+      }
+      set({
+        cellCropDrafts: nextCellCropDrafts,
+        layout: {
+          ...state.layout,
+          cellOverrides: {
+            ...state.layout.cellOverrides,
+            [occurrenceKey]: existing,
+          },
+        },
+      });
+      pushUndo('برش اختصاصی سلول', 'Crop cell', before, captureSnapshot(get()));
+    },
+
     commitCropDrafts: () => {
       const state = get();
-      const entries = Object.entries(state.cropDrafts);
-      if (entries.length === 0) return;
+      const pageEntries = Object.entries(state.cropDrafts);
+      const cellEntries = Object.entries(state.cellCropDrafts);
+      if (pageEntries.length === 0 && cellEntries.length === 0) return;
 
       const changedIds = new Set<string>();
-      for (const [pageId, draft] of entries) {
+      for (const [pageId, draft] of pageEntries) {
         const page = state.pages.find((p) => p.id === pageId);
         if (!page) continue;
         const current = pageCropFractions(page);
@@ -1861,23 +2116,54 @@ export const useAppStore = create<AppState>((set, get) => {
         }
       }
 
-      if (changedIds.size === 0) {
-        set({ cropDrafts: {} });
+      const changedCellKeys = new Set<string>();
+      for (const [occKey, draft] of cellEntries) {
+        const pageId = state.layout.cellOverrides?.[occKey]?.pageId ?? occKey.split('::')[0];
+        const page = state.pages.find((p) => p.id === pageId);
+        if (!page) continue;
+        const current = pageCropFractions(page, state.layout.cellOverrides?.[occKey]?.cropBoxMm);
+        if (
+          Math.abs(current.top - draft.top) > 1e-4 ||
+          Math.abs(current.right - draft.right) > 1e-4 ||
+          Math.abs(current.bottom - draft.bottom) > 1e-4 ||
+          Math.abs(current.left - draft.left) > 1e-4
+        ) {
+          changedCellKeys.add(occKey);
+        }
+      }
+
+      if (changedIds.size === 0 && changedCellKeys.size === 0) {
+        set({ cropDrafts: {}, cellCropDrafts: {} });
         return;
       }
 
       const before = captureSnapshot(state);
-      const cellOverrides = Object.fromEntries(
-        Object.entries(state.layout.cellOverrides ?? {}).map(([key, value]) => {
-          if (!changedIds.has(value.pageId)) return [key, value];
-          const { transform: _transform, allowOverflow: _overflow, ...rest } = value;
-          return [key, rest];
-        })
-      );
+      const nextCellOverrides = { ...(state.layout.cellOverrides ?? {}) };
+      for (const [key, value] of Object.entries(nextCellOverrides)) {
+        if (!changedIds.has(value.pageId)) continue;
+        const { transform: _transform, allowOverflow: _overflow, cropBoxMm: _cellCrop, ...rest } = value;
+        nextCellOverrides[key] = rest;
+      }
+      for (const occKey of changedCellKeys) {
+        const draft = state.cellCropDrafts[occKey];
+        const pageId = nextCellOverrides[occKey]?.pageId ?? occKey.split('::')[0];
+        const page = state.pages.find((p) => p.id === pageId);
+        if (!page || !draft) continue;
+        const existing = { ...(nextCellOverrides[occKey] ?? { pageId }) };
+        delete existing.transform;
+        delete existing.allowOverflow;
+        if (draft.top === 0 && draft.right === 0 && draft.bottom === 0 && draft.left === 0) {
+          delete existing.cropBoxMm;
+        } else {
+          existing.cropBoxMm = cropToMm(page, draft);
+        }
+        nextCellOverrides[occKey] = existing;
+      }
 
       set({
         cropDrafts: {},
-        layout: { ...state.layout, cellOverrides },
+        cellCropDrafts: {},
+        layout: { ...state.layout, cellOverrides: nextCellOverrides },
         pages: state.pages.map((page) => {
           if (!changedIds.has(page.id)) return page;
           const draft = state.cropDrafts[page.id];
@@ -1896,8 +2182,8 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     discardCropDrafts: () => {
-      if (Object.keys(get().cropDrafts).length > 0) {
-        set({ cropDrafts: {} });
+      if (Object.keys(get().cropDrafts).length > 0 || Object.keys(get().cellCropDrafts).length > 0) {
+        set({ cropDrafts: {}, cellCropDrafts: {} });
       }
     },
 
@@ -2492,22 +2778,36 @@ export const useAppStore = create<AppState>((set, get) => {
       const before = captureSnapshot(state);
       const cellOverrides = { ...state.layout.cellOverrides };
       const existing = { ...cellOverrides[occurrenceKey], pageId };
+      const isStepAndRepeat = state.layout.placementMode === 'step-and-repeat';
+      const hasPerCellOnly = Boolean(existing.cropBoxMm || existing.rotationDelta || existing.effects);
       if (page.overrides?.transform) { existing.transform = { ...IDENTITY_TRANSFORM }; existing.allowOverflow = false; }
       else { delete existing.transform; delete existing.allowOverflow; }
+      delete existing.cropBoxMm;
+      delete existing.rotationDelta;
       cellOverrides[occurrenceKey] = existing;
+      const nextCellCropDrafts = { ...state.cellCropDrafts };
+      delete nextCellCropDrafts[occurrenceKey];
       const nextCropDrafts = { ...state.cropDrafts };
-      delete nextCropDrafts[pageId];
       const nextPerspDrafts = { ...state.perspectiveDrafts };
-      delete nextPerspDrafts[pageId];
+      const clearPageCrop = !isStepAndRepeat && !hasPerCellOnly;
+      if (clearPageCrop) {
+        delete nextCropDrafts[pageId];
+        delete nextPerspDrafts[pageId];
+      }
       set({
         cropDrafts: nextCropDrafts,
+        cellCropDrafts: nextCellCropDrafts,
         perspectiveDrafts: nextPerspDrafts,
         layout: { ...state.layout, cellOverrides },
-        pages: state.pages.map(item => {
-          if (item.id !== pageId) return item;
-          const overrides = { ...item.overrides }; delete overrides.cropBoxMm;
-          return { ...item, overrides };
-        }),
+        ...(clearPageCrop
+          ? {
+              pages: state.pages.map(item => {
+                if (item.id !== pageId) return item;
+                const overrides = { ...item.overrides }; delete overrides.cropBoxMm;
+                return { ...item, overrides };
+              }),
+            }
+          : {}),
       });
       pushUndo('بازنشانی خانه', 'Reset cell geometry', before, captureSnapshot(get()));
     },
@@ -2559,6 +2859,29 @@ export const useAppStore = create<AppState>((set, get) => {
       );
     },
 
+    rotateCell: (pageId, occurrenceKey, deltaDeg) => {
+      const state = get();
+      const page = state.pages.find((p) => p.id === pageId);
+      if (!page || !occurrenceKey) return;
+      const before = captureSnapshot(state);
+      const existing = state.layout.cellOverrides?.[occurrenceKey] ?? { pageId };
+      const currentDelta = existing.rotationDelta ?? 0;
+      const nextDelta = (((currentDelta + deltaDeg) % 360 + 360) % 360) as PageRotation;
+      const updated = { ...existing, pageId };
+      if (nextDelta === 0) delete updated.rotationDelta;
+      else updated.rotationDelta = nextDelta;
+      set({
+        layout: {
+          ...state.layout,
+          cellOverrides: {
+            ...state.layout.cellOverrides,
+            [occurrenceKey]: updated,
+          },
+        },
+      });
+      pushUndo(`چرخش ${deltaDeg} درجه سلول`, `Rotate cell ${deltaDeg}°`, before, captureSnapshot(get()));
+    },
+
     duplicatePages: (pageIds) => {
       if (pageIds.length === 0) return;
       const before = captureSnapshot(get());
@@ -2578,6 +2901,296 @@ export const useAppStore = create<AppState>((set, get) => {
         return { pages: next };
       });
       pushUndo('تکثیر صفحه (Duplicate)', 'Duplicate page(s)', before, captureSnapshot(get()));
+    },
+
+    mergePagesAsImage: async (pageIds, direction, options) => {
+      const state = get();
+      if (state.isMergingPages) return null;
+
+      const requestedIds = new Set(pageIds.filter(Boolean));
+      const orderedSourcePages = state.pages.filter((p) => requestedIds.has(p.id));
+      const isFa = state.settings.language === 'fa';
+      if (orderedSourcePages.length < 2) {
+        get().addToast({
+          type: 'warning',
+          title: isFa
+            ? 'حداقل دو تصویر یا صفحه را انتخاب کنید'
+            : 'Select at least 2 images or pages to merge',
+        });
+        return null;
+      }
+
+      const replaceOriginals = options?.replaceOriginals !== false;
+      const crossAxisMode: MergeCrossAxisMode = options?.crossAxisMode ?? 'keep-size';
+      const align: MergeAlignment = options?.align ?? 'center';
+      const before = captureSnapshot(state);
+      set({ isMergingPages: true });
+
+      try {
+        const effectsMode =
+          state.effects.enabled && state.effects.scope === 'all'
+            ? 'preserve-uniform-global'
+            : 'bake-all';
+
+        const merged = await mergeEditedPagesToSingleImage({
+          pages: orderedSourcePages,
+          allPages: state.pages,
+          documents: state.documents,
+          effects: state.effects,
+          overlays: state.overlays,
+          cropDrafts: state.cropDrafts,
+          direction,
+          crossAxisMode,
+          align,
+          effectsMode,
+        });
+
+        const latest = get();
+        const mergedIdSet = new Set(orderedSourcePages.map((p) => p.id));
+        const now = Date.now();
+        const rand = Math.random().toString(36).slice(2, 6);
+        const dirLabelFa = direction === 'horizontal' ? 'افقی' : 'عمودی';
+        const dirLabelEn = direction === 'horizontal' ? 'Horizontal' : 'Vertical';
+        const docName = isFa
+          ? `تصویر-ادغام-${dirLabelFa}-${orderedSourcePages.length}.png`
+          : `Merged-${dirLabelEn}-${orderedSourcePages.length}.png`;
+        const newDocId = `doc-merged-${now}-${rand}`;
+        const newPageId = `page-merged-${now}-${rand}`;
+
+        const sourceDocs = orderedSourcePages
+          .map((p) => latest.documents.find((d) => d.id === p.documentId))
+          .filter((d): d is SourceDocument => Boolean(d));
+        const sharedBatchId =
+          sourceDocs.length > 0 &&
+          sourceDocs[0].batchGroupId &&
+          sourceDocs.every((d) => d.batchGroupId === sourceDocs[0].batchGroupId)
+            ? sourceDocs[0].batchGroupId
+            : undefined;
+        const sharedBatchTitle = sharedBatchId ? sourceDocs[0].batchGroupTitle : undefined;
+
+        const newDoc: SourceDocument = {
+          id: newDocId,
+          name: docName,
+          filePath: '',
+          fileSize: merged.pngBytes.byteLength,
+          fileType: 'image',
+          mimeType: 'image/png',
+          pageCount: 1,
+          createdAt: new Date().toISOString(),
+          rawBytes: merged.pngBytes,
+          ...(sharedBatchId
+            ? { batchGroupId: sharedBatchId, batchGroupTitle: sharedBatchTitle }
+            : {}),
+        };
+
+        const mergedPage: PageItem = {
+          id: newPageId,
+          documentId: newDocId,
+          documentName: docName,
+          sourcePageNumber: 1,
+          widthMm: merged.widthMm,
+          heightMm: merged.heightMm,
+          rotation: 0,
+          selectedForPrint: orderedSourcePages.some((p) => p.selectedForPrint),
+          isHighlighted: true,
+          isBlankPage: false,
+          colorProfile: merged.colorProfile,
+          inkCoveragePercent: merged.inkCoveragePercent,
+          thumbnailDataUrl: merged.thumbnailDataUrl,
+          overrides: { manualRotation: true },
+        };
+
+        // Insert merged page at the first selected position (when replacing originals)
+        // or right after the last selected page (when keeping originals).
+        const nextPages: PageItem[] = [];
+        let inserted = false;
+        let lastSelectedPos = -1;
+        if (!replaceOriginals) {
+          for (let i = 0; i < latest.pages.length; i++) {
+            if (mergedIdSet.has(latest.pages[i].id)) lastSelectedPos = i;
+          }
+        }
+
+        for (let i = 0; i < latest.pages.length; i++) {
+          const p = latest.pages[i];
+          if (replaceOriginals) {
+            if (mergedIdSet.has(p.id)) {
+              if (!inserted) {
+                nextPages.push(mergedPage);
+                inserted = true;
+              }
+              continue;
+            }
+            nextPages.push(p.isHighlighted ? { ...p, isHighlighted: false } : p);
+          } else {
+            nextPages.push(p.isHighlighted ? { ...p, isHighlighted: false } : p);
+            if (i === lastSelectedPos && !inserted) {
+              nextPages.push(mergedPage);
+              inserted = true;
+            }
+          }
+        }
+        if (!inserted) {
+          nextPages.push(mergedPage);
+        }
+
+        const mergedInsertIndex = Math.max(0, nextPages.findIndex((p) => p.id === newPageId));
+
+        // Clean up orphaned documents, cell overrides, overlays, and bookmarks when originals are replaced
+        const referencedDocIds = new Set<string>();
+        nextPages.forEach((p) => {
+          referencedDocIds.add(p.documentId);
+          if (p.overrides?.perspectiveSource?.documentId) {
+            referencedDocIds.add(p.overrides.perspectiveSource.documentId);
+          }
+        });
+
+        const removedDocIds = new Set(
+          latest.documents
+            .filter((d) => !referencedDocIds.has(d.id))
+            .map((d) => d.id)
+        );
+        const remainingDocs = latest.documents.filter((d) => !removedDocIds.has(d.id));
+        removedDocIds.forEach((docId) => releaseCrispPreviewDocument(docId));
+
+        const nextBookmarks: BookmarkItem[] = [];
+        let insertedMergedBm = false;
+        for (const bm of latest.bookmarks) {
+          if (replaceOriginals) {
+            const nextBmDocIds = bm.documentIds?.filter((id) => !removedDocIds.has(id));
+            const nextBmPageIds = bm.pageIds?.filter((id) => !mergedIdSet.has(id));
+            if (nextBmDocIds && nextBmDocIds.length > 0) {
+              const targetPageId =
+                bm.targetPageId && !mergedIdSet.has(bm.targetPageId)
+                  ? bm.targetPageId
+                  : nextBmPageIds?.[0] ?? newPageId;
+              const pageIdx = Math.max(
+                0,
+                nextPages.findIndex((p) => p.id === targetPageId)
+              );
+              nextBookmarks.push({
+                ...bm,
+                documentId: nextBmDocIds.includes(bm.documentId) ? bm.documentId : nextBmDocIds[0],
+                documentIds: nextBmDocIds,
+                pageIds: nextBmPageIds && nextBmPageIds.length > 0 ? nextBmPageIds : undefined,
+                targetPageId,
+                pageIndex: pageIdx,
+                itemCount: nextBmPageIds?.length ?? nextBmDocIds.length,
+              });
+              continue;
+            }
+            if (removedDocIds.has(bm.documentId) || mergedIdSet.has(bm.targetPageId)) {
+              continue;
+            }
+          }
+          const pageIdx = nextPages.findIndex((p) => p.id === bm.targetPageId);
+          nextBookmarks.push({
+            ...bm,
+            pageIndex: pageIdx >= 0 ? pageIdx : bm.pageIndex,
+          });
+        }
+
+        if (!insertedMergedBm) {
+          nextBookmarks.push({
+            id: `bm-${newDocId}`,
+            title: docName.replace(/\.png$/i, ''),
+            documentId: newDocId,
+            targetPageId: newPageId,
+            pageIndex: mergedInsertIndex,
+            level: 0,
+          });
+          nextBookmarks.sort((a, b) => a.pageIndex - b.pageIndex);
+        }
+
+        const nextOverlays = replaceOriginals
+          ? latest.overlays.flatMap((ov) => {
+              if (ov.target !== 'page') return [ov];
+              if (ov.targetScope === 'current' || ov.targetScope === 'selected') {
+                const keptTargets = ov.targetPageIds.filter((id) => !mergedIdSet.has(id));
+                const keptCoverage =
+                  ov.kind === 'text' && ov.coveragePageIds
+                    ? ov.coveragePageIds.filter((id) => !mergedIdSet.has(id))
+                    : undefined;
+                if (keptTargets.length === 0 && (!keptCoverage || keptCoverage.length === 0)) {
+                  return [];
+                }
+                return [
+                  {
+                    ...ov,
+                    targetPageIds: keptTargets,
+                    ...(keptCoverage !== undefined ? { coveragePageIds: keptCoverage } : {}),
+                  } as PageOverlay,
+                ];
+              }
+              return [ov];
+            })
+          : latest.overlays;
+
+        const nextCropDrafts = { ...latest.cropDrafts };
+        const nextPerspDrafts = { ...latest.perspectiveDrafts };
+        if (replaceOriginals) {
+          for (const id of mergedIdSet) {
+            delete nextCropDrafts[id];
+            delete nextPerspDrafts[id];
+          }
+        }
+
+        let nextEffects = latest.effects;
+        if (latest.effects.enabled && latest.effects.scope === 'selected') {
+          if (latest.effects.targetPageIds === undefined) {
+            // Materialize previous non-merged highlighted targets as empty so the newly
+            // highlighted merged image isn't double-filtered on screen.
+            nextEffects = { ...latest.effects, targetPageIds: [] };
+          } else if (replaceOriginals) {
+            nextEffects = {
+              ...latest.effects,
+              targetPageIds: latest.effects.targetPageIds.filter((id) => !mergedIdSet.has(id)),
+            };
+          }
+        }
+
+        const nextLayout = replaceOriginals
+          ? removeCellOverrides(latest.layout, mergedIdSet)
+          : latest.layout;
+
+        set({
+          documents: [...remainingDocs, newDoc],
+          pages: nextPages,
+          bookmarks: nextBookmarks,
+          overlays: nextOverlays,
+          effects: nextEffects,
+          layout: nextLayout,
+          cropDrafts: nextCropDrafts,
+          perspectiveDrafts: nextPerspDrafts,
+          activePageId: newPageId,
+          previewPageRequest: { pageId: newPageId },
+          isMergingPages: false,
+        });
+
+        pushUndo(
+          `ادغام ${dirLabelFa} ${orderedSourcePages.length} تصویر`,
+          `Merge ${orderedSourcePages.length} images (${direction})`,
+          before,
+          captureSnapshot(get())
+        );
+
+        get().addToast({
+          type: 'success',
+          title: isFa
+            ? `${orderedSourcePages.length} تصویر به‌صورت ${dirLabelFa} ادغام شدند`
+            : `Merged ${orderedSourcePages.length} images ${direction}ly`,
+        });
+
+        return newPageId;
+      } catch (err) {
+        set({ isMergingPages: false });
+        get().addToast({
+          type: 'error',
+          title: isFa ? 'خطا در ادغام تصاویر' : 'Failed to merge images',
+          message: err instanceof Error ? err.message : String(err),
+        });
+        return null;
+      }
     },
 
     makePagesArray: (pageIds, count) => {
@@ -2670,18 +3283,49 @@ export const useAppStore = create<AppState>((set, get) => {
       if (pageIds.length === 0) return;
       const before = captureSnapshot(get());
       const idSet = new Set(pageIds);
-      set((state) => ({
-        pages: state.pages.filter((p) => !idSet.has(p.id)),
-        layout: removeCellOverrides(state.layout, idSet),
-        ...(state.effects.targetPageIds !== undefined
-          ? {
-              effects: {
-                ...state.effects,
-                targetPageIds: state.effects.targetPageIds.filter((id) => !idSet.has(id)),
-              },
-            }
-          : {}),
-      }));
+      set((state) => {
+        const remainingPages = state.pages.filter((p) => !idSet.has(p.id));
+        const nextBookmarks = state.bookmarks.flatMap((bm) => {
+          const members = remainingPages.filter((p) =>
+            p.bookmarkId !== undefined
+              ? p.bookmarkId === bm.id
+              : bm.pageIds && bm.pageIds.length > 0
+                ? bm.pageIds.includes(p.id)
+                : bm.documentIds && bm.documentIds.length > 0
+                  ? bm.documentIds.includes(p.documentId)
+                  : p.documentId === bm.documentId
+          );
+          if (members.length === 0) {
+            return (bm.pageIds?.some((id) => idSet.has(id)) || idSet.has(bm.targetPageId)) ? [] : [bm];
+          }
+          const memberDocIds = Array.from(new Set(members.map((m) => m.documentId)));
+          const firstIdx = remainingPages.findIndex((p) => p.id === members[0].id);
+          return [
+            {
+              ...bm,
+              documentId: memberDocIds.includes(bm.documentId) ? bm.documentId : memberDocIds[0],
+              documentIds: memberDocIds,
+              pageIds: members.map((m) => m.id),
+              targetPageId: members[0].id,
+              pageIndex: Math.max(0, firstIdx),
+              itemCount: members.length,
+            },
+          ];
+        });
+        return {
+          pages: remainingPages,
+          bookmarks: nextBookmarks,
+          layout: removeCellOverrides(state.layout, idSet),
+          ...(state.effects.targetPageIds !== undefined
+            ? {
+                effects: {
+                  ...state.effects,
+                  targetPageIds: state.effects.targetPageIds.filter((id) => !idSet.has(id)),
+                },
+              }
+            : {}),
+        };
+      });
       pushUndo(
         `حذف ${pageIds.length} صفحه`,
         `Delete ${pageIds.length} page(s)`,
@@ -2721,28 +3365,38 @@ export const useAppStore = create<AppState>((set, get) => {
           pages: remainingPages,
           layout: removeCellOverrides(state.layout, removedPageIds),
           bookmarks: state.bookmarks.flatMap((bm) => {
-            const nextDocIds = bm.documentIds?.filter((id) => !targetIds.has(id));
-            const nextPageIds = bm.pageIds?.filter((id) => !removedPageIds.has(id));
-            if (nextDocIds && nextDocIds.length > 0) {
-              const remainingBmPages = nextPageIds && nextPageIds.length > 0 ? nextPageIds : undefined;
+            const members = remainingPages.filter((p) =>
+              p.bookmarkId !== undefined
+                ? p.bookmarkId === bm.id
+                : bm.pageIds && bm.pageIds.length > 0
+                  ? bm.pageIds.includes(p.id)
+                  : bm.documentIds && bm.documentIds.length > 0
+                    ? bm.documentIds.includes(p.documentId)
+                    : p.documentId === bm.documentId
+            );
+            if (members.length > 0) {
+              const memberDocIds = Array.from(new Set(members.map((m) => m.documentId)));
+              const firstIdx = remainingPages.findIndex((p) => p.id === members[0].id);
               const nextTargetPage =
-                bm.targetPageId && !removedPageIds.has(bm.targetPageId)
+                bm.targetPageId && !removedPageIds.has(bm.targetPageId) && members.some((m) => m.id === bm.targetPageId)
                   ? bm.targetPageId
-                  : remainingBmPages?.[0] ?? bm.targetPageId;
+                  : members[0].id;
               return [
                 {
                   ...bm,
-                  documentId: nextDocIds.includes(bm.documentId) ? bm.documentId : nextDocIds[0],
-                  documentIds: nextDocIds,
-                  pageIds: remainingBmPages,
+                  documentId: memberDocIds.includes(bm.documentId) ? bm.documentId : memberDocIds[0],
+                  documentIds: memberDocIds,
+                  pageIds: members.map((m) => m.id),
                   targetPageId: nextTargetPage,
-                  itemCount: remainingBmPages?.length ?? nextDocIds.length,
+                  pageIndex: Math.max(0, firstIdx),
+                  itemCount: members.length,
                 },
               ];
             }
             if (
               targetIds.has(bm.documentId) ||
-              (bm.documentIds && bm.documentIds.some((id) => targetIds.has(id)))
+              (bm.documentIds && bm.documentIds.some((id) => targetIds.has(id))) ||
+              (bm.pageIds && bm.pageIds.some((id) => removedPageIds.has(id)))
             ) {
               return [];
             }
@@ -2897,10 +3551,14 @@ export const useAppStore = create<AppState>((set, get) => {
         patch.customHeightMm !== undefined ||
         patch.orientation !== undefined;
       set((state) => {
-        // While booklet imposition is active, editing its controls must not send the preview
-        // back to the first sheet. Keep the operator on the current sheet; the preview clamps
-        // the index if a changed signature size reduces the total sheet count.
-        const preserveBookletPreview = !!(state.layout.booklet?.enabled || patch.booklet?.enabled);
+        // While booklet or poster imposition is active, editing its controls keeps the operator on the
+        // current sheet; PreviewWorkspace clamps the index if the sheet count shrinks.
+        const preserveModePreview = !!(
+          state.layout.booklet?.enabled ||
+          patch.booklet?.enabled ||
+          state.layout.poster?.enabled ||
+          patch.poster?.enabled
+        );
         const activePrinter = state.printers.find((p) => p.name === state.selectedPrinterName);
         const minMargins = resolvePrinterMinMargins(state.printerMargins, activePrinter);
         const nextPatch = patch.marginsMm
@@ -2913,6 +3571,7 @@ export const useAppStore = create<AppState>((set, get) => {
             nextPatch.rows !== undefined ||
             nextPatch.cols !== undefined ||
             nextPatch.booklet?.enabled ||
+            nextPatch.poster?.enabled ||
             nextPatch.placementMode === 'sequential');
         const mergedLayout: LayoutSettings = {
           ...state.layout,
@@ -2920,6 +3579,11 @@ export const useAppStore = create<AppState>((set, get) => {
           ...(clearCustomCells ? { customCells: undefined } : {}),
           ...(nextPatch.marginsMm && !nextPatch.marginMode ? { marginMode: 'custom' as const } : {}),
         };
+        if (patch.poster?.enabled === true && mergedLayout.booklet?.enabled) {
+          mergedLayout.booklet = { ...mergedLayout.booklet, enabled: false };
+        } else if (patch.booklet?.enabled === true && mergedLayout.poster?.enabled) {
+          mergedLayout.poster = { ...mergedLayout.poster, enabled: false };
+        }
         const bookletDuplexChanged =
           patch.booklet?.duplexMode !== undefined &&
           patch.booklet.duplexMode !== state.layout.booklet?.duplexMode;
@@ -2927,6 +3591,10 @@ export const useAppStore = create<AppState>((set, get) => {
           patch.booklet?.enabled === true &&
           !state.layout.booklet?.enabled &&
           state.layout.duplexMode === 'none';
+        const posterJustEnabled =
+          patch.poster?.enabled === true &&
+          !state.layout.poster?.enabled &&
+          mergedLayout.duplexMode !== 'none';
         const unifiedDuplex: DuplexMode | undefined =
           patch.duplexMode !== undefined
             ? patch.duplexMode
@@ -2934,7 +3602,9 @@ export const useAppStore = create<AppState>((set, get) => {
               ? patch.booklet!.duplexMode
               : bookletJustEnabledFromSimplex
                 ? (mergedLayout.booklet?.duplexMode ?? 'short-edge')
-                : undefined;
+                : posterJustEnabled
+                  ? 'none'
+                  : undefined;
 
         const synced = unifiedDuplex !== undefined
           ? syncDuplexOnLayoutAndPrinters(mergedLayout, state.printers, unifiedDuplex)
@@ -3003,13 +3673,36 @@ export const useAppStore = create<AppState>((set, get) => {
           });
         }
 
+        const posterModeActivated =
+          patch.poster?.enabled === true && !state.layout.poster?.enabled;
+        const posterModeDeactivated =
+          patch.poster?.enabled === false && Boolean(state.layout.poster?.enabled);
+        const posterGeometryChanged =
+          Boolean(synced.layout.poster?.enabled && !synced.layout.booklet?.enabled) &&
+          (posterModeActivated ||
+            patch.poster?.sizingMode !== undefined ||
+            patch.poster?.targetPaperSize !== undefined ||
+            patch.poster?.targetWidthMm !== undefined ||
+            patch.poster?.targetHeightMm !== undefined ||
+            patch.poster?.targetOrientation !== undefined ||
+            patch.poster?.rows !== undefined ||
+            patch.poster?.cols !== undefined ||
+            patch.poster?.scalePercent !== undefined ||
+            paperOrOrientChanged);
+
         return {
           layout: synced.layout,
           ...(nextPatch.marginsMm && synced.layout.marginMode !== 'printer'
             ? { lastCustomMarginsMm: synced.layout.marginsMm }
             : {}),
           ...(nextPrinters !== state.printers ? { printers: nextPrinters } : {}),
-          ...(preserveBookletPreview ? {} : { activeSheetIndex: 0 }),
+          ...(preserveModePreview ? {} : { activeSheetIndex: 0 }),
+          ...(posterModeActivated
+            ? { posterPreviewMode: 'master' as const, activePosterTileIndex: 0 }
+            : {}),
+          ...(posterGeometryChanged || posterModeDeactivated
+            ? { fitPageNonce: state.fitPageNonce + 1 }
+            : {}),
         };
       });
       if (profileToSync) {
@@ -3346,10 +4039,18 @@ export const useAppStore = create<AppState>((set, get) => {
         } else if (patch.scope === 'selected' || state.effects.targetPageIds === undefined) {
           targetPageIds = state.pages.filter((p) => p.isHighlighted).map((p) => p.id);
         }
+        const nextShadow =
+          patch.shadowBalance !== undefined
+            ? normalizeShadowBalance({
+                ...(state.effects.shadowBalance ?? DEFAULT_SHADOW_BALANCE),
+                ...patch.shadowBalance,
+              })
+            : state.effects.shadowBalance ?? { ...DEFAULT_SHADOW_BALANCE };
         return {
           effects: {
             ...state.effects,
             ...patch,
+            shadowBalance: nextShadow,
             targetPageIds,
             enabled: patch.enabled !== undefined ? patch.enabled : true,
           },
@@ -3358,6 +4059,319 @@ export const useAppStore = create<AppState>((set, get) => {
       if (recordUndo) {
         pushUndo('تغییر افکت‌های تصویر', 'Update visual effects', before, captureSnapshot(get()));
       }
+    },
+
+    applyEffectsToPages: (pageIds, patch, recordUndo = false) => {
+      const idSet = new Set(pageIds);
+      if (idSet.size === 0) return;
+      const before = captureSnapshot(get());
+      set((state) => ({
+        pages: state.pages.map((p) => {
+          if (!idSet.has(p.id)) return p;
+          const nextOverrides: NonNullable<PageItem['overrides']> = { ...(p.overrides ?? {}) };
+          for (const [key, val] of Object.entries(patch)) {
+            if (key === 'shadowBalance') {
+              if (val === undefined) delete nextOverrides.shadowBalance;
+              else {
+                nextOverrides.shadowBalance = normalizeShadowBalance({
+                  ...(state.effects.shadowBalance ?? DEFAULT_SHADOW_BALANCE),
+                  ...(nextOverrides.shadowBalance ?? {}),
+                  ...(val as Partial<ShadowBalanceSettings>),
+                });
+              }
+            } else if (val === undefined) {
+              delete (nextOverrides as Record<string, unknown>)[key];
+            } else {
+              (nextOverrides as Record<string, unknown>)[key] = val;
+            }
+          }
+          const hasAny = Object.keys(nextOverrides).length > 0;
+          return { ...p, overrides: hasAny ? nextOverrides : undefined };
+        }),
+      }));
+      if (recordUndo) {
+        pushUndo('تغییر افکت‌های صفحه انتخاب‌شده', 'Update selected page effects', before, captureSnapshot(get()));
+      }
+    },
+
+    applyEffectsToCell: (pageId, occurrenceKey, patch, recordUndo = false) => {
+      if (!occurrenceKey) return;
+      const before = captureSnapshot(get());
+      set((state) => {
+        const existing = state.layout.cellOverrides?.[occurrenceKey] ?? { pageId };
+        const prevEffects = existing.effects ?? {};
+        const nextEffects: CellEffectsOverride = { ...prevEffects };
+        for (const [key, val] of Object.entries(patch)) {
+          if (key === 'shadowBalance') {
+            if (val === undefined) delete nextEffects.shadowBalance;
+            else {
+              nextEffects.shadowBalance = normalizeShadowBalance({
+                ...(state.effects.shadowBalance ?? DEFAULT_SHADOW_BALANCE),
+                ...(prevEffects.shadowBalance ?? {}),
+                ...(val as Partial<ShadowBalanceSettings>),
+              });
+            }
+          } else if (val === undefined) {
+            delete (nextEffects as Record<string, unknown>)[key];
+          } else {
+            (nextEffects as Record<string, unknown>)[key] = val;
+          }
+        }
+        const updated = { ...existing, pageId };
+        if (Object.keys(nextEffects).length > 0) updated.effects = nextEffects;
+        else delete updated.effects;
+        return {
+          layout: {
+            ...state.layout,
+            cellOverrides: {
+              ...state.layout.cellOverrides,
+              [occurrenceKey]: updated,
+            },
+          },
+        };
+      });
+      if (recordUndo) {
+        pushUndo('تغییر افکت سلول', 'Update cell effects', before, captureSnapshot(get()));
+      }
+    },
+
+    resetPageAndCellEffects: (scopeMode, pageIds, occurrenceKey) => {
+      const before = captureSnapshot(get());
+      const clearEffectFields = (ov: PageItem['overrides']): PageItem['overrides'] => {
+        if (!ov) return undefined;
+        const copy = { ...ov };
+        delete copy.invert;
+        delete copy.grayscale;
+        delete copy.threshold;
+        delete copy.thresholdValue;
+        delete copy.blackText;
+        delete copy.brightness;
+        delete copy.contrast;
+        delete copy.gamma;
+        delete copy.sharpness;
+        delete copy.shadowBalance;
+        return Object.keys(copy).length > 0 ? copy : undefined;
+      };
+      if (scopeMode === 'cell' && occurrenceKey) {
+        set((state) => {
+          const existing = state.layout.cellOverrides?.[occurrenceKey];
+          if (!existing) return state;
+          const { effects: _effects, ...rest } = existing;
+          return {
+            layout: {
+              ...state.layout,
+              cellOverrides: {
+                ...state.layout.cellOverrides,
+                [occurrenceKey]: rest,
+              },
+            },
+          };
+        });
+        pushUndo('بازنشانی افکت سلول', 'Reset cell effects', before, captureSnapshot(get()));
+        return;
+      }
+      if (scopeMode === 'selected') {
+        const targets = new Set(pageIds ?? get().pages.filter((p) => p.isHighlighted).map((p) => p.id));
+        if (targets.size === 0) return;
+        set((state) => ({
+          pages: state.pages.map((p) => (targets.has(p.id) ? { ...p, overrides: clearEffectFields(p.overrides) } : p)),
+        }));
+        pushUndo('بازنشانی افکت صفحات انتخاب‌شده', 'Reset selected page effects', before, captureSnapshot(get()));
+        return;
+      }
+      get().resetEffects();
+    },
+
+    updateShadowBalance: (patch, recordUndo = false) => {
+      const before = captureSnapshot(get());
+      set((state) => {
+        const nextShadow = normalizeShadowBalance({
+          ...(state.effects.shadowBalance ?? DEFAULT_SHADOW_BALANCE),
+          ...patch,
+        });
+        const targetPageIds =
+          state.effects.scope === 'selected' && state.effects.targetPageIds === undefined
+            ? state.pages.filter((p) => p.isHighlighted).map((p) => p.id)
+            : state.effects.targetPageIds;
+        return {
+          effects: {
+            ...state.effects,
+            enabled: true,
+            targetPageIds,
+            shadowBalance: nextShadow,
+          },
+        };
+      });
+      if (recordUndo) {
+        pushUndo(
+          'تنظیم تعادل نور و حذف سایه',
+          'Update shadow & lighting balance',
+          before,
+          captureSnapshot(get())
+        );
+      }
+    },
+
+    setPageShadowBalance: (pageId, patch, recordUndo = false) => {
+      const before = captureSnapshot(get());
+      set((state) => ({
+        pages: state.pages.map((p) => {
+          if (p.id !== pageId) return p;
+          const nextOverrides = p.overrides ? { ...p.overrides } : {};
+          if (patch === null) {
+            delete nextOverrides.shadowBalance;
+          } else {
+            nextOverrides.shadowBalance = normalizeShadowBalance({
+              ...(state.effects.shadowBalance ?? DEFAULT_SHADOW_BALANCE),
+              ...(nextOverrides.shadowBalance ?? {}),
+              ...patch,
+            });
+          }
+          const hasAnyOverride = Object.keys(nextOverrides).length > 0;
+          return {
+            ...p,
+            overrides: hasAnyOverride ? nextOverrides : undefined,
+          };
+        }),
+      }));
+      if (recordUndo) {
+        pushUndo(
+          patch === null ? 'حذف تنظیم اختصاصی سایه صفحه' : 'تنظیم اختصاصی تعادل نور صفحه',
+          patch === null ? 'Clear per-page shadow balance' : 'Set per-page shadow balance',
+          before,
+          captureSnapshot(get())
+        );
+      }
+    },
+
+    autoBalanceShadowLighting: async (options) => {
+      const state = get();
+      const isFa = state.settings.language === 'fa';
+      const targetPage =
+        (options?.pageId ? state.pages.find((p) => p.id === options.pageId) : undefined) ??
+        state.pages.find((p) => p.id === state.activePageId) ??
+        state.pages.find((p) => p.isHighlighted) ??
+        state.pages[0];
+
+      let recommended = normalizeShadowBalance({
+        ...DEFAULT_SHADOW_BALANCE,
+        enabled: true,
+        auto: true,
+      });
+
+      if (targetPage && !targetPage.isBlankPage) {
+        try {
+          const doc = state.documents.find((d) => d.id === targetPage.documentId);
+          let bytes: Uint8Array | null = null;
+          let mimeType = 'image/png';
+          if (doc?.fileType === 'image' && doc.rawBytes && doc.rawBytes.length > 0) {
+            bytes = doc.rawBytes;
+            mimeType = doc.mimeType || 'image/png';
+          } else if (targetPage.thumbnailDataUrl) {
+            if (targetPage.thumbnailDataUrl.startsWith('data:')) {
+              const comma = targetPage.thumbnailDataUrl.indexOf(',');
+              if (comma > 0) {
+                const header = targetPage.thumbnailDataUrl.slice(5, comma);
+                mimeType = header.split(';')[0] || 'image/png';
+                const b64 = targetPage.thumbnailDataUrl.slice(comma + 1);
+                const bin = atob(b64);
+                const buf = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+                bytes = buf;
+              }
+            } else if (typeof fetch === 'function') {
+              const resp = await fetch(targetPage.thumbnailDataUrl);
+              const ab = await resp.arrayBuffer();
+              bytes = new Uint8Array(ab);
+              mimeType = resp.headers.get('content-type') || 'image/png';
+            }
+          }
+          if (bytes && bytes.length > 0) {
+            const decoded = await decodeImageBytesToRgba(bytes, mimeType);
+            const analysis = analyzePageIllumination(
+              decoded.rgba,
+              decoded.width,
+              decoded.height
+            );
+            recommended = analysis.recommended;
+          }
+        } catch {
+          // Graceful fallback to smart auto defaults if page pixels cannot be decoded here
+        }
+      }
+
+      const before = captureSnapshot(get());
+      if (options?.occurrenceKey && targetPage) {
+        const occKey = options.occurrenceKey;
+        set((s) => {
+          const existing = s.layout.cellOverrides?.[occKey] ?? { pageId: targetPage.id };
+          return {
+            layout: {
+              ...s.layout,
+              cellOverrides: {
+                ...s.layout.cellOverrides,
+                [occKey]: {
+                  ...existing,
+                  pageId: targetPage.id,
+                  effects: {
+                    ...(existing.effects ?? {}),
+                    shadowBalance: recommended,
+                  },
+                },
+              },
+            },
+          };
+        });
+      } else {
+        const applyPerPage = Boolean(
+          options?.perPage || (targetPage && targetPage.overrides?.shadowBalance !== undefined)
+        );
+
+        if (applyPerPage && targetPage) {
+          set((s) => ({
+            pages: s.pages.map((p) =>
+              p.id === targetPage.id
+                ? {
+                    ...p,
+                    overrides: {
+                      ...(p.overrides ?? {}),
+                      shadowBalance: recommended,
+                    },
+                  }
+                : p
+            ),
+          }));
+        } else {
+          set((s) => ({
+            effects: {
+              ...s.effects,
+              enabled: true,
+              targetPageIds:
+                s.effects.scope === 'selected' && s.effects.targetPageIds === undefined
+                  ? s.pages.filter((p) => p.isHighlighted).map((p) => p.id)
+                  : s.effects.targetPageIds,
+              shadowBalance: recommended,
+            },
+          }));
+        }
+      }
+
+      pushUndo(
+        'تعادل خودکار نور و حذف سایه',
+        'Auto shadow & lighting balance',
+        before,
+        captureSnapshot(get())
+      );
+
+      get().addToast({
+        type: 'success',
+        title: isFa
+          ? 'تعادل خودکار نور و حذف سایه اعمال شد'
+          : 'Auto shadow & lighting balance applied',
+        message: isFa
+          ? `قدرت ${recommended.strength}% · سفیدی کاغذ ${recommended.whitePoint}% — می‌توانید با اسلایدرها تنظیم را ویرایش کنید.`
+          : `Strength ${recommended.strength}% · White point ${recommended.whitePoint}% — fine-tune anytime with sliders.`,
+      });
     },
 
     toggleGlobalInvert: () => {
@@ -3403,8 +4417,22 @@ export const useAppStore = create<AppState>((set, get) => {
     resetEffects: () => {
       const before = captureSnapshot(get());
       set((state) => ({
-        effects: DEFAULT_EFFECTS,
+        effects: {
+          ...DEFAULT_EFFECTS,
+          shadowBalance: { ...DEFAULT_SHADOW_BALANCE },
+        },
         pages: state.pages.map((p) => ({ ...p, overrides: undefined })),
+        layout: {
+          ...state.layout,
+          cellOverrides: state.layout.cellOverrides
+            ? Object.fromEntries(
+                Object.entries(state.layout.cellOverrides).map(([k, v]) => {
+                  const { effects: _e, ...rest } = v;
+                  return [k, rest];
+                })
+              )
+            : undefined,
+        },
       }));
       pushUndo('بازنشانی افکت‌ها', 'Reset all effects', before, captureSnapshot(get()));
     },
@@ -3431,39 +4459,237 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     addOverlay: (overlay) => {
-      const state=get();
-      if (state.overlays.some(item=>item.id===overlay.id)) return;
-      const before=captureSnapshot(state);
-      set({overlays:[...state.overlays,overlay],selectedOverlayId:overlay.id});
+      const state = get();
+      if (state.overlays.some((item) => item.id === overlay.id)) return;
+      const before = captureSnapshot(state);
+      set({ overlays: [...state.overlays, overlay], selectedOverlayId: overlay.id, selectedOverlayIds: [overlay.id] });
       pushUndo('افزودن لایه', 'Add overlay', before, captureSnapshot(get()));
     },
     updateOverlay: (id, patch) => {
-      const state=get();
-      const item=state.overlays.find(overlay=>overlay.id===id);
+      const state = get();
+      const item = state.overlays.find((overlay) => overlay.id === id);
       if (!item) return;
-      const before=captureSnapshot(state);
-      set({overlays:state.overlays.map(overlay=>overlay.id===id ? {...overlay,...patch,id:item.id,kind:item.kind} as PageOverlay : overlay)});
+      const before = captureSnapshot(state);
+      set({
+        overlays: state.overlays.map((overlay) =>
+          overlay.id === id ? ({ ...overlay, ...patch, id: item.id, kind: item.kind } as PageOverlay) : overlay
+        ),
+      });
       pushUndo('ویرایش لایه', 'Edit overlay', before, captureSnapshot(get()));
     },
+    updateOverlaysBatch: (updates, labelFa = 'ویرایش گروهی لایه‌ها', labelEn = 'Batch edit overlays') => {
+      if (!updates.length) return;
+      const state = get();
+      const patchById = new Map(updates.map((u) => [u.id, u.patch]));
+      if (!state.overlays.some((o) => patchById.has(o.id))) return;
+      const before = captureSnapshot(state);
+      set({
+        overlays: state.overlays.map((overlay) => {
+          const patch = patchById.get(overlay.id);
+          return patch ? ({ ...overlay, ...patch, id: overlay.id, kind: overlay.kind } as PageOverlay) : overlay;
+        }),
+      });
+      pushUndo(labelFa, labelEn, before, captureSnapshot(get()));
+    },
     removeOverlay: (id) => {
-      if(get().textEdit?.overlayId===id) get().finishTextEdit();
-      const state=get(); if(!state.overlays.some(item=>item.id===id)) return;
-      const before=captureSnapshot(state);
+      if (get().textEdit?.overlayId === id) get().finishTextEdit();
+      const state = get();
+      if (!state.overlays.some((item) => item.id === id)) return;
+      const before = captureSnapshot(state);
+      const nextIds = state.selectedOverlayIds.filter((itemId) => itemId !== id);
+      const nextPrimary = state.selectedOverlayId === id ? (nextIds[0] ?? null) : state.selectedOverlayId;
       // A marquee waiting for `Delete` on a layer that is gone must not commit onto nothing (or worse, onto a
       // new layer that happens to take the id later).
-      set({overlays:state.overlays.filter(item=>item.id!==id),selectedOverlayId:state.selectedOverlayId===id?null:state.selectedOverlayId,
-        ...(state.erasePending?.overlayId===id?{erasePending:null}:{})});
+      set({
+        overlays: state.overlays.filter((item) => item.id !== id),
+        selectedOverlayId: nextPrimary,
+        selectedOverlayIds: nextIds,
+        ...(state.erasePending?.overlayId === id ? { erasePending: null } : {}),
+      });
       pushUndo('حذف لایه', 'Remove overlay', before, captureSnapshot(get()));
     },
-    selectOverlay: id => {
+    removeOverlays: (ids) => {
+      const idSet = new Set(ids);
+      if (idSet.size === 0) return;
+      if (get().textEdit && idSet.has(get().textEdit!.overlayId)) get().finishTextEdit();
+      const state = get();
+      if (!state.overlays.some((item) => idSet.has(item.id))) return;
+      const before = captureSnapshot(state);
+      const remaining = state.overlays.filter((item) => !idSet.has(item.id));
+      const nextIds = state.selectedOverlayIds.filter((itemId) => !idSet.has(itemId));
+      const nextPrimary =
+        state.selectedOverlayId && !idSet.has(state.selectedOverlayId)
+          ? state.selectedOverlayId
+          : (nextIds[0] ?? null);
+      set({
+        overlays: remaining,
+        selectedOverlayId: nextPrimary,
+        selectedOverlayIds: nextIds,
+        ...(state.erasePending && idSet.has(state.erasePending.overlayId) ? { erasePending: null } : {}),
+      });
+      pushUndo('حذف لایه‌های انتخاب‌شده', 'Delete selected overlays', before, captureSnapshot(get()));
+    },
+    selectOverlay: (id, options) => {
       if (get().textEdit && get().textEdit?.overlayId !== id) get().finishTextEdit();
-      const overlay = id ? get().overlays.find(item => item.id === id) : undefined;
-      set(() => ({
-        selectedOverlayId: id,
-        ...(overlay && (overlay.kind === 'text' || overlay.kind === 'numbering' || overlay.kind === 'image' || overlay.kind === 'shape')
-          ? { activeInspectorTool: overlay.kind, inspectorCollapsed: false }
+      const state = get();
+      if (!id) {
+        set({ selectedOverlayId: null, selectedOverlayIds: [] });
+        return;
+      }
+      const overlay = state.overlays.find((item) => item.id === id);
+      if (!overlay) return;
+      const cohort =
+        !options?.ignoreGroup && overlay.groupId
+          ? state.overlays.filter((item) => item.groupId === overlay.groupId).map((item) => item.id)
+          : [overlay.id];
+      const existingValid = state.selectedOverlayIds.filter((x) => state.overlays.some((o) => o.id === x));
+      let nextIds: string[];
+      let nextPrimary: string | null = overlay.id;
+      if (options?.additive) {
+        const alreadyIn = existingValid.includes(overlay.id);
+        if (alreadyIn) {
+          const cohortSet = new Set(cohort);
+          nextIds = existingValid.filter((x) => !cohortSet.has(x));
+          nextPrimary = nextIds[nextIds.length - 1] ?? null;
+        } else {
+          nextIds = Array.from(new Set([...existingValid, ...cohort]));
+        }
+      } else if (options?.keepMultiIfSelected && existingValid.includes(overlay.id)) {
+        nextIds = Array.from(new Set([...existingValid, ...cohort]));
+      } else {
+        nextIds = cohort;
+      }
+      const primaryOverlay = nextPrimary ? state.overlays.find((item) => item.id === nextPrimary) : undefined;
+      set({
+        selectedOverlayId: nextPrimary,
+        selectedOverlayIds: nextIds,
+        ...(primaryOverlay &&
+        (primaryOverlay.kind === 'text' ||
+          primaryOverlay.kind === 'numbering' ||
+          primaryOverlay.kind === 'image' ||
+          primaryOverlay.kind === 'shape')
+          ? { activeInspectorTool: primaryOverlay.kind, inspectorCollapsed: false }
           : {}),
-      }));
+      });
+    },
+    setSelectedOverlayIds: (ids) => {
+      if (get().textEdit) get().finishTextEdit();
+      const state = get();
+      const validSet = new Set(state.overlays.map((o) => o.id));
+      const deduped = Array.from(new Set(ids.filter((id) => validSet.has(id))));
+      const nextPrimary = deduped.includes(state.selectedOverlayId ?? '')
+        ? state.selectedOverlayId
+        : (deduped[0] ?? null);
+      const primaryOverlay = nextPrimary ? state.overlays.find((item) => item.id === nextPrimary) : undefined;
+      set({
+        selectedOverlayIds: deduped,
+        selectedOverlayId: nextPrimary,
+        ...(primaryOverlay &&
+        (primaryOverlay.kind === 'text' ||
+          primaryOverlay.kind === 'numbering' ||
+          primaryOverlay.kind === 'image' ||
+          primaryOverlay.kind === 'shape')
+          ? { activeInspectorTool: primaryOverlay.kind, inspectorCollapsed: false }
+          : {}),
+      });
+    },
+    groupOverlays: (ids) => {
+      const state = get();
+      const candidateIds = Array.from(
+        new Set(
+          (ids && ids.length > 0 ? ids : state.selectedOverlayIds).filter((id) =>
+            state.overlays.some((o) => o.id === id)
+          )
+        )
+      );
+      if (candidateIds.length < 2) return null;
+      const before = captureSnapshot(state);
+      const newGroupId = `grp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const candidateSet = new Set(candidateIds);
+      const nextOverlays = state.overlays.map((overlay) =>
+        candidateSet.has(overlay.id) ? ({ ...overlay, groupId: newGroupId } as PageOverlay) : overlay
+      );
+      const nextPrimary = candidateSet.has(state.selectedOverlayId ?? '')
+        ? state.selectedOverlayId
+        : candidateIds[0];
+      set({
+        overlays: nextOverlays,
+        selectedOverlayIds: candidateIds,
+        selectedOverlayId: nextPrimary,
+      });
+      pushUndo('گروه‌بندی اشکال و لایه‌ها', 'Group selected objects', before, captureSnapshot(get()));
+      return newGroupId;
+    },
+    ungroupOverlays: (idsOrGroupId) => {
+      const state = get();
+      const targetOverlayIds = new Set<string>();
+      const targetGroupIds = new Set<string>();
+      if (typeof idsOrGroupId === 'string') {
+        targetGroupIds.add(idsOrGroupId);
+      } else {
+        const seedIds =
+          idsOrGroupId && idsOrGroupId.length > 0
+            ? idsOrGroupId
+            : state.selectedOverlayIds.length > 0
+              ? state.selectedOverlayIds
+              : state.selectedOverlayId
+                ? [state.selectedOverlayId]
+                : [];
+        for (const id of seedIds) {
+          targetOverlayIds.add(id);
+          const item = state.overlays.find((o) => o.id === id);
+          if (item?.groupId) targetGroupIds.add(item.groupId);
+        }
+      }
+      const affected = state.overlays.filter(
+        (o) => o.groupId && (targetGroupIds.has(o.groupId) || targetOverlayIds.has(o.id))
+      );
+      if (affected.length === 0) return;
+      const before = captureSnapshot(state);
+      const affectedIds = new Set(affected.map((o) => o.id));
+      const nextOverlays = state.overlays.map((overlay) => {
+        if (!affectedIds.has(overlay.id)) return overlay;
+        const { groupId: _removed, ...rest } = overlay as PageOverlay & { groupId?: string };
+        return rest as PageOverlay;
+      });
+      set({ overlays: nextOverlays });
+      pushUndo('لغو گروه اشکال و لایه‌ها', 'Ungroup selected objects', before, captureSnapshot(get()));
+    },
+    alignOverlays: (direction, ids) => {
+      const state = get();
+      const wantedIds =
+        ids && ids.length > 0
+          ? ids
+          : state.selectedOverlayIds.length > 0
+            ? state.selectedOverlayIds
+            : state.selectedOverlayId
+              ? [state.selectedOverlayId]
+              : [];
+      const uniqueIdSet = new Set(wantedIds);
+      const targets = state.overlays.filter((o) => uniqueIdSet.has(o.id));
+      if (targets.length < 2) return;
+      const sheets = computeImpositionSheets(state.pages, state.layout);
+      const activeSheet = sheets[Math.min(state.activeSheetIndex, Math.max(0, sheets.length - 1))];
+      const updates = resolveMultiOverlayAlignUpdates(activeSheet, targets, direction);
+      if (updates.length === 0) return;
+      get().updateOverlaysBatch(updates, 'تراز کردن اشکال انتخاب‌شده', 'Align selected shapes');
+    },
+    toggleMirrorPrint: () => {
+      const state = get();
+      const before = captureSnapshot(state);
+      const nextMirror = !state.layout.mirrorPrint;
+      set({
+        layout: {
+          ...state.layout,
+          mirrorPrint: nextMirror,
+        },
+      });
+      pushUndo(
+        nextMirror ? 'فعال‌سازی چاپ معکوس آینه‌ای (Mirror)' : 'غیرفعال‌سازی چاپ معکوس آینه‌ای',
+        nextMirror ? 'Enable Mirror Print' : 'Disable Mirror Print',
+        before,
+        captureSnapshot(get())
+      );
     },
     addImageOverlayFiles: async (files, sheet, point) => {
       if(get().textEdit)get().finishTextEdit();
@@ -3492,7 +4718,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const state=get();
       const before=captureSnapshot(state);
       const first=created[0];
-      set({overlays:[...state.overlays,...created],selectedOverlayId:first.id,activeInspectorTool:'image',inspectorCollapsed:false,
+      set({overlays:[...state.overlays,...created],selectedOverlayId:first.id,selectedOverlayIds:created.map(c=>c.id),activeInspectorTool:'image',inspectorCollapsed:false,
         ...(first.target==='page'&&first.targetPageIds[0]?{activePageId:first.targetPageIds[0]}:{})});
       pushUndo(created.length>1?`افزودن ${created.length} تصویر`:'افزودن تصویر روی صفحه',
         created.length>1?`Add ${created.length} pictures to the page`:'Add picture to page',before,captureSnapshot(get()));
@@ -3609,7 +4835,7 @@ export const useAppStore = create<AppState>((set, get) => {
         fontSize:convertLegacy?legacy.fontSizePt:14,fontFamily:'Vazirmatn',color:'#000000',bold:false,italic:false,align:'center',lockAspect:true,format,template,
         startOffset:convertLegacy?legacy.startNumber:1,padZeros:convertLegacy&&legacy.format==='bates'?Math.max(3,Math.min(10,legacy.batesDigits)):0,customScript:''};
       const before=captureSnapshot(state);
-      set({overlays:[...state.overlays,item],selectedOverlayId:item.id,...(convertLegacy?{pageNumbering:{...legacy,enabled:false}}:{})});
+      set({overlays:[...state.overlays,item],selectedOverlayId:item.id,selectedOverlayIds:[item.id],...(convertLegacy?{pageNumbering:{...legacy,enabled:false}}:{})});
       pushUndo('افزودن شماره صفحه','Add page numbering',before,captureSnapshot(get()));
       if(!convertLegacy && legacy.enabled){
         get().addToast({type:'warning',title:state.settings.language==='fa'
@@ -3694,7 +4920,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if(existing)get().finishTextEdit();
       const item=get().overlays.find(o=>o.id===id);
       if(!item || item.kind!=='text')return;
-      set({selectedOverlayId:id,textEdit:{overlayId:id,occurrenceKey,text:item.text,ranges:item.scriptRanges??[],selectionStart:0,selectionEnd:0}});
+      set({selectedOverlayId:id,selectedOverlayIds:[id],textEdit:{overlayId:id,occurrenceKey,text:item.text,ranges:item.scriptRanges??[],selectionStart:0,selectionEnd:0}});
     },
     updateTextDraft: (text,start,end) => set(state=>{
       const edit=state.textEdit;if(!edit)return state;
@@ -3857,10 +5083,16 @@ export const useAppStore = create<AppState>((set, get) => {
           booklet: defaultLayout.booklet
             ? { ...defaultLayout.booklet, ...(presetLayout.booklet ?? {}) }
             : presetLayout.booklet,
+          poster: defaultLayout.poster
+            ? { ...defaultLayout.poster, ...(presetLayout.poster ?? {}) }
+            : presetLayout.poster,
         };
         const nextEffects: EffectsSettings = {
           ...DEFAULT_EFFECTS,
           ...(preset.effects ? structuredClone(preset.effects) : {}),
+          shadowBalance: normalizeShadowBalance(
+            preset.effects?.shadowBalance ?? DEFAULT_SHADOW_BALANCE
+          ),
         };
         if (nextEffects.scope === 'selected') {
           const validIds = new Set(state.pages.map((p) => p.id));
@@ -3878,9 +5110,11 @@ export const useAppStore = create<AppState>((set, get) => {
               ...structuredClone(preset.numberingOverlays),
             ]
           : state.overlays;
-        const nextSelectedOverlayId = nextOverlays.some((o) => o.id === state.selectedOverlayId)
+        const nextOverlayIds = new Set(nextOverlays.map((o) => o.id));
+        const nextSelectedOverlayIds = state.selectedOverlayIds.filter((id) => nextOverlayIds.has(id));
+        const nextSelectedOverlayId = nextOverlayIds.has(state.selectedOverlayId ?? '')
           ? state.selectedOverlayId
-          : null;
+          : (nextSelectedOverlayIds[0] ?? null);
         return {
           layout: nextLayout,
           printers: syncPrintersWithLayout(state.printers, state.selectedPrinterName, nextLayout),
@@ -3889,6 +5123,9 @@ export const useAppStore = create<AppState>((set, get) => {
           pageNumbering: { ...getDefaultPageNumberSettings(), ...(preset.pageNumbering ? structuredClone(preset.pageNumbering) : {}) },
           overlays: nextOverlays,
           selectedOverlayId: nextSelectedOverlayId,
+          selectedOverlayIds: nextSelectedOverlayId && !nextSelectedOverlayIds.includes(nextSelectedOverlayId)
+            ? [nextSelectedOverlayId, ...nextSelectedOverlayIds]
+            : nextSelectedOverlayIds,
           activeSheetIndex: 0,
         };
       });
@@ -3926,6 +5163,7 @@ export const useAppStore = create<AppState>((set, get) => {
           pageNumbering: getDefaultPageNumberSettings(),
           overlays: [],
           selectedOverlayId: null,
+          selectedOverlayIds: [],
           textEdit: null,
           eraseTool: 'off',
           erasePending: null,
@@ -4137,7 +5375,15 @@ export const useAppStore = create<AppState>((set, get) => {
           return {
             layout: loadedLayout,
             printers: syncPrintersDuplex(state.printers, loadedLayout.duplexMode),
-            effects: parsed.effects ?? DEFAULT_EFFECTS,
+            effects: parsed.effects
+              ? {
+                  ...DEFAULT_EFFECTS,
+                  ...parsed.effects,
+                  shadowBalance: normalizeShadowBalance(
+                    parsed.effects.shadowBalance ?? DEFAULT_SHADOW_BALANCE
+                  ),
+                }
+              : DEFAULT_EFFECTS,
             watermark: parsed.watermark ?? getDefaultWatermarkSettings(),
             pageNumbering: parsed.pageNumbering ?? getDefaultPageNumberSettings(),
             // Overlays come from a file, so the two fields that decide *what a number counts* and *whether a
@@ -4147,7 +5393,7 @@ export const useAppStore = create<AppState>((set, get) => {
                 ? { ...overlay, ...sanitizeSequence(overlay.sequenceBasis, overlay.sequenceDirection) }
                 : overlay)
               : [],
-            selectedOverlayId: null, textEdit: null, activePageId: null, eraseTool: 'off', erasePending: null,
+            selectedOverlayId: null, selectedOverlayIds: [], textEdit: null, activePageId: null, eraseTool: 'off', erasePending: null,
             documents: parsed.documents as SourceDocument[],
             pages: parsed.pages,
             bookmarks: parsed.bookmarks ?? [],
@@ -4207,7 +5453,12 @@ export const useAppStore = create<AppState>((set, get) => {
           : {}),
       };
       const synced = syncDuplexOnLayoutAndPrinters(baseLayout, get().printers, nextDuplex);
-      set({ selectedPrinterName: printerName, layout: synced.layout, printers: synced.printers });
+      set({
+        selectedPrinterName: printerName,
+        layout: synced.layout,
+        printers: synced.printers,
+        quickPrintCollate: profile.collate ?? true,
+      });
       if (get().layout.marginMode === 'printer' && marginKey(get()) === prevKey) {
         refreshPrinterMargins();
       }
@@ -4460,14 +5711,23 @@ export const useAppStore = create<AppState>((set, get) => {
       const targetPrinter = state.printers.find((p) => p.name === printerName);
       const profile = targetPrinter?.activeProfile;
       const bookletMode = state.layout.booklet?.enabled === true;
-      const effectivePaperSize = bookletMode ? state.layout.paperSize : request.paperSize ?? profile?.paperSize ?? state.layout.paperSize;
-      const effectiveOrientation = bookletMode ? 'landscape' : request.orientation ?? profile?.orientation ?? state.layout.orientation;
-      const effectiveDuplex = bookletMode ? state.layout.booklet!.duplexMode : request.duplexMode ?? profile?.duplexMode ?? state.layout.duplexMode;
+      const posterMode = !bookletMode && state.layout.poster?.enabled === true;
+      const effectivePaperSize = bookletMode || posterMode ? state.layout.paperSize : request.paperSize ?? profile?.paperSize ?? state.layout.paperSize;
+      const effectiveOrientation = bookletMode
+        ? 'landscape'
+        : posterMode
+          ? state.layout.orientation
+          : request.orientation ?? profile?.orientation ?? state.layout.orientation;
+      const effectiveDuplex = bookletMode
+        ? state.layout.booklet!.duplexMode
+        : posterMode
+          ? 'none'
+          : request.duplexMode ?? profile?.duplexMode ?? state.layout.duplexMode;
       const dims = getSheetDimensionsMm({
         ...state.layout,
         paperSize: effectivePaperSize,
         orientation: effectiveOrientation,
-        ...(!bookletMode && request.paperWidthMm && request.paperHeightMm
+        ...(!bookletMode && !posterMode && request.paperWidthMm && request.paperHeightMm
           ? {
               customWidthMm: Math.min(request.paperWidthMm, request.paperHeightMm),
               customHeightMm: Math.max(request.paperWidthMm, request.paperHeightMm),
@@ -4475,12 +5735,14 @@ export const useAppStore = create<AppState>((set, get) => {
           : {}),
       });
 
+      const effectiveMirrorPrint = request.mirrorPrint ?? Boolean(state.layout.mirrorPrint);
       const printLayout: LayoutSettings = {
         ...state.layout,
         paperSize: effectivePaperSize,
         orientation: effectiveOrientation,
         duplexMode: effectiveDuplex,
-        ...(!bookletMode && request.paperWidthMm && request.paperHeightMm
+        mirrorPrint: effectiveMirrorPrint,
+        ...(!bookletMode && !posterMode && request.paperWidthMm && request.paperHeightMm
           ? {
               customWidthMm: Math.min(request.paperWidthMm, request.paperHeightMm),
               customHeightMm: Math.max(request.paperWidthMm, request.paperHeightMm),
@@ -4492,9 +5754,9 @@ export const useAppStore = create<AppState>((set, get) => {
         ...request,
         printerName,
         paperSize: effectivePaperSize,
-        paperName: bookletMode ? effectivePaperSize : request.paperName ?? profile?.paperName ?? effectivePaperSize,
-        paperWidthMm: bookletMode ? Math.min(dims.widthMm, dims.heightMm) : request.paperWidthMm ?? profile?.paperWidthMm ?? Math.min(dims.widthMm, dims.heightMm),
-        paperHeightMm: bookletMode ? Math.max(dims.widthMm, dims.heightMm) : request.paperHeightMm ?? profile?.paperHeightMm ?? Math.max(dims.widthMm, dims.heightMm),
+        paperName: bookletMode || posterMode ? effectivePaperSize : request.paperName ?? profile?.paperName ?? effectivePaperSize,
+        paperWidthMm: bookletMode || posterMode ? Math.min(dims.widthMm, dims.heightMm) : request.paperWidthMm ?? profile?.paperWidthMm ?? Math.min(dims.widthMm, dims.heightMm),
+        paperHeightMm: bookletMode || posterMode ? Math.max(dims.widthMm, dims.heightMm) : request.paperHeightMm ?? profile?.paperHeightMm ?? Math.max(dims.widthMm, dims.heightMm),
         orientation: effectiveOrientation,
         tray: request.tray || profile?.tray || 'Auto Select',
         mediaType: request.mediaType ?? profile?.mediaType ?? 'Plain Paper',
@@ -4506,6 +5768,7 @@ export const useAppStore = create<AppState>((set, get) => {
         holePunch: request.holePunch ?? profile?.holePunch,
         fold: request.fold ?? profile?.fold,
         borderless: request.borderless ?? profile?.borderless,
+        mirrorPrint: effectiveMirrorPrint,
       };
 
       const runId = ++printRunSequence;
@@ -4514,7 +5777,9 @@ export const useAppStore = create<AppState>((set, get) => {
       const rawEstimatedSheets = computeImpositionSheets(targetPages, printLayout);
       const effectiveEstimatedDuplex = printLayout.booklet?.enabled
         ? printLayout.booklet.duplexMode
-        : printLayout.duplexMode;
+        : printLayout.poster?.enabled
+          ? 'none'
+          : printLayout.duplexMode;
       const estimatedSheets = Math.max(
         1,
         stripTrailingEmptyDuplexSides(rawEstimatedSheets, effectiveEstimatedDuplex).length
@@ -4741,6 +6006,28 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ quickPrintCopies: Math.max(1, Math.min(maxCopies, numeric)) });
     },
 
+    setQuickPrintCollate: (collate) => {
+      const state = get();
+      const nextCollate = Boolean(collate);
+      const targetPrinter =
+        state.printers.find((p) => p.name === state.selectedPrinterName) ??
+        state.printers.find((p) => p.isDefault) ??
+        state.printers[0];
+      set((s) => ({
+        quickPrintCollate: nextCollate,
+        printers: targetPrinter
+          ? s.printers.map((p) =>
+              p.name === targetPrinter.name
+                ? { ...p, activeProfile: { ...p.activeProfile, collate: nextCollate } }
+                : p
+            )
+          : s.printers,
+      }));
+      if (targetPrinter) {
+        void state.updatePrinterProfile(targetPrinter.name, { collate: nextCollate });
+      }
+    },
+
     silentPrintNow: async () => {
       const state = get();
       const targetPrinter =
@@ -4757,12 +6044,13 @@ export const useAppStore = create<AppState>((set, get) => {
         1,
         Math.min(maxCopies, Math.round(state.quickPrintCopies) || 1)
       );
+      const supportsCollate = targetPrinter?.capabilities.supportsCollate !== false;
 
       const request: PrintJobRequest = {
         printerName,
         jobTitle: state.documents[0]?.name ?? 'PrintStudio Direct Job',
         copies,
-        collate: profile?.collate ?? true,
+        collate: supportsCollate ? state.quickPrintCollate : false,
         pageRangeMode: 'all-selected',
         customRangeText: '',
         oddEvenFilter: 'all',
@@ -4790,6 +6078,7 @@ export const useAppStore = create<AppState>((set, get) => {
         holePunch: profile?.holePunch,
         fold: profile?.fold,
         borderless: profile?.borderless,
+        mirrorPrint: Boolean(state.layout.mirrorPrint),
       };
 
       const hasPages = state.pages.some((p) => p.selectedForPrint);
@@ -4919,7 +6208,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
     importTicketSourceFiles: async (files) => {
       if (!files.length) return;
-      const result = await importFilesBatch([files[0]]);
+      const autoDeskew = get().settings.autoDeskewOnImport ?? false;
+      const result = await importFilesBatch([files[0]], undefined, { autoDeskew });
       const isFa = get().settings.language === 'fa';
       if (result.documents.length > 0 && result.pages.length > 0) {
         const doc = result.documents[0];
@@ -5042,6 +6332,7 @@ export const useAppStore = create<AppState>((set, get) => {
         printers: syncPrintersWithLayout(state.printers, state.selectedPrinterName, nextLayout),
         overlays: nextOverlays,
         selectedOverlayId: firstNumbering?.id ?? nextOverlays[0]?.id ?? null,
+        selectedOverlayIds: firstNumbering ? [firstNumbering.id] : nextOverlays[0] ? [nextOverlays[0].id] : [],
         activePageId: generatedPages[0]?.id ?? null,
         activeSheetIndex: 0,
         previewPageRequest: generatedPages[0] ? { pageId: generatedPages[0].id } : null,
@@ -5927,8 +7218,9 @@ export const useAppStore = create<AppState>((set, get) => {
       const hw = activePrinter?.activeProfile;
       const addedJobs: BatchJobItem[] = [];
 
+      const batchAutoDeskew = state.settings.autoDeskewOnImport ?? false;
       for (const file of files) {
-        const result = await importFilesBatch([file]);
+        const result = await importFilesBatch([file], undefined, { autoDeskew: batchAutoDeskew });
         for (const doc of result.documents) {
           const docPages = result.pages
             .filter((p) => p.documentId === doc.id)
@@ -6665,11 +7957,17 @@ export const useAppStore = create<AppState>((set, get) => {
               ? { activeRibbonTab: 'layout', workspaceDrawer: null, ribbonCollapsed: false }
               : {};
         let nextSelectedOverlayId = state.selectedOverlayId;
+        let nextSelectedOverlayIds = state.selectedOverlayIds;
         if (tool === 'text' || tool === 'numbering' || tool === 'image' || tool === 'shape') {
           const current = state.overlays.find((o) => o.id === state.selectedOverlayId);
           if (!current || current.kind !== tool) {
             const firstMatch = state.overlays.find((o) => o.kind === tool);
-            if (firstMatch) nextSelectedOverlayId = firstMatch.id;
+            if (firstMatch) {
+              nextSelectedOverlayId = firstMatch.id;
+              nextSelectedOverlayIds = firstMatch.groupId
+                ? state.overlays.filter((o) => o.groupId === firstMatch.groupId).map((o) => o.id)
+                : [firstMatch.id];
+            }
           }
         }
         return {
@@ -6677,6 +7975,7 @@ export const useAppStore = create<AppState>((set, get) => {
           activeInspectorTool: tool,
           inspectorCollapsed: false,
           selectedOverlayId: nextSelectedOverlayId,
+          selectedOverlayIds: nextSelectedOverlayIds,
         };
       }),
     setInspectorCollapsed: (collapsed) => set({ inspectorCollapsed: collapsed }),
@@ -6742,11 +8041,25 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ sidebarThumbnailSizePx: clamped });
     },
     setActiveSheetIndex: (idx) => set({ activeSheetIndex: Math.max(0, idx) }),
+    setPosterPreviewMode: (mode) =>
+      set((state) => ({
+        posterPreviewMode: mode,
+        fitPageNonce:
+          state.posterPreviewMode !== mode ? state.fitPageNonce + 1 : state.fitPageNonce,
+      })),
+    setActivePosterTileIndex: (idx) => set({ activePosterTileIndex: Math.max(0, idx) }),
     setZoomPercent: (zoom) =>
       set({ zoomPercent: Math.max(5, Math.min(400, Math.round(zoom))) }),
     setViewMode: (mode) => set({ viewMode: mode }),
     setShowRulers: (show) => set({ showRulers: show }),
     setSnapEnabled: (enabled) => set({ snapEnabled: enabled }),
+    setSnapToGridEnabled: (enabled) => set({ snapToGridEnabled: enabled }),
+    setGridSizeMm: (sizeMm) =>
+      set({
+        gridSizeMm: Number.isFinite(sizeMm)
+          ? Math.max(1, Math.min(50, Math.round(sizeMm * 10) / 10))
+          : 5,
+      }),
     setSmartGuidesEnabled: (enabled) => set({ smartGuidesEnabled: enabled }),
     setLoupeEnabled: (enabled) => set({ loupeEnabled: enabled }),
     setCornerMagnifierEnabled: (enabled) => set({ cornerMagnifierEnabled: enabled }),

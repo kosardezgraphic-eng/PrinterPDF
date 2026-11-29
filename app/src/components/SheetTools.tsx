@@ -1,15 +1,17 @@
 import { useEffect, useId, useRef, useState, type PointerEvent } from 'react';
 import type { ComputedSheetSide, LayoutSettings, MarginsMm, MeasurementUnit } from '@shared/models';
 import { convertMmToUnit, getDuplexFlipAxis, getEffectiveSideMarginsMm } from '../engine/layoutEngine';
-import { clampMarginsToMin, measurement, measureEndpoint, moveLayoutGuide, type Guide, type Point } from '../engine/sheetInteraction';
+import { clampMarginsToMin, measurement, measureEndpoint, moveLayoutGuide, snapMmToGrid, type Guide, type Point } from '../engine/sheetInteraction';
 
 interface GuideProps {
   sheet: ComputedSheetSide; layout: LayoutSettings; pxPerMm: number; spaceDown: boolean;
-  language: string; unit: MeasurementUnit; minMargins?: MarginsMm; onDraft: (layout: LayoutSettings | null) => void;
+  language: string; unit: MeasurementUnit; minMargins?: MarginsMm;
+  snapToGridEnabled?: boolean; gridSizeMm?: number;
+  onDraft: (layout: LayoutSettings | null) => void;
   onCommit: (layout: LayoutSettings) => void;
 }
 /** Global, uniform gutters are centered in each gap and expand or shrink symmetrically toward both sides. */
-export function LayoutGuides({ sheet, layout, pxPerMm, spaceDown, language, unit, minMargins, onDraft, onCommit }: GuideProps) {
+export function LayoutGuides({ sheet, layout, pxPerMm, spaceDown, language, unit, minMargins, snapToGridEnabled = false, gridSizeMm = 5, onDraft, onCommit }: GuideProps) {
   const guideId = useId();
   const dragging = useRef<{ pointer: number; x: number; y: number; scaleX: number; scaleY: number; guide: Guide; base: LayoutSettings } | null>(null);
   const [activeGuideLabel, setActiveGuideLabel] = useState<string | null>(null);
@@ -71,7 +73,15 @@ export function LayoutGuides({ sheet, layout, pxPerMm, spaceDown, language, unit
     const sideMin = effectiveMinMarginsForSide(d.base);
     const dxMm = (e.clientX - d.x) * d.scaleX;
     const dyMm = (e.clientY - d.y) * d.scaleY;
-    const moved = moveLayoutGuide(baseEffective, sheet, d.guide, dxMm, dyMm, sideMin);
+    const moved = moveLayoutGuide(
+      baseEffective,
+      sheet,
+      d.guide,
+      dxMm,
+      dyMm,
+      sideMin,
+      snapToGridEnabled && gridSizeMm > 0 ? { snapToGridMm: gridSizeMm } : undefined,
+    );
     if (!d.base.booklet?.enabled) {
       return {
         ...moved,
@@ -102,7 +112,8 @@ export function LayoutGuides({ sheet, layout, pxPerMm, spaceDown, language, unit
         marginsMm: { ...d.base.marginsMm, [targetSide]: nextSide },
       };
     }
-    const nextSpine = Math.max(0, Math.min(30, Math.round(moved.horizontalGutterMm * 10) / 10));
+    const rawSpine = Math.max(0, Math.min(30, Math.round(moved.horizontalGutterMm * 10) / 10));
+    const nextSpine = snapToGridEnabled && gridSizeMm > 0 ? snapMmToGrid(rawSpine, gridSizeMm, 0, 30) : rawSpine;
     return {
       ...d.base,
       booklet: { ...d.base.booklet, spineWidthMm: nextSpine },

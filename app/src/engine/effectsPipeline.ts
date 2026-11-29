@@ -4,7 +4,77 @@
  * Identical semantics across Live Preview (GPU/CSS), Raster Print, and PDF Export.
  */
 
-import type { EffectsSettings, PageItem } from '@shared/models';
+import type {
+  CellEffectsOverride,
+  EffectsSettings,
+  PageItem,
+  PagePerPageOverrides,
+  ShadowBalanceSettings,
+} from '@shared/models';
+import {
+  balanceDocumentIlluminationRgba,
+  DEFAULT_SHADOW_BALANCE,
+  normalizeShadowBalance,
+} from './shadowRemoval';
+
+export { DEFAULT_SHADOW_BALANCE, normalizeShadowBalance };
+
+export function mergePageAndCellOverrides(
+  pageOverrides?: PagePerPageOverrides,
+  cellEffects?: CellEffectsOverride
+): PagePerPageOverrides | undefined {
+  if (!pageOverrides && !cellEffects) return undefined;
+  if (!cellEffects) return pageOverrides;
+  const mergedShadow =
+    pageOverrides?.shadowBalance || cellEffects.shadowBalance
+      ? {
+          ...(pageOverrides?.shadowBalance ?? {}),
+          ...(cellEffects.shadowBalance ?? {}),
+        }
+      : undefined;
+  return {
+    ...(pageOverrides ?? {}),
+    ...(cellEffects.invert !== undefined ? { invert: cellEffects.invert } : {}),
+    ...(cellEffects.grayscale !== undefined ? { grayscale: cellEffects.grayscale } : {}),
+    ...(cellEffects.threshold !== undefined ? { threshold: cellEffects.threshold } : {}),
+    ...(cellEffects.thresholdValue !== undefined ? { thresholdValue: cellEffects.thresholdValue } : {}),
+    ...(cellEffects.blackText !== undefined ? { blackText: cellEffects.blackText } : {}),
+    ...(cellEffects.brightness !== undefined ? { brightness: cellEffects.brightness } : {}),
+    ...(cellEffects.contrast !== undefined ? { contrast: cellEffects.contrast } : {}),
+    ...(cellEffects.gamma !== undefined ? { gamma: cellEffects.gamma } : {}),
+    ...(cellEffects.sharpness !== undefined ? { sharpness: cellEffects.sharpness } : {}),
+    ...(mergedShadow !== undefined ? { shadowBalance: mergedShadow } : {}),
+  };
+}
+
+export function resolveShadowBalanceFromSettings(
+  effects: EffectsSettings,
+  pageOverrides?: PageItem['overrides'],
+  scopeMatch = true
+): ShadowBalanceSettings {
+  const globalActive = effects.enabled && scopeMatch;
+  const base = globalActive && effects.shadowBalance
+    ? normalizeShadowBalance(effects.shadowBalance)
+    : DEFAULT_SHADOW_BALANCE;
+  const pagePatch = pageOverrides?.shadowBalance;
+  if (!pagePatch) return base;
+  return normalizeShadowBalance({
+    ...base,
+    ...pagePatch,
+  });
+}
+
+export function resolvePageShadowBalance(
+  page: PageItem,
+  effects: EffectsSettings,
+  cellEffects?: CellEffectsOverride
+): ShadowBalanceSettings {
+  return resolveShadowBalanceFromSettings(
+    effects,
+    mergePageAndCellOverrides(page.overrides, cellEffects),
+    isPageInEffectScope(page, effects)
+  );
+}
 
 export function isPageInEffectScope(
   page: PageItem,
@@ -19,14 +89,16 @@ export function isPageInEffectScope(
 
 export function shouldApplyEffectsToPage(
   page: PageItem,
-  effects: EffectsSettings
+  effects: EffectsSettings,
+  cellEffects?: CellEffectsOverride
 ): {
   applyGlobal: boolean;
   effectiveInvert: boolean;
   effectiveGrayscale: boolean;
   effectiveBlackAndWhite: boolean;
 } {
-  const pageOverrideInvert = page.overrides?.invert;
+  const merged = mergePageAndCellOverrides(page.overrides, cellEffects);
+  const pageOverrideInvert = merged?.invert;
   const scopeMatch = isPageInEffectScope(page, effects);
 
   const effectiveInvert =
@@ -35,13 +107,13 @@ export function shouldApplyEffectsToPage(
       : scopeMatch && effects.invert;
 
   const effectiveGrayscale =
-    page.overrides?.grayscale !== undefined
-      ? page.overrides.grayscale
+    merged?.grayscale !== undefined
+      ? merged.grayscale
       : scopeMatch && (effects.grayscale || effects.blackAndWhite);
 
   const effectiveBlackAndWhite =
-    page.overrides?.threshold !== undefined
-      ? page.overrides.threshold
+    merged?.threshold !== undefined
+      ? merged.threshold
       : scopeMatch && effects.blackAndWhite;
 
   return {
@@ -63,26 +135,62 @@ export interface ResolvedPageEffects {
   blackText: boolean;
   threshold: number;
   sharpness: number;
+  shadowBalance: ShadowBalanceSettings;
   hasPixelEffects: boolean;
 }
 
 export function resolvePageEffects(
   page: PageItem,
-  effects: EffectsSettings
+  effects: EffectsSettings,
+  cellEffects?: CellEffectsOverride
 ): ResolvedPageEffects {
+  const merged = mergePageAndCellOverrides(page.overrides, cellEffects);
   const {
     applyGlobal,
     effectiveInvert,
     effectiveGrayscale,
     effectiveBlackAndWhite,
-  } = shouldApplyEffectsToPage(page, effects);
+  } = shouldApplyEffectsToPage(page, effects, cellEffects);
 
-  const brightness = applyGlobal ? effects.brightness : 0;
-  const contrast = applyGlobal ? effects.contrast : 0;
-  const gamma = applyGlobal && effects.gamma > 0 ? effects.gamma : 1;
-  const blackText = applyGlobal && effects.blackText;
-  const sharpness = applyGlobal ? effects.sharpness : 0;
+  const brightness =
+    merged?.brightness !== undefined
+      ? merged.brightness
+      : applyGlobal
+        ? effects.brightness
+        : 0;
+  const contrast =
+    merged?.contrast !== undefined
+      ? merged.contrast
+      : applyGlobal
+        ? effects.contrast
+        : 0;
+  const rawGamma =
+    merged?.gamma !== undefined
+      ? merged.gamma
+      : applyGlobal
+        ? effects.gamma
+        : 1;
+  const gamma = rawGamma > 0 ? rawGamma : 1;
+  const blackText =
+    merged?.blackText !== undefined
+      ? merged.blackText
+      : applyGlobal && effects.blackText;
+  const threshold =
+    merged?.thresholdValue !== undefined
+      ? merged.thresholdValue
+      : effects.threshold;
+  const sharpness =
+    merged?.sharpness !== undefined
+      ? merged.sharpness
+      : applyGlobal
+        ? effects.sharpness
+        : 0;
   const invertAsRaster = effectiveInvert && effects.invertPdfStrategy === 'raster';
+  const shadowBalance = resolveShadowBalanceFromSettings(
+    effects,
+    merged,
+    applyGlobal
+  );
 
   const hasPixelEffects =
     invertAsRaster ||
@@ -91,7 +199,8 @@ export function resolvePageEffects(
     brightness !== 0 ||
     contrast !== 0 ||
     Math.abs(gamma - 1) > 0.001 ||
-    blackText;
+    blackText ||
+    shadowBalance.enabled;
 
   return {
     applyGlobal,
@@ -102,8 +211,9 @@ export function resolvePageEffects(
     contrast,
     gamma,
     blackText,
-    threshold: effects.threshold,
+    threshold,
     sharpness,
+    shadowBalance,
     hasPixelEffects,
   };
 }
@@ -118,8 +228,9 @@ export function inheritedInvert(page: PageItem, effects: EffectsSettings): boole
 }
 
 /** The inversion the operator actually sees: the page's own override when it has one, else the document. */
-export function effectiveInvert(page: PageItem, effects: EffectsSettings): boolean {
-  return page.overrides?.invert ?? inheritedInvert(page, effects);
+export function effectiveInvert(page: PageItem, effects: EffectsSettings, cellEffects?: CellEffectsOverride): boolean {
+  const merged = mergePageAndCellOverrides(page.overrides, cellEffects);
+  return merged?.invert ?? inheritedInvert(page, effects);
 }
 
 /**
@@ -127,50 +238,43 @@ export function effectiveInvert(page: PageItem, effects: EffectsSettings): boole
  */
 export function buildCssFilterForPage(
   page: PageItem,
-  effects: EffectsSettings
+  effects: EffectsSettings,
+  cellEffects?: CellEffectsOverride
 ): string {
-  const {
-    applyGlobal,
-    effectiveInvert,
-    effectiveGrayscale,
-    effectiveBlackAndWhite,
-  } = shouldApplyEffectsToPage(page, effects);
-
+  const resolved = resolvePageEffects(page, effects, cellEffects);
   const parts: string[] = [];
 
-  if (applyGlobal) {
-    // 1. Brightness (-100..+100 -> 0..2)
-    if (effects.brightness !== 0) {
-      const b = Math.max(0.1, 1 + effects.brightness / 100);
-      parts.push(`brightness(${b.toFixed(2)})`);
-    }
+  // 1. Brightness (-100..+100 -> 0..2)
+  if (resolved.brightness !== 0) {
+    const b = Math.max(0.1, 1 + resolved.brightness / 100);
+    parts.push(`brightness(${b.toFixed(2)})`);
+  }
 
-    // 2. Contrast (-100..+100) + Gamma approximation + Black Text boost
-    let contrastFactor = 1 + effects.contrast / 100;
-    if (effects.gamma !== 1) {
-      contrastFactor *= 1 / Math.max(0.2, Math.min(3, effects.gamma));
-    }
-    if (effects.blackText) {
-      contrastFactor *= 1.25;
-    }
-    if (effectiveBlackAndWhite) {
-      // High-contrast threshold effect in CSS preview
-      const thresholdBias = (128 - effects.threshold) / 255;
-      parts.push(`brightness(${(1 + thresholdBias).toFixed(2)})`);
-      contrastFactor *= 6.5;
-    }
-    if (Math.abs(contrastFactor - 1) > 0.01) {
-      parts.push(`contrast(${Math.max(0.1, contrastFactor).toFixed(2)})`);
-    }
+  // 2. Contrast (-100..+100) + Gamma approximation + Black Text boost
+  let contrastFactor = 1 + resolved.contrast / 100;
+  if (resolved.gamma !== 1) {
+    contrastFactor *= 1 / Math.max(0.2, Math.min(3, resolved.gamma));
+  }
+  if (resolved.blackText) {
+    contrastFactor *= 1.25;
+  }
+  if (resolved.effectiveBlackAndWhite) {
+    // High-contrast threshold effect in CSS preview
+    const thresholdBias = (128 - resolved.threshold) / 255;
+    parts.push(`brightness(${(1 + thresholdBias).toFixed(2)})`);
+    contrastFactor *= 6.5;
+  }
+  if (Math.abs(contrastFactor - 1) > 0.01) {
+    parts.push(`contrast(${Math.max(0.1, contrastFactor).toFixed(2)})`);
   }
 
   // 3. Grayscale
-  if (effectiveGrayscale || effectiveBlackAndWhite) {
+  if (resolved.effectiveGrayscale || resolved.effectiveBlackAndWhite) {
     parts.push('grayscale(1)');
   }
 
   // 4. Invert (E1: Always last in pipeline so inverted B&W/Grayscale/Color matches raster & PDF Difference blend)
-  if (effectiveInvert) {
+  if (resolved.effectiveInvert) {
     parts.push('invert(1)');
   }
 
@@ -180,15 +284,28 @@ export function buildCssFilterForPage(
 /**
  * Pixel-exact RGBA buffer processor for Raster Print / Image Export / Canvas rendering.
  * Executes the exact non-destructive pipeline:
- * Brightness/Contrast -> Gamma -> Grayscale -> BlackText -> Threshold -> Invert
+ * Spatial Illumination/Shadow Balance -> Brightness/Contrast -> Gamma -> Grayscale -> BlackText -> Threshold -> Invert
  */
 export function applyEffectsToRgbaBuffer(
   rgba: Uint8ClampedArray,
   effects: EffectsSettings,
   pageOverrides?: PageItem['overrides'],
-  scopeMatch = true
+  scopeMatch = true,
+  width?: number,
+  height?: number
 ): Uint8ClampedArray {
-  const out = new Uint8ClampedArray(rgba.length);
+  const shadowBalance = resolveShadowBalanceFromSettings(effects, pageOverrides, scopeMatch);
+  const srcRgba =
+    shadowBalance.enabled &&
+    typeof width === 'number' &&
+    typeof height === 'number' &&
+    width >= 8 &&
+    height >= 8 &&
+    rgba.length >= width * height * 4
+      ? balanceDocumentIlluminationRgba(rgba, width, height, shadowBalance)
+      : rgba;
+
+  const out = new Uint8ClampedArray(srcRgba.length);
   const globalActive = effects.enabled && scopeMatch;
 
   const invert =
@@ -203,22 +320,48 @@ export function applyEffectsToRgbaBuffer(
     pageOverrides?.threshold !== undefined
       ? pageOverrides.threshold
       : globalActive && effects.blackAndWhite;
+  const thresholdValue =
+    pageOverrides?.thresholdValue !== undefined
+      ? pageOverrides.thresholdValue
+      : effects.threshold;
 
-  const brightnessOffset = globalActive ? (effects.brightness / 100) * 255 : 0;
-  const contrastFactor = globalActive
-    ? (259 * (effects.contrast + 255)) / (255 * (259 - effects.contrast))
-    : 1;
-  const invGamma =
-    globalActive && effects.gamma > 0 ? 1 / effects.gamma : 1;
-  const applyBlackText = globalActive && effects.blackText;
+  const brightnessVal =
+    pageOverrides?.brightness !== undefined
+      ? pageOverrides.brightness
+      : globalActive
+        ? effects.brightness
+        : 0;
+  const contrastVal =
+    pageOverrides?.contrast !== undefined
+      ? pageOverrides.contrast
+      : globalActive
+        ? effects.contrast
+        : 0;
+  const rawGamma =
+    pageOverrides?.gamma !== undefined
+      ? pageOverrides.gamma
+      : globalActive
+        ? effects.gamma
+        : 1;
+  const applyBlackText =
+    pageOverrides?.blackText !== undefined
+      ? pageOverrides.blackText
+      : globalActive && effects.blackText;
 
-  for (let i = 0; i < rgba.length; i += 4) {
-    let r = rgba[i];
-    let g = rgba[i + 1];
-    let b = rgba[i + 2];
-    const a = rgba[i + 3];
+  const hasToneAdjust =
+    brightnessVal !== 0 || contrastVal !== 0 || (rawGamma > 0 && Math.abs(rawGamma - 1) > 0.001);
+  const brightnessOffset = (brightnessVal / 100) * 255;
+  const contrastFactor =
+    (259 * (contrastVal + 255)) / (255 * (259 - contrastVal));
+  const invGamma = rawGamma > 0 ? 1 / rawGamma : 1;
 
-    if (globalActive) {
+  for (let i = 0; i < srcRgba.length; i += 4) {
+    let r = srcRgba[i];
+    let g = srcRgba[i + 1];
+    let b = srcRgba[i + 2];
+    const a = srcRgba[i + 3];
+
+    if (hasToneAdjust) {
       // Step 1: Brightness & Contrast
       r = Math.max(0, Math.min(255, contrastFactor * (r + brightnessOffset - 128) + 128));
       g = Math.max(0, Math.min(255, contrastFactor * (g + brightnessOffset - 128) + 128));
@@ -252,7 +395,7 @@ export function applyEffectsToRgbaBuffer(
     // Step 5: Black & White Threshold (1-bit quantization)
     if (bwThreshold) {
       const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      const bit = lum >= effects.threshold ? 255 : 0;
+      const bit = lum >= thresholdValue ? 255 : 0;
       r = bit;
       g = bit;
       b = bit;
@@ -287,64 +430,58 @@ export interface SvgEffectFilterSpec {
 
 export function needsExactSvgEffectFilter(
   page: PageItem,
-  effects: EffectsSettings
+  effects: EffectsSettings,
+  cellEffects?: CellEffectsOverride
 ): boolean {
-  const { applyGlobal, effectiveBlackAndWhite } = shouldApplyEffectsToPage(page, effects);
-  if (effectiveBlackAndWhite) return true;
-  if (!applyGlobal) return false;
+  const resolved = resolvePageEffects(page, effects, cellEffects);
+  if (resolved.effectiveBlackAndWhite) return true;
   return (
-    effects.brightness !== 0 ||
-    effects.contrast !== 0 ||
-    Math.abs((effects.gamma > 0 ? effects.gamma : 1) - 1) > 0.001 ||
-    effects.blackText
+    resolved.brightness !== 0 ||
+    resolved.contrast !== 0 ||
+    Math.abs(resolved.gamma - 1) > 0.001 ||
+    resolved.blackText
   );
 }
 
 export function buildSvgEffectFilterSpec(
   page: PageItem,
-  effects: EffectsSettings
+  effects: EffectsSettings,
+  cellEffects?: CellEffectsOverride
 ): SvgEffectFilterSpec {
-  const {
-    applyGlobal,
-    effectiveInvert,
-    effectiveGrayscale,
-    effectiveBlackAndWhite,
-  } = shouldApplyEffectsToPage(page, effects);
+  const resolved = resolvePageEffects(page, effects, cellEffects);
 
   let toneTableValues: string | null = null;
-  if (applyGlobal) {
-    const gamma = effects.gamma > 0 ? effects.gamma : 1;
-    const invGamma = 1 / gamma;
-    const hasTone =
-      effects.brightness !== 0 ||
-      effects.contrast !== 0 ||
-      Math.abs(invGamma - 1) > 0.001;
-    if (hasTone) {
-      const brightnessOffset = (effects.brightness / 100) * 255;
-      const contrastFactor =
-        (259 * (effects.contrast + 255)) / (255 * (259 - effects.contrast));
-      const entries: string[] = new Array(256);
-      for (let v = 0; v < 256; v++) {
-        let out = Math.max(0, Math.min(255, contrastFactor * (v + brightnessOffset - 128) + 128));
-        if (invGamma !== 1) {
-          out = 255 * Math.pow(out / 255, invGamma);
-        }
-        entries[v] = (Math.max(0, Math.min(255, out)) / 255).toFixed(6);
+  const gamma = resolved.gamma > 0 ? resolved.gamma : 1;
+  const invGamma = 1 / gamma;
+  const hasTone =
+    resolved.brightness !== 0 ||
+    resolved.contrast !== 0 ||
+    Math.abs(invGamma - 1) > 0.001;
+  if (hasTone) {
+    const brightnessOffset = (resolved.brightness / 100) * 255;
+    const contrastFactor =
+      (259 * (resolved.contrast + 255)) / (255 * (259 - resolved.contrast));
+    const entries: string[] = new Array(256);
+    for (let v = 0; v < 256; v++) {
+      let out = Math.max(0, Math.min(255, contrastFactor * (v + brightnessOffset - 128) + 128));
+      if (invGamma !== 1) {
+        out = 255 * Math.pow(out / 255, invGamma);
       }
-      toneTableValues = entries.join(' ');
+      entries[v] = (Math.max(0, Math.min(255, out)) / 255).toFixed(6);
     }
+    toneTableValues = entries.join(' ');
   }
 
   let blackTextTableValues: string | null = null;
-  if (applyGlobal && effects.blackText) {
+  if (resolved.blackText) {
     const btEntries: string[] = new Array(256);
     for (let i = 0; i < 256; i++) btEntries[i] = i < 75 ? '0' : '1';
     blackTextTableValues = btEntries.join(' ');
   }
 
   let thresholdTableValues: string | null = null;
-  if (effectiveBlackAndWhite) {
-    const threshold = Math.max(0, Math.min(255, effects.threshold));
+  if (resolved.effectiveBlackAndWhite) {
+    const threshold = Math.max(0, Math.min(255, resolved.threshold));
     const thEntries: string[] = new Array(256);
     for (let i = 0; i < 256; i++) thEntries[i] = i < threshold ? '0' : '1';
     thresholdTableValues = thEntries.join(' ');
@@ -352,10 +489,10 @@ export function buildSvgEffectFilterSpec(
 
   return {
     toneTableValues,
-    grayscale: effectiveGrayscale || effectiveBlackAndWhite,
+    grayscale: resolved.effectiveGrayscale || resolved.effectiveBlackAndWhite,
     blackTextTableValues,
     thresholdTableValues,
-    invert: effectiveInvert,
+    invert: resolved.effectiveInvert,
   };
 }
 

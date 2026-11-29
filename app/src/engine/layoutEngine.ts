@@ -5,6 +5,7 @@
  */
 
 import { IDENTITY_TRANSFORM, pageCropFractions } from './pageGeometry';
+import { computePosterImpositionSheets } from './posterTiling';
 import {
   STANDARD_PAPER_SIZES,
   type CellAlignment,
@@ -26,6 +27,9 @@ export type DuplexFlipAxis = 'none' | 'horizontal' | 'vertical';
  * - 'vertical': swaps Top & Bottom margins on Back/Even sides (Portrait + Short-Edge, or Landscape + Long-Edge)
  */
 export function getDuplexFlipAxis(layout: LayoutSettings): DuplexFlipAxis {
+  if (!layout.booklet?.enabled && layout.poster?.enabled) {
+    return 'none';
+  }
   const effectiveDuplex = layout.booklet?.enabled
     ? layout.booklet.duplexMode
     : layout.duplexMode;
@@ -208,6 +212,9 @@ export function computeImpositionSheets(
     };
   }
   const activePages = pages.filter((p) => p.selectedForPrint);
+  if (!layout.booklet?.enabled && layout.poster?.enabled) {
+    return computePosterImpositionSheets(activePages, layout);
+  }
   const { widthMm: sheetW, heightMm: sheetH } = getSheetDimensionsMm(layout);
 
   const customSlots =
@@ -355,10 +362,15 @@ export function computeImpositionSheets(
       }
 
       const { page, globalPageNumber } = entry;
+      const occurrenceKey = cellOccurrenceKey(page.id, layout.placementMode, slot.row, slot.col);
+      const override = layout.cellOverrides?.[occurrenceKey];
+      const cellRotationDelta = override?.rotationDelta ?? 0;
+      const baseRotation = ((page.rotation + cellRotationDelta) % 360 + 360) % 360 as PageRotation;
       let effectiveRotation: PageRotation = slot.rotated90
-        ? (((page.rotation + 90) % 360) as PageRotation)
-        : page.rotation;
-      const crop = pageCropFractions(page);
+        ? (((baseRotation + 90) % 360) as PageRotation)
+        : baseRotation;
+      const effectiveCropBoxMm = override?.cropBoxMm ?? page.overrides?.cropBoxMm;
+      const crop = pageCropFractions(page, override?.cropBoxMm);
       const availableCellWidthMm = slot.cellWidthMm;
       const availableCellHeightMm = slot.cellHeightMm;
       const croppedWidth = page.widthMm * (1 - crop.left - crop.right);
@@ -368,7 +380,7 @@ export function computeImpositionSheets(
       let pageH = isRotated90 ? croppedWidth : croppedHeight;
 
       // D3: Auto-rotate page to best fit the cell aspect ratio
-      if (!slot.rotated90 && layout.autoRotateToFit && !page.overrides?.manualRotation) {
+      if (!slot.rotated90 && layout.autoRotateToFit && !page.overrides?.manualRotation && cellRotationDelta === 0) {
         const cellIsLandscape = availableCellWidthMm > availableCellHeightMm;
         const pageIsLandscape = pageW > pageH;
         if (cellIsLandscape !== pageIsLandscape && Math.abs(slot.cellWidthMm - slot.cellHeightMm) > 2) {
@@ -414,6 +426,10 @@ export function computeImpositionSheets(
         pageH,
         scaleFactor,
         effectiveRotation,
+        occurrenceKey,
+        override,
+        effectiveCropBoxMm,
+        cellRotationDelta: cellRotationDelta ? (cellRotationDelta as PageRotation) : undefined,
       };
     });
 
@@ -474,8 +490,8 @@ export function computeImpositionSheets(
       const creepShift = layout.booklet?.enabled && layout.booklet.compensateCreep
         ? Math.max(0, sheetNumber - 1) * Math.max(0, layout.booklet.creepMm)
         : 0;
-      const occurrenceKey = cellOccurrenceKey(item.page.id, layout.placementMode, item.row, item.col);
-      const override = layout.cellOverrides?.[occurrenceKey];
+      const occurrenceKey = item.occurrenceKey;
+      const override = item.override;
       const transform = override?.transform ?? item.page.overrides?.transform ?? IDENTITY_TRANSFORM;
       const finalWidth = contentWidthMm * Math.max(0.05, Math.min(10, transform.scaleX));
       const finalHeight = contentHeightMm * Math.max(0.05, Math.min(10, transform.scaleY));
@@ -499,6 +515,9 @@ export function computeImpositionSheets(
         transform,
         zIndex: override?.zIndex,
         allowOverflow: override?.transform ? override.allowOverflow !== false : !!item.page.overrides?.transform,
+        ...(override?.cropBoxMm ? { cropBoxMm: override.cropBoxMm } : {}),
+        ...(item.cellRotationDelta ? { cellRotationDelta: item.cellRotationDelta } : {}),
+        ...(override?.effects ? { cellEffects: override.effects } : {}),
       };
     });
 

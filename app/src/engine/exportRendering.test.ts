@@ -76,7 +76,7 @@ describe('real output rendering', () => {
     sourcePage.drawRectangle({x:0,y:0,width:60,height:100,color:rgb(1,0,0)});
     const doc={id:'d',fileType:'pdf',rawBytes:await source.save()} as SourceDocument;
     const input={...page(0),overrides:{transform:{x:0,y:0,scaleX:1,scaleY:1,rotationDeg:45}}};
-    const output=await exportImposedPdf({documents:[doc],pages:[input],layout,effects:{...DEFAULT_EFFECTS,enabled:true,invert:true},
+    const output=await exportImposedPdf({documents:[doc],pages:[input],layout,effects:{...DEFAULT_EFFECTS,enabled:true,scope:'all',invert:true},
       watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:{...getDefaultPageNumberSettings(),enabled:false},userName:'test'});
     const pdf=await PDFDocument.load(output);const contents=pdf.getPage(0).node.Contents() as PDFArray;
     const decoded=Array.from({length:contents.size()},(_,i)=>new TextDecoder().decode(decodePDFRawStream(pdf.context.lookup(contents.get(i)) as PDFRawStream).decode())).join('\n');
@@ -436,7 +436,7 @@ class TestOffscreenCanvas {
         documents: [doc],
         pages: [imgPage],
         layout,
-        effects: { ...DEFAULT_EFFECTS, enabled: true, grayscale: true, brightness: 20 },
+        effects: { ...DEFAULT_EFFECTS, enabled: true, scope: 'all', grayscale: true, brightness: 20 },
         watermark: { ...getDefaultWatermarkSettings(), enabled: false },
         pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
         userName: 'test',
@@ -456,7 +456,7 @@ class TestOffscreenCanvas {
         documents: [doc],
         pages: [imgPage],
         layout,
-        effects: { ...DEFAULT_EFFECTS, enabled: true, blackAndWhite: true, threshold: 128 },
+        effects: { ...DEFAULT_EFFECTS, enabled: true, scope: 'all', blackAndWhite: true, threshold: 128 },
         watermark: { ...getDefaultWatermarkSettings(), enabled: false },
         pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
         userName: 'test',
@@ -470,7 +470,7 @@ class TestOffscreenCanvas {
         documents: [doc],
         pages: [imgPage],
         layout,
-        effects: { ...DEFAULT_EFFECTS, enabled: true, blackAndWhite: true, threshold: 128, invert: true },
+        effects: { ...DEFAULT_EFFECTS, enabled: true, scope: 'all', blackAndWhite: true, threshold: 128, invert: true },
         watermark: { ...getDefaultWatermarkSettings(), enabled: false },
         pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
         userName: 'test',

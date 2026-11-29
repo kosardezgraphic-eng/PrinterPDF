@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, RefObject } from 'react';
-import type { EffectsSettings, PageItem } from '@shared/models';
+import type { CellEffectsOverride, EffectsSettings, PageItem } from '@shared/models';
 import { SvgEffectFilterDef, useExactPageFilter } from './PageContentImage';
 import { crispRenderSize, requestCrispFrame } from '../engine/vectorPreviewBridge';
+import { resolvePageShadowBalance } from '../engine/effectsPipeline';
+import { balanceDocumentIlluminationRgba } from '../engine/shadowRemoval';
 
 import type { VectorFrame } from '../engine/vectorPreview';
 
@@ -71,6 +73,7 @@ export interface CrispPageCanvasProps {
   frame: VectorFrame | null;
   /** Called when the frame could not be painted, i.e. it is no longer a live bitmap. */
   onStaleFrame?: () => void;
+  cellEffects?: CellEffectsOverride;
 }
 
 /**
@@ -79,12 +82,13 @@ export interface CrispPageCanvasProps {
  * underneath on purpose: while a page is being rendered the operator sees the blurry version, and the
  * moment the crisp one lands it covers it — a blank white cell for 40 ms reads as a flicker.
  */
-export function CrispPageCanvas({ page, effects, width, height, style, className, frame, onStaleFrame }: CrispPageCanvasProps) {
+export function CrispPageCanvas({ page, effects, width, height, style, className, frame, onStaleFrame, cellEffects }: CrispPageCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   // Whether this element has ever been painted. A canvas that has nothing drawn on it must not be
   // touched at all — asking a 2D context for it is the only work the empty case would do, and an
   // environment without a real canvas implementation (jsdom, a stripped webview) charges for that.
   const painted = useRef(false);
+  const shadowBalance = resolvePageShadowBalance(page, effects, cellEffects);
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -99,6 +103,17 @@ export function CrispPageCanvas({ page, effects, width, height, style, className
     context.imageSmoothingQuality = 'high';
     try {
       context.drawImage(frame.source, 0, 0, frame.width, frame.height);
+      if (shadowBalance.enabled && shadowBalance.strength > 0 && frame.width >= 8 && frame.height >= 8) {
+        const imgData = context.getImageData(0, 0, frame.width, frame.height);
+        const balanced = balanceDocumentIlluminationRgba(
+          imgData.data,
+          frame.width,
+          frame.height,
+          shadowBalance
+        );
+        imgData.data.set(balanced);
+        context.putImageData(imgData, 0, 0);
+      }
     } catch {
       // An `ImageBitmap` that the cache closed in the meantime cannot be drawn — and must not be
       // retried forever either, so the cell asks the pipeline for the page again instead.
@@ -107,10 +122,20 @@ export function CrispPageCanvas({ page, effects, width, height, style, className
       return;
     }
     painted.current = true;
-  }, [frame, width, height, onStaleFrame]);
+  }, [
+    frame,
+    width,
+    height,
+    onStaleFrame,
+    shadowBalance.enabled,
+    shadowBalance.strength,
+    shadowBalance.radius,
+    shadowBalance.whitePoint,
+    shadowBalance.textClarity,
+  ]);
   // Hidden, not unmounted: keeping the element in the tree means the crop box and the observer survive
   // the gap between "asked for a render" and "the render landed".
-  const { filterStyle, svgFilterId, svgFilterSpec } = useExactPageFilter(page, effects);
+  const { filterStyle, svgFilterId, svgFilterSpec } = useExactPageFilter(page, effects, cellEffects);
   const paintStyle: CSSProperties = { ...style, filter: filterStyle };
   return (
     <>

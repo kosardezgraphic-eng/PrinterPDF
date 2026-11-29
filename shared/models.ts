@@ -73,7 +73,27 @@ export interface PageTransform {
   /** Additional clockwise rotation of this occurrence around its center, in degrees. */
   rotationDeg?: number;
 }
-export interface CellOverride { pageId: string; transform?: PageTransform; zIndex?: number; allowOverflow?: boolean }
+export interface CellEffectsOverride {
+  invert?: boolean;
+  grayscale?: boolean;
+  threshold?: boolean;
+  thresholdValue?: number;
+  blackText?: boolean;
+  brightness?: number;
+  contrast?: number;
+  gamma?: number;
+  sharpness?: number;
+  shadowBalance?: Partial<ShadowBalanceSettings>;
+}
+export interface CellOverride {
+  pageId: string;
+  transform?: PageTransform;
+  zIndex?: number;
+  allowOverflow?: boolean;
+  cropBoxMm?: { top: number; right: number; bottom: number; left: number };
+  rotationDelta?: PageRotation;
+  effects?: CellEffectsOverride;
+}
 
 export interface PagePerspectiveSource {
   documentId: string;
@@ -131,6 +151,12 @@ export interface PagePerPageOverrides {
   invert?: boolean;
   grayscale?: boolean;
   threshold?: boolean;
+  thresholdValue?: number;
+  blackText?: boolean;
+  brightness?: number;
+  contrast?: number;
+  gamma?: number;
+  sharpness?: number;
   /** Keep an explicitly chosen page rotation from being overridden by auto-fit. */
   manualRotation?: boolean;
   /** Base rotation preserved across repeated Auto-Pack applications so Apply never double-rotates 90° -> 180°. */
@@ -146,6 +172,8 @@ export interface PagePerPageOverrides {
   deskewInfo?: ScanDeskewInfo;
   /** Optional per-page opacity multiplier (0..1) for layered/ticket artwork. */
   opacity?: number;
+  /** Optional per-page illumination / shadow-removal overrides for uneven mobile scans. */
+  shadowBalance?: Partial<ShadowBalanceSettings>;
 }
 
 export interface PageItem {
@@ -179,6 +207,8 @@ export interface PageItem {
   overrides?: PagePerPageOverrides;
   /** Reversible brush and marquee marks applied to the page content itself. */
   erase?: EraseShape[];
+  /** Explicit bookmark group membership when a thumbnail is dragged/moved between bookmarks. */
+  bookmarkId?: string;
 }
 
 export interface BookmarkItem {
@@ -234,9 +264,80 @@ export interface BookletSettings {
   compensateCreep: boolean;
 }
 
+export type PosterSizingMode = 'paper' | 'grid' | 'scale';
+
+export interface PosterSettings {
+  enabled: boolean;
+  /** 'paper': fit poster to target size (e.g. A1, A0, A2); 'grid': fit to cols × rows output sheets; 'scale': scale original page by % */
+  sizingMode: PosterSizingMode;
+  /** Target assembled poster paper size when sizingMode === 'paper' */
+  targetPaperSize: PaperSizeId;
+  targetWidthMm: number;
+  targetHeightMm: number;
+  targetOrientation: 'auto' | PageOrientation;
+  /** Explicit sheet grid dimensions when sizingMode === 'grid' */
+  rows: number;
+  cols: number;
+  /** Scale multiplier percentage (100..2000) when sizingMode === 'scale' */
+  scalePercent: number;
+  /** Glue/tape overlap margin in mm shared between adjacent tiles (0..40) */
+  overlapMm: number;
+  /** Draw corner crop marks and dashed overlap guides */
+  showCutMarks: boolean;
+  /** Print assembly row/column coordinate labels (e.g. R1-C2) */
+  showTileLabels: boolean;
+}
+
+export interface PosterTileMetadata {
+  /** 1-based row index in the puzzle grid */
+  row: number;
+  /** 1-based column index in the puzzle grid */
+  col: number;
+  rows: number;
+  cols: number;
+  overlapMm: number;
+  /** Overlap strip width/height inside each interior edge of this tile (in mm) */
+  overlapEdgesMm: {
+    top: number;
+    right: number;
+    bottom: number;
+    left: number;
+  };
+  /** Scaled artwork dimensions in mm across the assembled poster */
+  assembledWidthMm: number;
+  assembledHeightMm: number;
+  /** Total printable puzzle grid dimensions in mm */
+  gridWidthMm: number;
+  gridHeightMm: number;
+  showCutMarks: boolean;
+  showTileLabels: boolean;
+}
+
+export interface PosterMasterMetadata {
+  rows: number;
+  cols: number;
+  sheetWidthMm: number;
+  sheetHeightMm: number;
+  printableWidthMm: number;
+  printableHeightMm: number;
+  marginsMm: MarginsMm;
+  overlapMm: number;
+  stepXMm: number;
+  stepYMm: number;
+  assembledWidthMm: number;
+  assembledHeightMm: number;
+  gridWidthMm: number;
+  gridHeightMm: number;
+  showCutMarks: boolean;
+  showTileLabels: boolean;
+  paperSizeLabel: string;
+}
+
 export interface LayoutSettings {
   /** Optional for compatibility with older saved projects and profiles. */
   booklet?: BookletSettings;
+  /** Optional poster / multi-sheet tiling settings. */
+  poster?: PosterSettings;
   paperSize: PaperSizeId;
   customWidthMm: number;
   customHeightMm: number;
@@ -278,6 +379,8 @@ export interface LayoutSettings {
   /** D8 / Preview helper: Draw cell borders and crop marks */
   showCellBorders: boolean;
   showCropMarks: boolean;
+  /** Horizontally mirror the sheet output & preview for heat-transfer printing (T-shirts, mugs). */
+  mirrorPrint?: boolean;
   /** Mixed-orientation guillotine cell slots generated by Auto-Pack when hybrid packing fits more items than a uniform grid. */
   customCells?: CustomCellSlot[];
 }
@@ -317,6 +420,15 @@ export interface ComputedCellPlacement {
   transform?: PageTransform;
   zIndex?: number;
   allowOverflow?: boolean;
+  cropBoxMm?: { top: number; right: number; bottom: number; left: number };
+  cellRotationDelta?: PageRotation;
+  cellEffects?: CellEffectsOverride;
+  /** Optional explicit clip rectangle on the output sheet in mm (used by poster tiling) */
+  clipBoxMm?: { x: number; y: number; width: number; height: number };
+  /** Metadata describing this tile's puzzle grid coordinate when Poster mode is enabled */
+  posterTile?: PosterTileMetadata;
+  /** Metadata describing the full multi-tile grid overlay on the Master Poster Canvas */
+  posterMaster?: PosterMasterMetadata;
 }
 
 export interface ComputedSheetSide {
@@ -333,6 +445,20 @@ export interface ComputedSheetSide {
  * E) Effects & Filters Pipeline Models (E1 - E2)
  */
 export type EffectScope = 'all' | 'selected';
+
+export interface ShadowBalanceSettings {
+  enabled: boolean;
+  /** Automatically calibrated from document luminance profile */
+  auto: boolean;
+  /** Illumination balancing strength 0..100 (default 75) */
+  strength: number;
+  /** Spatial background estimation radius as % of min image side 4..30 (default 14) */
+  radius: number;
+  /** Target paper white recovery 0..100 (default 75) */
+  whitePoint: number;
+  /** Local text/ink clarity enhancement 0..100 (default 30) */
+  textClarity: number;
+}
 
 export interface EffectsSettings {
   enabled: boolean;
@@ -359,6 +485,8 @@ export interface EffectsSettings {
   gamma: number;
   /** E2: Sharpness 0..100 (default 0) */
   sharpness: number;
+  /** E3: Adaptive document illumination balancing / shadow removal for mobile scans */
+  shadowBalance?: ShadowBalanceSettings;
 }
 
 /**
@@ -588,6 +716,7 @@ export interface PrintJobRequest {
   holePunch?: string;
   fold?: string;
   borderless?: boolean;
+  mirrorPrint?: boolean;
 }
 
 /**
@@ -738,6 +867,8 @@ export type PdfCompressionMode = 'lossless' | 'balanced' | 'compact';
 export interface PdfExportOptions {
   imageHandling: PdfImageHandling;
   compression: PdfCompressionMode;
+  copies?: number;
+  collate?: boolean;
 }
 
 /**
@@ -824,6 +955,8 @@ export interface OverlayBase {
   opacity: number; rotation: number;
   /** Keeps the visual width/height ratio while resizing. Shift always locks temporarily. */
   lockAspect?: boolean;
+  /** Shared identifier when multiple overlays are grouped to move & resize together as a unit. */
+  groupId?: string;
   /** One-based output side indexes captured by a sheet-targeted `selected` scope. */
   targetSheetIndices?: number[];
 }

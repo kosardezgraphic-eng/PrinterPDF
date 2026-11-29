@@ -295,3 +295,125 @@ export function resolveTicketSlotAlignPercent(
     yPercent: Math.round(Math.max(0, Math.min(100 - slot.heightPercent, target.y)) * 10) / 10,
   };
 }
+
+export interface OverlayGeometryBox {
+  xPercent: number;
+  yPercent: number;
+  widthPercent: number;
+  heightPercent: number;
+}
+
+export function computeOverlayGroupBounds(items: OverlayGeometryBox[]): OverlayGeometryBox | null {
+  if (items.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const item of items) {
+    if (!Number.isFinite(item.xPercent) || !Number.isFinite(item.yPercent)) continue;
+    minX = Math.min(minX, item.xPercent);
+    minY = Math.min(minY, item.yPercent);
+    maxX = Math.max(maxX, item.xPercent + Math.max(0.1, item.widthPercent));
+    maxY = Math.max(maxY, item.yPercent + Math.max(0.1, item.heightPercent));
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+  return {
+    xPercent: minX,
+    yPercent: minY,
+    widthPercent: Math.max(0.5, maxX - minX),
+    heightPercent: Math.max(0.5, maxY - minY),
+  };
+}
+
+function overlayParentBoxMm(sheet: ComputedSheetSide | undefined, item: PageOverlay): Box2D {
+  if (!sheet) {
+    return { x: 0, y: 0, width: 100, height: 100 };
+  }
+  if (item.target === 'page') {
+    const cell = sheet.cells.find((c) => c.page?.id === item.targetPageIds[0]);
+    if (cell && cell.contentWidthMm > 0 && cell.contentHeightMm > 0) {
+      return {
+        x: cell.contentXMm,
+        y: cell.contentYMm,
+        width: cell.contentWidthMm,
+        height: cell.contentHeightMm,
+      };
+    }
+  }
+  return {
+    x: 0,
+    y: 0,
+    width: Math.max(1, sheet.widthMm),
+    height: Math.max(1, sheet.heightMm),
+  };
+}
+
+export function resolveMultiOverlayAlignUpdates(
+  sheet: ComputedSheetSide | undefined,
+  items: PageOverlay[],
+  direction: AlignDirection
+): Array<{ id: string; patch: { xPercent: number; yPercent: number } }> {
+  if (items.length < 2) return [];
+  const entries = items.map((item) => {
+    const parent = overlayParentBoxMm(sheet, item);
+    const subject: Box2D = {
+      x: parent.x + (item.xPercent / 100) * parent.width,
+      y: parent.y + (item.yPercent / 100) * parent.height,
+      width: Math.max(0.1, (item.widthPercent / 100) * parent.width),
+      height: Math.max(0.1, (item.heightPercent / 100) * parent.height),
+    };
+    return { item, parent, subject };
+  });
+  const union = computeUnionBox(entries.map((e) => e.subject));
+  if (!union) return [];
+  return entries.map(({ item, parent, subject }) => {
+    const target = computeAlignedBoxPosition(subject, union, direction);
+    return {
+      id: item.id,
+      patch: {
+        xPercent: Math.round(((target.x - parent.x) / parent.width) * 10000) / 100,
+        yPercent: Math.round(((target.y - parent.y) / parent.height) * 10000) / 100,
+      },
+    };
+  });
+}
+
+export function resolveGroupMoveUpdates<T extends OverlayGeometryBox & { id: string }>(
+  items: T[],
+  dxPercent: number,
+  dyPercent: number
+): Array<{ id: string; patch: { xPercent: number; yPercent: number } }> {
+  return items.map((item) => ({
+    id: item.id,
+    patch: {
+      xPercent: Math.round((item.xPercent + dxPercent) * 1000) / 1000,
+      yPercent: Math.round((item.yPercent + dyPercent) * 1000) / 1000,
+    },
+  }));
+}
+
+export function resolveGroupResizeUpdates<T extends OverlayGeometryBox & { id: string }>(
+  items: T[],
+  prevUnion: OverlayGeometryBox,
+  nextUnion: OverlayGeometryBox,
+  minSizePercent = 0.5
+): Array<{ id: string; patch: OverlayGeometryBox }> {
+  const pw = Math.max(0.001, prevUnion.widthPercent);
+  const ph = Math.max(0.001, prevUnion.heightPercent);
+  return items.map((item) => {
+    const relX = (item.xPercent - prevUnion.xPercent) / pw;
+    const relY = (item.yPercent - prevUnion.yPercent) / ph;
+    const relW = item.widthPercent / pw;
+    const relH = item.heightPercent / ph;
+    return {
+      id: item.id,
+      patch: {
+        xPercent: Math.round((nextUnion.xPercent + relX * nextUnion.widthPercent) * 1000) / 1000,
+        yPercent: Math.round((nextUnion.yPercent + relY * nextUnion.heightPercent) * 1000) / 1000,
+        widthPercent: Math.round(Math.max(minSizePercent, relW * nextUnion.widthPercent) * 1000) / 1000,
+        heightPercent: Math.round(Math.max(minSizePercent, relH * nextUnion.heightPercent) * 1000) / 1000,
+      },
+    };
+  });
+}
+

@@ -129,7 +129,7 @@ export function PageThumbnail({
     : '';
 
   return (
-    <div data-thumbnail-box className="relative flex items-center justify-center overflow-hidden rounded-lg bg-slate-950" style={{ height: `${sizePx}px` }}>
+    <div data-thumbnail-box className="relative flex items-center justify-center overflow-hidden rounded-lg bg-slate-950 select-none" style={{ height: `${sizePx}px` }}>
       <div ref={sheetBoxRef} data-color-accurate className="relative overflow-hidden bg-white" style={{ width: `min(100%, ${(sizePx * w) / h}px)`, aspectRatio: `${w} / ${h}` }}>
         <div
           data-thumbnail-content
@@ -160,7 +160,15 @@ export function PageThumbnail({
                 : undefined
             }
           >
-            <PageContentImage page={page} effects={effects} rotation={cell.effectiveRotation} width={cell.contentWidthMm} height={cell.contentHeightMm} />
+            <PageContentImage
+              page={page}
+              effects={effects}
+              rotation={cell.effectiveRotation}
+              width={cell.contentWidthMm}
+              height={cell.contentHeightMm}
+              cellEffects={cell.cellEffects}
+              cropBoxOverride={cell.cropBoxMm}
+            />
           </div>
           {pageErasePaint && (
             <div

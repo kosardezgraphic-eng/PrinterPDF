@@ -22,10 +22,12 @@ export interface SnapContext {
   excludeId?: string;
   thresholdMm: number;
   snapEnabled: boolean;
+  snapToGridEnabled?: boolean;
+  gridSizeMm?: number;
   smartGuidesEnabled: boolean;
 }
 
-export type SnapTargetKind = 'ruler' | 'center' | 'edge' | 'third' | 'peer' | 'spacing';
+export type SnapTargetKind = 'ruler' | 'center' | 'edge' | 'third' | 'peer' | 'spacing' | 'grid';
 
 export interface SmartGuideLine {
   id: string;
@@ -76,7 +78,27 @@ const PRIORITY: Record<SnapTargetKind, number> = {
   third: 3,
   spacing: 4,
   peer: 5,
+  grid: 6,
 };
+
+function nearestGridPos(posMm: number, stepMm: number): number {
+  const snapped = Math.round(posMm / stepMm) * stepMm;
+  return snapped === 0 ? 0 : Math.round(snapped * 1000) / 1000;
+}
+
+function pickMagneticOrGrid(
+  magnetic: BestAxisDelta | null,
+  gridDeltaMm: number | null,
+): BestAxisDelta | null {
+  if (magnetic && gridDeltaMm !== null) {
+    return Math.abs(magnetic.deltaMm) <= Math.abs(gridDeltaMm) + 0.05
+      ? magnetic
+      : { deltaMm: gridDeltaMm, kind: 'grid' };
+  }
+  if (magnetic) return magnetic;
+  if (gridDeltaMm !== null) return { deltaMm: gridDeltaMm, kind: 'grid' };
+  return null;
+}
 
 function buildReferenceLines(ctx: SnapContext): SmartGuideLine[] {
   const w = ctx.sheetWidthMm;
@@ -448,8 +470,12 @@ export function computeSnapAndGuides(
   resizeHandle?: SnapResizeEdge,
   keepAspect = false,
 ): SnapResult {
+  const gridStep =
+    ctx.snapToGridEnabled && typeof ctx.gridSizeMm === 'number' && Number.isFinite(ctx.gridSizeMm) && ctx.gridSizeMm > 0
+      ? ctx.gridSizeMm
+      : 0;
   const emptyGuides: ActiveSmartGuides = { lines: [], spacings: [], referenceLines: [] };
-  if (!ctx.snapEnabled && !ctx.smartGuidesEnabled) {
+  if (!ctx.snapEnabled && !ctx.smartGuidesEnabled && gridStep <= 0) {
     return { rectMm: candidateMm, snappedX: false, snappedY: false, guides: emptyGuides };
   }
 
@@ -477,10 +503,18 @@ export function computeSnapAndGuides(
     end: !!resizeHandle?.includes('s'),
   };
 
-  if (ctx.snapEnabled) {
+  if (ctx.snapEnabled || gridStep > 0) {
     if (mode === 'move') {
-      const bestX = findBestMoveAxisSnap(candidateMm.x, candidateMm.width, xTargets, xSpacings, ctx.thresholdMm);
-      const bestY = findBestMoveAxisSnap(candidateMm.y, candidateMm.height, yTargets, ySpacings, ctx.thresholdMm);
+      const magX = ctx.snapEnabled
+        ? findBestMoveAxisSnap(candidateMm.x, candidateMm.width, xTargets, xSpacings, ctx.thresholdMm)
+        : null;
+      const magY = ctx.snapEnabled
+        ? findBestMoveAxisSnap(candidateMm.y, candidateMm.height, yTargets, ySpacings, ctx.thresholdMm)
+        : null;
+      const gridDeltaX = gridStep > 0 ? nearestGridPos(candidateMm.x, gridStep) - candidateMm.x : null;
+      const gridDeltaY = gridStep > 0 ? nearestGridPos(candidateMm.y, gridStep) - candidateMm.y : null;
+      const bestX = pickMagneticOrGrid(magX, gridDeltaX);
+      const bestY = pickMagneticOrGrid(magY, gridDeltaY);
       if (bestX) {
         finalRect.x = candidateMm.x + bestX.deltaMm;
         snappedX = true;
@@ -500,8 +534,37 @@ export function computeSnapAndGuides(
         : resizeEdgesY.start
           ? candidateMm.y
           : null;
-      const bestX = xEdgePos !== null ? findBestResizeEdgeSnap(xEdgePos, xTargets, ctx.thresholdMm) : null;
-      const bestY = yEdgePos !== null ? findBestResizeEdgeSnap(yEdgePos, yTargets, ctx.thresholdMm) : null;
+      const magX = ctx.snapEnabled && xEdgePos !== null
+        ? findBestResizeEdgeSnap(xEdgePos, xTargets, ctx.thresholdMm)
+        : null;
+      const magY = ctx.snapEnabled && yEdgePos !== null
+        ? findBestResizeEdgeSnap(yEdgePos, yTargets, ctx.thresholdMm)
+        : null;
+
+      let gridDeltaX: number | null = null;
+      if (gridStep > 0 && xEdgePos !== null) {
+        let targetX = nearestGridPos(xEdgePos, gridStep);
+        if (resizeEdgesX.end && targetX < candidateMm.x + 2) {
+          targetX = Math.ceil((candidateMm.x + 2) / gridStep) * gridStep;
+        } else if (resizeEdgesX.start && targetX > candidateMm.x + candidateMm.width - 2) {
+          targetX = Math.floor((candidateMm.x + candidateMm.width - 2) / gridStep) * gridStep;
+        }
+        gridDeltaX = targetX - xEdgePos;
+      }
+
+      let gridDeltaY: number | null = null;
+      if (gridStep > 0 && yEdgePos !== null) {
+        let targetY = nearestGridPos(yEdgePos, gridStep);
+        if (resizeEdgesY.end && targetY < candidateMm.y + 2) {
+          targetY = Math.ceil((candidateMm.y + 2) / gridStep) * gridStep;
+        } else if (resizeEdgesY.start && targetY > candidateMm.y + candidateMm.height - 2) {
+          targetY = Math.floor((candidateMm.y + candidateMm.height - 2) / gridStep) * gridStep;
+        }
+        gridDeltaY = targetY - yEdgePos;
+      }
+
+      const bestX = pickMagneticOrGrid(magX, gridDeltaX);
+      const bestY = pickMagneticOrGrid(magY, gridDeltaY);
 
       const applyXResize = (dx: number) => {
         const nextW = Math.max(2, resizeEdgesX.end ? candidateMm.width + dx : candidateMm.width - dx);
@@ -563,12 +626,41 @@ export function computeSnapAndGuides(
     mode === 'move' ? moveEdges : resizeEdgesY,
   );
 
+  const lines = [...xMatched.lines, ...yMatched.lines];
+  if (gridStep > 0) {
+    const existingKeys = new Set(lines.map((l) => `${l.axis}-${l.positionMm.toFixed(2)}`));
+    const maybeAddGridLine = (axis: 'x' | 'y', posMm: number) => {
+      const nearest = nearestGridPos(posMm, gridStep);
+      const limit = axis === 'x' ? ctx.sheetWidthMm : ctx.sheetHeightMm;
+      if (nearest < 0 || nearest > limit) return;
+      if (Math.abs(posMm - nearest) > 0.15) return;
+      const key = `${axis}-${nearest.toFixed(2)}`;
+      if (existingKeys.has(key)) return;
+      existingKeys.add(key);
+      lines.push({
+        id: `guide-grid-${key}`,
+        axis,
+        positionMm: nearest,
+        kind: 'grid',
+      });
+    };
+    if (mode === 'move') {
+      maybeAddGridLine('x', finalRect.x);
+      maybeAddGridLine('y', finalRect.y);
+    } else {
+      if (resizeEdgesX.start) maybeAddGridLine('x', finalRect.x);
+      if (resizeEdgesX.end) maybeAddGridLine('x', finalRect.x + finalRect.width);
+      if (resizeEdgesY.start) maybeAddGridLine('y', finalRect.y);
+      if (resizeEdgesY.end) maybeAddGridLine('y', finalRect.y + finalRect.height);
+    }
+  }
+
   return {
     rectMm: finalRect,
     snappedX,
     snappedY,
     guides: {
-      lines: [...xMatched.lines, ...yMatched.lines],
+      lines,
       spacings: [...xMatched.spacingBars, ...yMatched.spacingBars],
       referenceLines: buildReferenceLines(ctx),
     },

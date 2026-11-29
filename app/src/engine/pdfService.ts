@@ -42,7 +42,7 @@ import { eraseSignature } from './imageErase';
 import { inspectJpeg, inspectPng, planPictureEmbedding } from './imageFormat';
 import { computeImpositionSheets, sortCellsByLayer, stripTrailingEmptyDuplexSides } from './layoutEngine';
 import { normalizeAngle, pageCropFractions, rotateInsets } from './pageGeometry';
-import { applyEffectsToRgbaBuffer, resolvePageEffects, type ResolvedPageEffects } from './effectsPipeline';
+import { applyEffectsToRgbaBuffer, mergePageAndCellOverrides, resolvePageEffects, type ResolvedPageEffects } from './effectsPipeline';
 import { formatPageNumberLabel, resolveTextMacros } from './watermarkEngine';
 import { globalThumbnailCache } from './pageCache';
 import {
@@ -278,6 +278,10 @@ async function decodeImageSource(
 }
 
 function buildResolvedEffectsKey(r: ResolvedPageEffects): string {
+  const sb = r.shadowBalance;
+  const sbKey = sb.enabled
+    ? `sb1:${sb.strength}:${sb.radius}:${sb.whitePoint}:${sb.textClarity}`
+    : 'sb0';
   return [
     r.applyGlobal ? 1 : 0,
     r.effectiveInvert ? 1 : 0,
@@ -288,6 +292,7 @@ function buildResolvedEffectsKey(r: ResolvedPageEffects): string {
     r.gamma,
     r.blackText ? 1 : 0,
     r.threshold,
+    sbKey,
   ].join(':');
 }
 
@@ -517,7 +522,7 @@ export async function importFilesBatch(
   onProgress?: (current: number, total: number, fileName: string) => void,
   options?: { autoDeskew?: boolean }
 ): Promise<ImportBatchResult> {
-  const autoDeskew = options?.autoDeskew ?? true;
+  const autoDeskew = options?.autoDeskew ?? false;
   const documents: SourceDocument[] = [];
   const pages: PageItem[] = [];
   const bookmarks: BookmarkItem[] = [];
@@ -1022,6 +1027,27 @@ export async function createSamplePrintShopWorkspace(): Promise<{
  * Preserves vector content, draws N-Up cells, crop marks, Bates/Page numbers,
  * Watermarks, and Vector BlendMode.Difference for Invert!
  */
+export function buildCollatedSheetIndices(sheetCount: number, copies: number, collate: boolean): number[] {
+  const safeSheets = Math.max(0, Math.floor(sheetCount));
+  const safeCopies = Math.max(1, Math.min(999, Math.round(copies) || 1));
+  if (safeSheets === 0) return [];
+  const indices: number[] = [];
+  if (collate) {
+    for (let copy = 0; copy < safeCopies; copy++) {
+      for (let sheet = 0; sheet < safeSheets; sheet++) {
+        indices.push(sheet);
+      }
+    }
+  } else {
+    for (let sheet = 0; sheet < safeSheets; sheet++) {
+      for (let copy = 0; copy < safeCopies; copy++) {
+        indices.push(sheet);
+      }
+    }
+  }
+  return indices;
+}
+
 export async function exportImposedPdf(params: {
   documents: SourceDocument[];
   pages: PageItem[];
@@ -1089,7 +1115,11 @@ export async function exportImposedPdf(params: {
   // Compute imposition sheets first so unused documents are never parsed or embedded into outPdf
   const rawSheets = computeImpositionSheets(pages, layout);
   const pageIndices = new Map(allPages.map((page, index) => [page.id, index + 1]));
-  const effectiveDuplex = layout.booklet?.enabled ? layout.booklet.duplexMode : layout.duplexMode;
+  const effectiveDuplex = layout.booklet?.enabled
+    ? layout.booklet.duplexMode
+    : layout.poster?.enabled
+      ? 'none'
+      : layout.duplexMode;
   const sheets = stripTrailingEmptyDuplexSides(rawSheets, effectiveDuplex, (side, originalTotal) =>
     overlays.length > 0 &&
     (shapePlacements(side, originalTotal, allPages, overlays, pageIndices).length > 0 ||
@@ -1295,6 +1325,12 @@ export async function exportImposedPdf(params: {
     const sheetHeightPt = sheetSide.heightMm * MM_TO_PT;
 
     const outPage = outPdf.addPage([sheetWidthPt, sheetHeightPt]);
+    if (layout.mirrorPrint) {
+      outPage.pushOperators(
+        pushGraphicsState(),
+        concatTransformationMatrix(-1, 0, 0, 1, sheetWidthPt, 0)
+      );
+    }
 
     for (const cell of sortCellsByLayer(sheetSide.cells)) {
       if (!cell.page) continue;
@@ -1306,6 +1342,14 @@ export async function exportImposedPdf(params: {
       const cellWPt = cell.cellWidthMm * MM_TO_PT;
       const cellHPt = cell.cellHeightMm * MM_TO_PT;
 
+      const clipXPt = (cell.clipBoxMm?.x ?? cell.cellXMm) * MM_TO_PT;
+      const clipYPt =
+        sheetHeightPt -
+        ((cell.clipBoxMm?.y ?? cell.cellYMm) + (cell.clipBoxMm?.height ?? cell.cellHeightMm)) * MM_TO_PT;
+      const clipWPt = (cell.clipBoxMm?.width ?? cell.cellWidthMm) * MM_TO_PT;
+      const clipHPt = (cell.clipBoxMm?.height ?? cell.cellHeightMm) * MM_TO_PT;
+      const enforceClip = Boolean(cell.clipBoxMm) || !cell.allowOverflow;
+
       const contentXPt = cell.contentXMm * MM_TO_PT;
       const contentYPt =
         sheetHeightPt - (cell.contentYMm + cell.contentHeightMm) * MM_TO_PT;
@@ -1316,7 +1360,8 @@ export async function exportImposedPdf(params: {
       const sourceDoc = docById.get(cell.page.documentId);
       const srcPdf = loadedSourceDocs.get(cell.page.documentId);
       const srcImage = loadedImages.get(cell.page.documentId);
-      const resolved = resolvePageEffects(cell.page, effects);
+      const resolved = resolvePageEffects(cell.page, effects, cell.cellEffects);
+      const mergedPageOverrides = mergePageAndCellOverrides(cell.page.overrides, cell.cellEffects);
       const rotation = cell.effectiveRotation;
       // Preview uses clockwise CSS rotation; PDF coordinates increase upwards.
       const rotated = rotation === 90 || rotation === 270;
@@ -1342,7 +1387,7 @@ export async function exportImposedPdf(params: {
         if (extraRotation) outPage.pushOperators(concatTransformationMatrix(cos, sin, -sin, cos, cx - cos*cx + sin*cy, cy - sin*cx - cos*cy));
       };
       outPage.pushOperators(pushGraphicsState());
-      if (!cell.allowOverflow) outPage.pushOperators(rectangle(cellXPt, cellYPt, cellWPt, cellHPt), clip(), endPath());
+      if (enforceClip) outPage.pushOperators(rectangle(clipXPt, clipYPt, clipWPt, clipHPt), clip(), endPath());
       rotateContent();
       let bakedSrcImageInvert = false;
       if (srcPdf && cell.page.sourcePageNumber > 0) {
@@ -1356,7 +1401,7 @@ export async function exportImposedPdf(params: {
             const tinted = applyEffectsToRgbaBuffer(
               new Uint8ClampedArray([255, 255, 255, 255]),
               effects,
-              cell.page.overrides,
+              mergedPageOverrides,
               resolved.applyGlobal
             );
             outPage.drawRectangle({
@@ -1367,7 +1412,7 @@ export async function exportImposedPdf(params: {
               color: rgb(tinted[0] / 255, tinted[1] / 255, tinted[2] / 255),
             });
           } else {
-            const crop = pageCropFractions(cell.page);
+            const crop = pageCropFractions(cell.page, cell.cropBoxMm);
             const targetCellW = rotated ? contentHPt : contentWPt;
             const targetCellH = rotated ? contentWPt : contentHPt;
             const visibleFractionW = Math.max(0.02, 1 - crop.left - crop.right);
@@ -1437,8 +1482,10 @@ export async function exportImposedPdf(params: {
                 const processed = applyEffectsToRgbaBuffer(
                   imgData.data,
                   effects,
-                  cell.page.overrides,
-                  resolved.applyGlobal
+                  mergedPageOverrides,
+                  resolved.applyGlobal,
+                  safeCropW,
+                  safeCropH
                 );
                 const outSurface =
                   safeCropX === 0 && safeCropY === 0 && safeCropW === renderW && safeCropH === renderH
@@ -1471,7 +1518,7 @@ export async function exportImposedPdf(params: {
           // pdf-lib cannot embed a page with no Contents; such a page is empty.
           if (sourcePage.node.Contents()) {
             const box = sourcePage.getCropBox();
-            const crop = pageCropFractions(cell.page);
+            const crop = pageCropFractions(cell.page, cell.cropBoxMm);
             const cropBox = {
               left: box.x + box.width * crop.left,
               right: box.x + box.width * (1 - crop.right),
@@ -1507,8 +1554,10 @@ export async function exportImposedPdf(params: {
               const processed = applyEffectsToRgbaBuffer(
                 imgData.data,
                 effects,
-                cell.page.overrides,
-                resolved.applyGlobal
+                mergedPageOverrides,
+                resolved.applyGlobal,
+                w,
+                h
               );
               imgData.data.set(processed);
               surface.ctx.putImageData(imgData, 0, 0);
@@ -1525,7 +1574,7 @@ export async function exportImposedPdf(params: {
           imageToDraw = processedImg;
           if (resolved.effectiveInvert) bakedSrcImageInvert = true;
         }
-        const crop = rotateInsets(pageCropFractions(cell.page), rotation);
+        const crop = rotateInsets(pageCropFractions(cell.page, cell.cropBoxMm), rotation);
         const fullW = contentWPt / (1 - crop.left - crop.right);
         const fullH = contentHPt / (1 - crop.top - crop.bottom);
         const fullX = contentXPt - crop.left * fullW;
@@ -1546,7 +1595,7 @@ export async function exportImposedPdf(params: {
           const tinted = applyEffectsToRgbaBuffer(
             new Uint8ClampedArray([255, 255, 255, 255]),
             effects,
-            cell.page.overrides,
+            mergedPageOverrides,
             resolved.applyGlobal
           );
           blankColor = rgb(tinted[0] / 255, tinted[1] / 255, tinted[2] / 255);
@@ -1599,7 +1648,7 @@ export async function exportImposedPdf(params: {
       }
 
       // Draw optional crop marks at cell corners
-      if (layout.showCropMarks) {
+      if (layout.showCropMarks && !cell.posterTile?.showCutMarks) {
         const markLen = 8;
         const corners = [
           [cellXPt, cellYPt],
@@ -1623,11 +1672,121 @@ export async function exportImposedPdf(params: {
         }
       }
 
+      // Poster assembly marks: corner crop ticks, overlap trim lines, and coordinate badge
+      if (cell.posterTile) {
+        const tile = cell.posterTile;
+        const { top: ovTopMm, right: ovRightMm, bottom: ovBottomMm, left: ovLeftMm } = tile.overlapEdgesMm;
+        if (tile.showCutMarks) {
+          const markLen = 9;
+          const corners = [
+            [clipXPt, clipYPt],
+            [clipXPt + clipWPt, clipYPt],
+            [clipXPt, clipYPt + clipHPt],
+            [clipXPt + clipWPt, clipYPt + clipHPt],
+          ];
+          for (const [mx, my] of corners) {
+            outPage.drawLine({
+              start: { x: mx - markLen, y: my },
+              end: { x: mx + markLen, y: my },
+              thickness: 0.5,
+              color: rgb(0.1, 0.15, 0.25),
+            });
+            outPage.drawLine({
+              start: { x: mx, y: my - markLen },
+              end: { x: mx, y: my + markLen },
+              thickness: 0.5,
+              color: rgb(0.1, 0.15, 0.25),
+            });
+          }
+
+          // Dashed interior overlap seam lines (glue / trim lines)
+          const seamColor = rgb(0.35, 0.45, 0.6);
+          if (ovLeftMm > 0) {
+            const x = clipXPt + ovLeftMm * MM_TO_PT;
+            outPage.drawLine({
+              start: { x, y: clipYPt },
+              end: { x, y: clipYPt + clipHPt },
+              thickness: 0.45,
+              dashArray: [3, 3],
+              color: seamColor,
+              opacity: 0.75,
+            });
+          }
+          if (ovRightMm > 0) {
+            const x = clipXPt + clipWPt - ovRightMm * MM_TO_PT;
+            outPage.drawLine({
+              start: { x, y: clipYPt },
+              end: { x, y: clipYPt + clipHPt },
+              thickness: 0.45,
+              dashArray: [3, 3],
+              color: seamColor,
+              opacity: 0.75,
+            });
+          }
+          if (ovTopMm > 0) {
+            const y = clipYPt + clipHPt - ovTopMm * MM_TO_PT;
+            outPage.drawLine({
+              start: { x: clipXPt, y },
+              end: { x: clipXPt + clipWPt, y },
+              thickness: 0.45,
+              dashArray: [3, 3],
+              color: seamColor,
+              opacity: 0.75,
+            });
+          }
+          if (ovBottomMm > 0) {
+            const y = clipYPt + ovBottomMm * MM_TO_PT;
+            outPage.drawLine({
+              start: { x: clipXPt, y },
+              end: { x: clipXPt + clipWPt, y },
+              thickness: 0.45,
+              dashArray: [3, 3],
+              color: seamColor,
+              opacity: 0.75,
+            });
+          }
+        }
+
+        if (tile.showTileLabels) {
+          const tileLabel = `Poster R${tile.row}-C${tile.col} (${tile.rows}x${tile.cols}) | Sheet ${sheetSide.sheetNumber}/${totalSides}${
+            tile.overlapMm > 0 ? ` | Overlap ${Math.round(tile.overlapMm * 10) / 10}mm` : ''
+          }`;
+          const topMarginSpacePt = sheetHeightPt - (clipYPt + clipHPt);
+          if (topMarginSpacePt >= 10) {
+            outPage.drawText(tileLabel, {
+              x: clipXPt,
+              y: clipYPt + clipHPt + 3,
+              size: 6.5,
+              font: boldFont,
+              color: rgb(0.28, 0.35, 0.45),
+            });
+          } else {
+            const badgeW = Math.min(clipWPt - 4, tileLabel.length * 3.8 + 8);
+            const badgeY = Math.max(2, clipYPt + clipHPt - 11);
+            outPage.drawRectangle({
+              x: clipXPt + 2,
+              y: badgeY,
+              width: badgeW,
+              height: 9,
+              color: rgb(1, 1, 1),
+              opacity: 0.85,
+            });
+            outPage.drawText(tileLabel, {
+              x: clipXPt + 5,
+              y: badgeY + 2.2,
+              size: 6,
+              font: boldFont,
+              color: rgb(0.15, 0.22, 0.32),
+            });
+          }
+        }
+      }
+
       // E1: Vector Invert via PDF BlendMode.Difference over the cell (when pixel effects or image baking already ran, Step 6 inverted pixels directly)
       if (resolved.effectiveInvert && !resolved.hasPixelEffects && !bakedSrcImageInvert) {
         ensureTransparencyGroup(outPdf, outPage);
         outPage.pushOperators(pushGraphicsState());
-        if (!cell.allowOverflow) outPage.pushOperators(rectangle(cellXPt, cellYPt, cellWPt, cellHPt), clip(), endPath());
+        if (enforceClip) outPage.pushOperators(rectangle(clipXPt, clipYPt, clipWPt, clipHPt), clip(), endPath());
         rotateContent();
         outPage.drawRectangle({
           x: contentXPt,
@@ -2054,6 +2213,10 @@ export async function exportImposedPdf(params: {
       }
     }
 
+    if (layout.mirrorPrint) {
+      outPage.pushOperators(popGraphicsState());
+    }
+
     const pct = Math.min(95, Math.max(5, Math.round(5 + ((sIdx + 1) / totalSides) * 90)));
     if (pct !== lastProgressReported) {
       lastProgressReported = pct;
@@ -2079,7 +2242,20 @@ export async function exportImposedPdf(params: {
   if (sheets.length >= 20) {
     await yieldPdfExportTurn();
   }
-  const finalBytes = await outPdf.save({ useObjectStreams: true });
+  const exportCopyCount = Math.max(1, Math.min(999, Math.round(exportOptions?.copies ?? 1) || 1));
+  let outputDoc = outPdf;
+  if (exportCopyCount > 1 && outPdf.getPageCount() > 0) {
+    const collatedPdf = await PDFDocument.create();
+    const copySequence = buildCollatedSheetIndices(
+      outPdf.getPageCount(),
+      exportCopyCount,
+      exportOptions?.collate !== false
+    );
+    const copiedPages = await collatedPdf.copyPages(outPdf, copySequence);
+    for (const p of copiedPages) collatedPdf.addPage(p);
+    outputDoc = collatedPdf;
+  }
+  const finalBytes = await outputDoc.save({ useObjectStreams: true });
   onProgress?.(100);
   return finalBytes;
 }

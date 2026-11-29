@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Copy, RotateCw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Contrast, Copy, RotateCcw, RotateCw, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { ComputedCellPlacement, PageItem, PageRotation, PageTransform } from '@shared/models';
 import { useAppStore, type CanvasTool, type PageEditScope } from '../store/useAppStore';
 import {
@@ -36,6 +36,7 @@ import { CrispPageCanvas, useCrispPageFrame } from './CrispPageCanvas';
 import { useSmartGuides } from './SmartGuidesOverlay';
 import { PageEraserLayer } from './PageEraserLayer';
 import { eraseMaskCss, erasePaintCss } from '../engine/imageErase';
+import { effectiveInvert } from '../engine/effectsPipeline';
 
 export type { CanvasTool };
 
@@ -188,17 +189,28 @@ export function PageCanvasCell({
   onCurrentPage,
 }: Props) {
   const effects = useAppStore((state) => state.effects);
+  const mirrorPrint = useAppStore((state) => Boolean(state.layout.mirrorPrint));
+  const mirrorSign = mirrorPrint ? -1 : 1;
+  const effPointerX = (clientX: number, cx: number) => (mirrorPrint ? 2 * cx - clientX : clientX);
   const language = useAppStore((state) => state.settings.language);
   const unit = useAppStore((state) => state.settings.unit);
   const cornerMagnifierEnabled = useAppStore((state) => state.cornerMagnifierEnabled);
+  const placementMode = useAppStore((state) => state.layout.placementMode);
+  const cellOverrides = useAppStore((state) => state.layout.cellOverrides);
   const cropDrafts = useAppStore((state) => state.cropDrafts);
+  const cellCropDrafts = useAppStore((state) => state.cellCropDrafts);
   const perspectiveDrafts = useAppStore((state) => state.perspectiveDrafts);
   const applyPageGeometry = useAppStore((state) => state.applyPageGeometry);
   const setCropDraft = useAppStore((state) => state.setCropDraft);
+  const setCellCropDraft = useAppStore((state) => state.setCellCropDraft);
   const setPerspectiveDraft = useAppStore((state) => state.setPerspectiveDraft);
   const applyCellTransform = useAppStore((state) => state.applyCellTransform);
   const reorderCellLayer = useAppStore((state) => state.reorderCellLayer);
   const rotatePages = useAppStore((state) => state.rotatePages);
+  const rotateCell = useAppStore((state) => state.rotateCell);
+  const applyEffectsToCell = useAppStore((state) => state.applyEffectsToCell);
+  const resetCellGeometry = useAppStore((state) => state.resetCellGeometry);
+  const togglePagesInvertOverride = useAppStore((state) => state.togglePagesInvertOverride);
   const duplicatePages = useAppStore((state) => state.duplicatePages);
   const deletePages = useAppStore((state) => state.deletePages);
   const openPageSetup = useAppStore((state) => state.openPageSetup);
@@ -210,6 +222,7 @@ export function PageCanvasCell({
   const page = cell.page!;
   const storePage = useAppStore((state) => state.pages.find((p) => p.id === page.id)) ?? page;
   const occurrenceKey = cell.occurrenceKey!;
+  const isPerCellMode = scope === 'current' && placementMode === 'step-and-repeat';
   const interaction = useRef<Gesture | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [delta, setDelta] = useState({ x: 0, y: 0, shift: false });
@@ -262,9 +275,11 @@ export function PageCanvasCell({
 
   const isCropMode = tool === 'crop';
   const isPerspectiveMode = tool === 'perspective-crop';
-  const showFullUncropped = isCropMode || isPerspectiveMode;
+  const isPosterTile = Boolean(cell.posterTile);
+  const showFullUncropped = !isPosterTile && (isCropMode || isPerspectiveMode);
   const canEdit =
     !readOnly &&
+    !isPosterTile &&
     (tool === 'move' ? isActive && page.isHighlighted : showFullUncropped && page.isHighlighted);
 
   // Sheet coordinates rather than cell coordinates let a layer move anywhere on the sheet.
@@ -282,9 +297,9 @@ export function PageCanvasCell({
           gesture.transform.rotationDeg ?? 0,
           gesture.centerX,
           gesture.centerY,
-          gesture.x,
+          effPointerX(gesture.x, gesture.centerX),
           gesture.y,
-          gesture.x + delta.x,
+          effPointerX(gesture.x, gesture.centerX) + delta.x,
           gesture.y + delta.y,
           delta.shift
         )
@@ -305,7 +320,10 @@ export function PageCanvasCell({
 
   // In Crop mode, the entire uncropped page is shown underneath and the active crop box
   // floats over it using either the deferred draft crop or the existing committed crop.
-  const storedCrop: Insets = cropDrafts[page.id] ?? pageCropFractions(storePage);
+  const storedCrop: Insets = isPerCellMode
+    ? cellCropDrafts[occurrenceKey] ??
+      pageCropFractions(storePage, cell.cropBoxMm ?? cellOverrides?.[occurrenceKey]?.cropBoxMm)
+    : cropDrafts[page.id] ?? pageCropFractions(storePage);
   const liveCrop: Insets =
     active && gesture && isCropMode && gesture.handle !== 'rotate'
       ? (() => {
@@ -394,10 +412,18 @@ export function PageCanvasCell({
       : storedQuad;
   const quadValid = isConvexQuad(liveQuad);
 
-  // Unedited fill-mode content keeps its historical cell clip. Moved/resized or crop-mode content is not clipped to cell.
-  const clipToCell = !cell.allowOverflow && !(active && tool === 'move') && !showFullUncropped;
+  // Unedited fill-mode content keeps its historical cell clip; poster tiles always clip strictly to clipBoxMm.
+  const clipToCell =
+    Boolean(cell.clipBoxMm) ||
+    (!cell.allowOverflow && !(active && tool === 'move') && !showFullUncropped);
+  const clipRectMm = cell.clipBoxMm ?? {
+    x: cell.cellXMm,
+    y: cell.cellYMm,
+    width: cell.cellWidthMm,
+    height: cell.cellHeightMm,
+  };
   const inset = clipToCell
-    ? `inset(${Math.max(0, cell.cellYMm * pxPerMm - display.y)}px ${Math.max(0, display.x + display.width - (cell.cellXMm + cell.cellWidthMm) * pxPerMm)}px ${Math.max(0, display.y + display.height - (cell.cellYMm + cell.cellHeightMm) * pxPerMm)}px ${Math.max(0, cell.cellXMm * pxPerMm - display.x)}px)`
+    ? `inset(${Math.max(0, clipRectMm.y * pxPerMm - display.y)}px ${Math.max(0, display.x + display.width - (clipRectMm.x + clipRectMm.width) * pxPerMm)}px ${Math.max(0, display.y + display.height - (clipRectMm.y + clipRectMm.height) * pxPerMm)}px ${Math.max(0, clipRectMm.x * pxPerMm - display.x)}px)`
     : undefined;
 
   const computeSnappedRect = (start: Gesture, dx: number, dy: number, commit: boolean): Rect | null => {
@@ -470,7 +496,7 @@ export function PageCanvasCell({
     if (!start || start.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
-    const dx = event.clientX - start.x;
+    const dx = mirrorSign * (event.clientX - start.x);
     const dy = event.clientY - start.y;
     setDelta({ x: dx, y: dy, shift: event.shiftKey });
     setSnappedDisplay(computeSnappedRect(start, dx, dy, false));
@@ -481,7 +507,7 @@ export function PageCanvasCell({
     if (!start || start.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
-    const dx = event.clientX - start.x;
+    const dx = mirrorSign * (event.clientX - start.x);
     const dy = event.clientY - start.y;
     interaction.current = null;
     setActive(false);
@@ -495,9 +521,9 @@ export function PageCanvasCell({
         start.transform.rotationDeg ?? 0,
         start.centerX,
         start.centerY,
-        start.x,
+        effPointerX(start.x, start.centerX),
         start.y,
-        event.clientX,
+        effPointerX(event.clientX, start.centerX),
         event.clientY,
         event.shiftKey
       );
@@ -521,7 +547,11 @@ export function PageCanvasCell({
               )
             : start.crop;
       // Hold in deferred draft state while Crop tool stays open so full image stays visible.
-      setCropDraft(page.id, scope, nextCrop);
+      if (isPerCellMode) {
+        setCellCropDraft(occurrenceKey, nextCrop);
+      } else {
+        setCropDraft(page.id, scope, nextCrop);
+      }
     } else if (tool === 'perspective-crop' && (start.handle === 'move' || isPerspectiveCorner(start.handle))) {
       const nextQuad = updateQuadFromDrag(
         start.quad,
@@ -703,96 +733,127 @@ export function PageCanvasCell({
         openMenu(press ? press.x + 16 : e.clientX, press ? press.y + 16 : e.clientY);
       }}
     >
-      <div
-        ref={contentRef}
-        data-page-content
-        data-uncropped-preview={showFullUncropped ? 'true' : undefined}
-        onClick={(e) => {
-          if (tool === 'layout') return;
-          e.stopPropagation();
-          if (readOnly) return;
-          if (consumeTouchClick(e)) {
-            e.preventDefault();
-            return;
-          }
-          if (tool === 'move' || showFullUncropped) onCurrentPage(page.id, page.isHighlighted, occurrenceKey);
-        }}
-        onPointerDown={(e) => {
-          if (readOnly) return;
-          startTouchHold(e);
-          if (tool === 'move') begin(e, 'move');
-        }}
-        {...pointerEvents}
-        style={{
-          left: effectiveDisplay.x,
-          top: effectiveDisplay.y,
-          width: effectiveDisplay.width,
-          height: effectiveDisplay.height,
-          transform: `rotate(${effectiveDisplayAngle}deg)`,
-          clipPath: inset,
-          pointerEvents: readOnly ? 'none' : 'auto',
-          touchAction: canEdit ? 'none' : 'auto',
-          WebkitTouchCallout: 'none',
-          userSelect: 'none',
-          cursor: canEdit && tool === 'move' ? 'move' : 'pointer',
-        }}
-        className={`pointer-events-auto absolute overflow-hidden ${
-          (tool === 'move' ? isActive && page.isHighlighted : page.isHighlighted) ? 'ring-2 ring-inset ring-sky-500' : ''
-        }`}
-      >
-        <div
-          className="absolute inset-0"
-          style={
-            pageEraseMask
-              ? {
-                  maskImage: pageEraseMask,
-                  WebkitMaskImage: pageEraseMask,
-                  maskSize: '100% 100%',
-                  WebkitMaskSize: '100% 100%',
-                  maskRepeat: 'no-repeat',
-                  WebkitMaskRepeat: 'no-repeat',
-                  maskPosition: '0 0',
-                  WebkitMaskPosition: '0 0',
-                  maskMode: 'alpha',
-                }
-              : undefined
-          }
-        >
-          <PageContentImage
-            page={displayPage}
-            effects={effects}
-            rotation={effectivePageRotation}
-            width={effectiveDisplay.width}
-            height={effectiveDisplay.height}
-          />
-          {crispEnabled && (
-            <CrispPageCanvas
-              page={displayPage}
-              effects={effects}
-              width={effectiveDisplay.width}
-              height={effectiveDisplay.height}
-              frame={crisp.frame}
-              onStaleFrame={crisp.askAgain}
-              style={pageImageStyle(displayPage, effectivePageRotation, effectiveDisplay.width, effectiveDisplay.height)}
-            />
-          )}
-        </div>
-        {(eraseTool === 'off' || readOnly) && pageErasePaint && (
+      {(() => {
+        const clipOffsetX = isPosterTile ? clipRectMm.x * pxPerMm : 0;
+        const clipOffsetY = isPosterTile ? clipRectMm.y * pxPerMm : 0;
+        const contentElement = (
           <div
-            aria-hidden="true"
-            data-page-paint
-            className="pointer-events-none absolute inset-0 z-[4]"
-            style={{
-              backgroundImage: pageErasePaint,
-              backgroundSize: '100% 100%',
-              backgroundRepeat: 'no-repeat',
+            ref={contentRef}
+            data-page-content
+            data-uncropped-preview={showFullUncropped ? 'true' : undefined}
+            onClick={(e) => {
+              if (tool === 'layout') return;
+              e.stopPropagation();
+              if (readOnly) return;
+              if (consumeTouchClick(e)) {
+                e.preventDefault();
+                return;
+              }
+              if (tool === 'move' || showFullUncropped) onCurrentPage(page.id, page.isHighlighted, occurrenceKey);
             }}
-          />
-        )}
-        {eraseTool !== 'off' && !readOnly && (
-          <PageEraserLayer page={page} width={display.width} height={display.height} pxPerMm={pxPerMm} />
-        )}
-      </div>
+            onPointerDown={(e) => {
+              if (readOnly) return;
+              startTouchHold(e);
+              if (tool === 'move') begin(e, 'move');
+            }}
+            {...pointerEvents}
+            style={{
+              left: effectiveDisplay.x - clipOffsetX,
+              top: effectiveDisplay.y - clipOffsetY,
+              width: effectiveDisplay.width,
+              height: effectiveDisplay.height,
+              transform: `rotate(${effectiveDisplayAngle}deg)`,
+              clipPath: isPosterTile ? undefined : inset,
+              pointerEvents: readOnly ? 'none' : 'auto',
+              touchAction: canEdit ? 'none' : 'auto',
+              WebkitTouchCallout: 'none',
+              userSelect: 'none',
+              cursor: canEdit && tool === 'move' ? 'move' : 'pointer',
+            }}
+            className={`pointer-events-auto absolute overflow-hidden ${
+              (tool === 'move' ? isActive && page.isHighlighted : page.isHighlighted) ? 'ring-2 ring-inset ring-sky-500' : ''
+            }`}
+          >
+            <div
+              className="absolute inset-0"
+              style={
+                pageEraseMask
+                  ? {
+                      maskImage: pageEraseMask,
+                      WebkitMaskImage: pageEraseMask,
+                      maskSize: '100% 100%',
+                      WebkitMaskSize: '100% 100%',
+                      maskRepeat: 'no-repeat',
+                      WebkitMaskRepeat: 'no-repeat',
+                      maskPosition: '0 0',
+                      WebkitMaskPosition: '0 0',
+                      maskMode: 'alpha',
+                    }
+                  : undefined
+              }
+            >
+              <PageContentImage
+                page={displayPage}
+                effects={effects}
+                cellEffects={cell.cellEffects}
+                cropBoxOverride={showFullUncropped ? undefined : cell.cropBoxMm}
+                rotation={effectivePageRotation}
+                width={effectiveDisplay.width}
+                height={effectiveDisplay.height}
+              />
+              {crispEnabled && (
+                <CrispPageCanvas
+                  page={displayPage}
+                  effects={effects}
+                  cellEffects={cell.cellEffects}
+                  width={effectiveDisplay.width}
+                  height={effectiveDisplay.height}
+                  frame={crisp.frame}
+                  onStaleFrame={crisp.askAgain}
+                  style={pageImageStyle(
+                    displayPage,
+                    effectivePageRotation,
+                    effectiveDisplay.width,
+                    effectiveDisplay.height,
+                    showFullUncropped ? undefined : cell.cropBoxMm
+                  )}
+                />
+              )}
+            </div>
+            {(eraseTool === 'off' || readOnly) && pageErasePaint && (
+              <div
+                aria-hidden="true"
+                data-page-paint
+                className="pointer-events-none absolute inset-0 z-[4]"
+                style={{
+                  backgroundImage: pageErasePaint,
+                  backgroundSize: '100% 100%',
+                  backgroundRepeat: 'no-repeat',
+                }}
+              />
+            )}
+            {eraseTool !== 'off' && !readOnly && (
+              <PageEraserLayer page={page} width={display.width} height={display.height} pxPerMm={pxPerMm} />
+            )}
+          </div>
+        );
+
+        if (!isPosterTile) return contentElement;
+        return (
+          <div
+            data-poster-tile-clip
+            style={{
+              left: clipRectMm.x * pxPerMm,
+              top: clipRectMm.y * pxPerMm,
+              width: clipRectMm.width * pxPerMm,
+              height: clipRectMm.height * pxPerMm,
+            }}
+            className="pointer-events-none absolute overflow-hidden"
+          >
+            {contentElement}
+          </div>
+        );
+      })()}
 
       {/* Move / Resize / Rotate handles */}
       {canEdit && tool === 'move' && (
@@ -1175,6 +1236,7 @@ export function PageCanvasCell({
                       <PageContentImage
                         page={displayPage}
                         effects={effects}
+                        cellEffects={cell.cellEffects}
                         rotation={effectivePageRotation}
                         width={zoomW}
                         height={zoomH}
@@ -1252,12 +1314,63 @@ export function PageCanvasCell({
                 data-context-action="rotate-page"
                 className="flex w-full items-center gap-2 rounded px-3 py-2 text-start hover:bg-slate-700"
                 onClick={() => {
-                  rotatePages([page.id], 90);
+                  if (isPerCellMode) {
+                    rotateCell(page.id, occurrenceKey, 90);
+                  } else {
+                    rotatePages([page.id], 90);
+                  }
                   setMenu(null);
                 }}
               >
                 <RotateCw className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{fa ? 'چرخش ۹۰ درجه' : 'Rotate 90°'}</span>
+                <span>
+                  {isPerCellMode
+                    ? fa
+                      ? 'چرخش ۹۰° همین سلول'
+                      : 'Rotate cell 90°'
+                    : fa
+                      ? 'چرخش ۹۰ درجه'
+                      : 'Rotate 90°'}
+                </span>
+              </button>
+              <button
+                role="menuitem"
+                type="button"
+                data-context-action="invert-cell-or-page"
+                className="flex w-full items-center gap-2 rounded px-3 py-2 text-start hover:bg-slate-700"
+                onClick={() => {
+                  const currInv = effectiveInvert(page, effects, cell.cellEffects);
+                  if (isPerCellMode) {
+                    applyEffectsToCell(page.id, occurrenceKey, { invert: !currInv }, true);
+                  } else {
+                    togglePagesInvertOverride([page.id]);
+                  }
+                  setMenu(null);
+                }}
+              >
+                <Contrast className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {isPerCellMode
+                    ? fa
+                      ? 'معکوس رنگ همین سلول'
+                      : 'Invert cell colors'
+                    : fa
+                      ? 'معکوس رنگ صفحه'
+                      : 'Invert page colors'}
+                </span>
+              </button>
+              <button
+                role="menuitem"
+                type="button"
+                data-context-action="reset-cell"
+                className="flex w-full items-center gap-2 rounded px-3 py-2 text-start hover:bg-slate-700"
+                onClick={() => {
+                  resetCellGeometry(page.id, occurrenceKey);
+                  setMenu(null);
+                }}
+              >
+                <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{fa ? 'بازنشانی همین سلول' : 'Reset cell'}</span>
               </button>
               <button
                 role="menuitem"

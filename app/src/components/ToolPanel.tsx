@@ -24,6 +24,7 @@ import { ShapePreview, shapeLabel } from './ShapePreview';
 import { EraserControlPanel } from './EraserControlPanel';
 import { WatermarkControlPanel } from './WatermarkControlPanel';
 import { BookletControlPanel } from './BookletControlPanel';
+import { PosterControlPanel } from './PosterControlPanel';
 
 export const ToolPanel: React.FC = () => {
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -467,6 +468,14 @@ export const ToolPanel: React.FC = () => {
       return (
         <div className="min-h-0 flex-1 overflow-y-auto">
           <BookletControlPanel onClose={() => setActiveInspectorTool('layout')} />
+        </div>
+      );
+    }
+
+    if (activeInspectorTool === 'poster') {
+      return (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <PosterControlPanel onClose={() => setActiveInspectorTool('layout')} />
         </div>
       );
     }

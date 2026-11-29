@@ -45,7 +45,10 @@ interface ProviderProps {
   pxPerMm: number;
   unit: MeasurementUnit;
   snapEnabled: boolean;
+  snapToGridEnabled?: boolean;
+  gridSizeMm?: number;
   smartGuidesEnabled: boolean;
+  mirrorPrint?: boolean;
   children: React.ReactNode;
 }
 
@@ -61,7 +64,10 @@ export function SmartGuideProvider({
   pxPerMm,
   unit,
   snapEnabled,
+  snapToGridEnabled = false,
+  gridSizeMm = 5,
   smartGuidesEnabled,
+  mirrorPrint = false,
   children,
 }: ProviderProps) {
   const [activeGuides, setActiveGuides] = useState<ActiveSmartGuides | null>(null);
@@ -131,6 +137,8 @@ export function SmartGuideProvider({
     peerBoxes,
     thresholdMm,
     snapEnabled,
+    snapToGridEnabled,
+    gridSizeMm,
     smartGuidesEnabled,
   });
   ctxRef.current = {
@@ -143,6 +151,8 @@ export function SmartGuideProvider({
     peerBoxes,
     thresholdMm,
     snapEnabled,
+    snapToGridEnabled,
+    gridSizeMm,
     smartGuidesEnabled,
   };
 
@@ -197,6 +207,7 @@ export function SmartGuideProvider({
           sheetHeightMm={sheet.heightMm}
           pxPerMm={pxPerMm}
           unit={unit}
+          mirrorPrint={mirrorPrint}
         />
       )}
     </SmartGuideCtx.Provider>
@@ -209,19 +220,23 @@ function SmartGuidesLayer({
   sheetHeightMm,
   pxPerMm,
   unit,
+  mirrorPrint = false,
 }: {
   guides: ActiveSmartGuides;
   sheetWidthMm: number;
   sheetHeightMm: number;
   pxPerMm: number;
   unit: MeasurementUnit;
+  mirrorPrint?: boolean;
 }) {
   const matchedKeys = new Set(guides.lines.map(l => `${l.axis}-${l.positionMm.toFixed(2)}`));
+  const labelFlip = mirrorPrint ? { transform: 'scaleX(-1)' } : {};
 
   return (
     <div
       data-smart-guides-overlay
       aria-hidden="true"
+      style={mirrorPrint ? { transform: 'scaleX(-1)' } : undefined}
       className="pointer-events-none absolute inset-0 z-[26] overflow-hidden"
     >
       {/* Subtle reference lines for middle (1/2) & thirds (1/3, 2/3) shown only while dragging */}
@@ -248,7 +263,7 @@ function SmartGuidesLayer({
               <span
                 dir="ltr"
                 className="absolute rounded bg-purple-600/20 px-1 py-0.5 text-[9px] font-semibold text-purple-700"
-                style={ref.axis === 'x' ? { top: 4, left: 3 } : { left: 4, top: 3 }}
+                style={{ ...(ref.axis === 'x' ? { top: 4, left: 3 } : { left: 4, top: 3 }), ...labelFlip }}
               >
                 {ref.label}
               </span>
@@ -262,6 +277,9 @@ function SmartGuidesLayer({
         const startPx = (line.spanStartMm ?? 0) * pxPerMm;
         const endPx =
           (line.spanEndMm ?? (line.axis === 'x' ? sheetHeightMm : sheetWidthMm)) * pxPerMm;
+        const isGrid = line.kind === 'grid';
+        const lineColor = isGrid ? '#0284c7' : '#9333ea';
+        const lineShadow = isGrid ? '0 0 5px rgba(14, 165, 233, 0.55)' : '0 0 6px rgba(168, 85, 247, 0.65)';
         const style: React.CSSProperties =
           line.axis === 'x'
             ? {
@@ -269,16 +287,16 @@ function SmartGuidesLayer({
                 top: startPx,
                 height: Math.max(2, endPx - startPx),
                 width: 1.5,
-                backgroundColor: '#9333ea',
-                boxShadow: '0 0 6px rgba(168, 85, 247, 0.65)',
+                backgroundColor: lineColor,
+                boxShadow: lineShadow,
               }
             : {
                 top: line.positionMm * pxPerMm,
                 left: startPx,
                 width: Math.max(2, endPx - startPx),
                 height: 1.5,
-                backgroundColor: '#9333ea',
-                boxShadow: '0 0 6px rgba(168, 85, 247, 0.65)',
+                backgroundColor: lineColor,
+                boxShadow: lineShadow,
               };
         return (
           <div
@@ -292,7 +310,7 @@ function SmartGuidesLayer({
               <span
                 dir="ltr"
                 className="absolute whitespace-nowrap rounded bg-purple-600 px-1.5 py-0.5 text-[9px] font-bold text-white shadow"
-                style={line.axis === 'x' ? { top: 6, left: 4 } : { left: 6, top: 4 }}
+                style={{ ...(line.axis === 'x' ? { top: 6, left: 4 } : { left: 6, top: 4 }), ...labelFlip }}
               >
                 {line.label}
               </span>
@@ -320,6 +338,7 @@ function SmartGuidesLayer({
               <span className="absolute right-0 h-3 w-[1.5px] bg-purple-600" />
               <span
                 dir="ltr"
+                style={labelFlip}
                 className="relative rounded bg-purple-600 px-1.5 py-0.5 text-[9px] font-bold text-white shadow"
               >
                 {distLabel}
@@ -339,6 +358,7 @@ function SmartGuidesLayer({
             <span className="absolute bottom-0 h-[1.5px] w-3 bg-purple-600" />
             <span
               dir="ltr"
+              style={labelFlip}
               className="relative whitespace-nowrap rounded bg-purple-600 px-1.5 py-0.5 text-[9px] font-bold text-white shadow"
             >
               {distLabel}

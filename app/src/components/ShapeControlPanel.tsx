@@ -1,14 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { OverlayScope, OverlayTarget, PageOverlayShape, ShapeType } from '@shared/models';
 import {
+  AlignCenterHorizontal,
+  AlignCenterVertical,
+  AlignEndHorizontal,
+  AlignEndVertical,
+  AlignStartHorizontal,
+  AlignStartVertical,
   ArrowLeftRight,
   Copy,
+  Group,
   Lock,
   Maximize2,
   Move,
   Plus,
   RotateCw,
   Trash2,
+  Ungroup,
   Unlock,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
@@ -74,12 +82,18 @@ export function ShapeControlPanel() {
   const layout = useAppStore((state) => state.layout);
   const overlays = useAppStore((state) => state.overlays);
   const selectedOverlayId = useAppStore((state) => state.selectedOverlayId);
+  const selectedOverlayIds = useAppStore((state) => state.selectedOverlayIds);
   const activeSheetIndex = useAppStore((state) => state.activeSheetIndex);
   const updateOverlay = useAppStore((state) => state.updateOverlay);
   const removeOverlay = useAppStore((state) => state.removeOverlay);
+  const removeOverlays = useAppStore((state) => state.removeOverlays);
   const addOverlay = useAppStore((state) => state.addOverlay);
   const addShapeOverlay = useAppStore((state) => state.addShapeOverlay);
   const selectOverlay = useAppStore((state) => state.selectOverlay);
+  const setSelectedOverlayIds = useAppStore((state) => state.setSelectedOverlayIds);
+  const groupOverlays = useAppStore((state) => state.groupOverlays);
+  const ungroupOverlays = useAppStore((state) => state.ungroupOverlays);
+  const alignOverlays = useAppStore((state) => state.alignOverlays);
   const reorderOverlay = useAppStore((state) => state.reorderOverlay);
 
   const shapeOverlays = useMemo(
@@ -87,6 +101,18 @@ export function ShapeControlPanel() {
     [overlays]
   );
   const item = shapeOverlays.find((o) => o.id === selectedOverlayId);
+  const selectedShapeIds = useMemo(() => {
+    const shapeIds = new Set(shapeOverlays.map((s) => s.id));
+    const fromMulti = selectedOverlayIds.filter((id) => shapeIds.has(id));
+    if (selectedOverlayId && shapeIds.has(selectedOverlayId) && !fromMulti.includes(selectedOverlayId)) {
+      return [selectedOverlayId, ...fromMulti];
+    }
+    if (item?.groupId && fromMulti.length <= 1) {
+      const grouped = shapeOverlays.filter((s) => s.groupId === item.groupId).map((s) => s.id);
+      if (grouped.length >= 2) return grouped;
+    }
+    return fromMulti;
+  }, [shapeOverlays, selectedOverlayIds, selectedOverlayId, item?.groupId]);
   const sheets = useMemo(() => computeImpositionSheets(pages, layout), [pages, layout]);
 
   const [range, setRange] = useState('');
@@ -304,6 +330,7 @@ export function ShapeControlPanel() {
             onClick={() =>
               addOverlay({
                 ...item,
+                groupId: undefined,
                 id: newOverlayId(),
                 xPercent: Math.min(90, item.xPercent + 4),
                 yPercent: Math.min(90, item.yPercent + 4),
@@ -317,27 +344,161 @@ export function ShapeControlPanel() {
         </div>
       </div>
 
-      {/* Multi-shape layer switcher when multiple shapes exist */}
-      {shapeOverlays.length > 1 && (
-        <div className="flex gap-1 overflow-x-auto pb-0.5" role="tablist" aria-label={isFa ? 'لایه‌های شکل' : 'Shape layers'}>
-          {shapeOverlays.map((sh, idx) => {
-            const active = sh.id === item.id;
-            return (
+      {/* Multi-shape layer switcher + multi-selection & group/alignment tools */}
+      {shapeOverlays.length > 1 && (() => {
+        const selectedShapes = shapeOverlays.filter((s) => selectedShapeIds.includes(s.id));
+        const selectedGroupIds = new Set(selectedShapes.map((s) => s.groupId).filter((g): g is string => Boolean(g)));
+        const allSingleGroup = selectedShapes.length >= 2 && selectedGroupIds.size === 1 && selectedShapes.every((s) => Boolean(s.groupId));
+        const hasAnyGroup = selectedShapes.some((s) => Boolean(s.groupId)) || Boolean(item.groupId);
+        const canAlignMulti = selectedShapeIds.length >= 2;
+        const multiAlignItems: { dir: AlignDirection; fa: string; en: string; Icon: React.ComponentType<{ className?: string }> }[] = [
+          { dir: 'left', fa: 'تراز چپ', en: 'Align left', Icon: AlignStartVertical },
+          { dir: 'hcenter', fa: 'وسط افقی', en: 'Align center X', Icon: AlignCenterVertical },
+          { dir: 'right', fa: 'تراز راست', en: 'Align right', Icon: AlignEndVertical },
+          { dir: 'top', fa: 'تراز بالا', en: 'Align top', Icon: AlignStartHorizontal },
+          { dir: 'vcenter', fa: 'وسط عمودی', en: 'Align middle Y', Icon: AlignCenterHorizontal },
+          { dir: 'bottom', fa: 'تراز پایین', en: 'Align bottom', Icon: AlignEndHorizontal },
+        ];
+        return (
+          <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-2 dark:border-slate-800 dark:bg-slate-950/40">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                {isFa
+                  ? `لایه‌ها (${selectedShapeIds.length}/${shapeOverlays.length} انتخاب)`
+                  : `Layers (${selectedShapeIds.length}/${shapeOverlays.length} selected)`}
+              </span>
               <button
-                key={sh.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => selectOverlay(sh.id)}
-                className={active ? activeBtnCls : btnCls}
+                data-shape-select-all
+                onClick={() => {
+                  const allIds = shapeOverlays.map((s) => s.id);
+                  if (selectedShapeIds.length === shapeOverlays.length) {
+                    selectOverlay(item.id);
+                  } else {
+                    setSelectedOverlayIds(allIds);
+                  }
+                }}
+                className="text-[10px] font-semibold text-sky-600 hover:underline dark:text-sky-400 cursor-pointer"
               >
-                <ShapePreview type={sh.type} size={13} shape={sh} />
-                <span className="tabular-nums">#{idx + 1}</span>
+                {selectedShapeIds.length === shapeOverlays.length
+                  ? (isFa ? 'فقط جاری' : 'Current only')
+                  : (isFa ? 'انتخاب همه' : 'Select all')}
               </button>
-            );
-          })}
-        </div>
-      )}
+            </div>
+
+            <div className="flex flex-wrap gap-1" role="tablist" aria-label={isFa ? 'لایه‌های شکل' : 'Shape layers'}>
+              {shapeOverlays.map((sh, idx) => {
+                const isPrimary = sh.id === item.id;
+                const isMulti = selectedShapeIds.includes(sh.id);
+                return (
+                  <div
+                    key={sh.id}
+                    className={`inline-flex items-center rounded-md border ${
+                      isPrimary
+                        ? 'border-sky-500 bg-sky-600 text-white'
+                        : isMulti
+                          ? 'border-sky-400 bg-sky-50 text-sky-800 dark:border-sky-500 dark:bg-sky-500/20 dark:text-sky-200'
+                          : 'border-slate-200 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      data-shape-layer-check={sh.id}
+                      checked={isMulti}
+                      aria-label={isFa ? `انتخاب چندتایی شکل #${idx + 1}` : `Toggle select shape #${idx + 1}`}
+                      onChange={() => selectOverlay(sh.id, { additive: true })}
+                      className="ms-1.5 h-3 w-3 accent-sky-600 cursor-pointer"
+                    />
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isPrimary}
+                      title={
+                        (isFa ? 'کلیک برای ویرایش · Ctrl+کلیک برای انتخاب چندتایی' : 'Click to edit · Ctrl/Shift+Click to multi-select')
+                      }
+                      onClick={(e) => selectOverlay(sh.id, { additive: e.ctrlKey || e.metaKey || e.shiftKey })}
+                      className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                    >
+                      <ShapePreview type={sh.type} size={13} shape={sh} />
+                      <span className="tabular-nums">#{idx + 1}</span>
+                      {sh.groupId && (
+                        <Group className="h-2.5 w-2.5 opacity-80" aria-hidden="true" />
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Group & Ungroup toolbar */}
+            <div data-shape-group-toolbar className="flex items-center gap-1 pt-0.5">
+              <button
+                type="button"
+                data-shape-group
+                disabled={selectedShapeIds.length < 2 || allSingleGroup}
+                onClick={() => groupOverlays(selectedShapeIds)}
+                title={isFa ? 'گروه‌بندی اشکال انتخاب‌شده برای حرکت و تغییر اندازه یکجا' : 'Group selected shapes to move and resize together'}
+                className={`${btnCls} flex-1 disabled:opacity-40`}
+              >
+                <Group className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{isFa ? 'گروه‌بندی' : 'Group'}</span>
+              </button>
+              <button
+                type="button"
+                data-shape-ungroup
+                disabled={!hasAnyGroup}
+                onClick={() => ungroupOverlays(selectedShapeIds)}
+                title={isFa ? 'لغو گروه اشکال انتخاب‌شده' : 'Ungroup selected shapes'}
+                className={`${btnCls} flex-1 disabled:opacity-40`}
+              >
+                <Ungroup className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{isFa ? 'لغو گروه' : 'Ungroup'}</span>
+              </button>
+              {selectedShapeIds.length >= 2 && (
+                <button
+                  type="button"
+                  data-shape-delete-selected
+                  title={isFa ? 'حذف همه اشکال انتخاب‌شده' : 'Delete all selected shapes'}
+                  onClick={() => removeOverlays(selectedShapeIds)}
+                  className="inline-flex items-center justify-center rounded-md border border-rose-300 bg-rose-50 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-200 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            {/* Multi-Shape Alignment Toolbar (Left, H-Center, Right, Top, V-Middle, Bottom) */}
+            <div data-shape-multi-align-toolbar className="space-y-1 border-t border-slate-200/80 pt-1.5 dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300">
+                  {isFa ? 'هم‌ترازی اشکال انتخاب‌شده' : 'Align selected shapes'}
+                </span>
+                {!canAlignMulti && (
+                  <span className="text-[9.5px] text-slate-400 dark:text-slate-500">
+                    {isFa ? 'حداقل ۲ شکل تیک بزنید' : 'Pick 2+ shapes'}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-6 gap-1">
+                {multiAlignItems.map(({ dir, fa, en, Icon }) => (
+                  <button
+                    key={dir}
+                    type="button"
+                    data-shape-multi-align={dir}
+                    disabled={!canAlignMulti}
+                    title={isFa ? fa : en}
+                    aria-label={isFa ? fa : en}
+                    onClick={() => alignOverlays(dir, selectedShapeIds)}
+                    className={`${btnCls} px-1 py-1.5 disabled:opacity-35`}
+                  >
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 1. Shape Type Grid */}
       <div className="space-y-1.5">

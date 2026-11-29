@@ -106,4 +106,23 @@ describe('thumbnail drag ordering',()=>{
     const data=transfer(),target=card('next');bounds(target);drag(card('blank'),'dragstart',10,data);drag(target,'drop',90,data);
     expect(visible()).toEqual(['next','blank']);
   });
+  it('allows Cmd-click (metaKey) multi-selection, toggling, and dragging the whole group with a group badge',()=>{
+    act(()=>useAppStore.setState({pages:useAppStore.getState().pages.map(p=>({...p,isHighlighted:p.id==='a'}))}));
+    expect(card('a').getAttribute('aria-selected')).toBe('true');
+    expect(card('b').getAttribute('aria-selected')).toBe('false');
+    // Cmd-click adds b and c to selection, then toggles b off
+    act(()=>card('b').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true})));
+    act(()=>card('c').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true})));
+    act(()=>card('b').dispatchEvent(new MouseEvent('click',{bubbles:true,metaKey:true})));
+    expect(useAppStore.getState().pages.filter(p=>p.isHighlighted).map(p=>p.id)).toEqual(['a','c']);
+    expect(card('c').getAttribute('aria-selected')).toBe('true');
+    const data=transfer(),target=card('d');bounds(target);
+    drag(card('a'),'dragstart',10,data);
+    expect(card('a').querySelector('[data-drag-group-badge]')?.textContent).toBe('×2');
+    drag(target,'dragover',10,data);
+    drag(target,'drop',10,data);
+    expect(ids()).toEqual(['b','a','c','d']);
+    expect(visible()).toEqual(['b','a','c','d']);
+    expect(container.querySelector('[data-drag-group-badge]')).toBeNull();
+  });
 });

@@ -292,7 +292,7 @@ describe('scanBoundaryDetector offline CV utility & import pipeline', () => {
     expect(notDeskewed.applied).toBe(false);
   });
 
-  it('automatically populates PageItem.overrides.detectedBoundaries and deskewInfo inside importFilesBatch when tilted, while respecting autoDeskew: false', async () => {
+  it('populates PageItem.overrides.detectedBoundaries without altering raw scan by default, and straightens tilted scans when autoDeskew: true is requested', async () => {
     const trueQuad = makeRotatedRectQuad(9, 0.27, 0.33);
     const scanRgba = makeRawScanRgba({
       width: 180,
@@ -315,13 +315,24 @@ describe('scanBoundaryDetector offline CV utility & import pipeline', () => {
     const flatRgba = new Uint8ClampedArray(40 * 40 * 4).fill(200);
     const flatPng = await encodeRgbaToPngBytesUniversal(flatRgba, 40, 40);
     const flatBuf = new Uint8Array(flatPng);
-    const flatFile = new File([flatBuf], 'solid-artwork.png', { type: 'image/png' });
-    Object.defineProperty(flatFile, 'arrayBuffer', {
-      value: async () => flatBuf.buffer.slice(flatBuf.byteOffset, flatBuf.byteOffset + flatBuf.byteLength),
-    });
+    const makeFlatFile = () => {
+      const f = new File([flatBuf], 'solid-artwork.png', { type: 'image/png' });
+      Object.defineProperty(f, 'arrayBuffer', {
+        value: async () => flatBuf.buffer.slice(flatBuf.byteOffset, flatBuf.byteOffset + flatBuf.byteLength),
+      });
+      return f;
+    };
 
-    // 1) Default autoDeskew: true straightens the tilted scan and preserves preDeskewRawBytes
-    const batch = await importFilesBatch([makeScanFile(), flatFile]);
+    // 1) Default import leaves images un-rotated while still detecting raw boundaries
+    const defaultBatch = await importFilesBatch([makeScanFile()]);
+    expect(defaultBatch.pages[0].overrides?.deskewInfo).toBeUndefined();
+    expect(defaultBatch.documents[0].preDeskewRawBytes).toBeUndefined();
+    expect(defaultBatch.pages[0].overrides?.detectedBoundaries?.isSkewed).toBe(true);
+
+    // 2) Opting into autoDeskew: true straightens the tilted scan and preserves preDeskewRawBytes
+    const batch = await importFilesBatch([makeScanFile(), makeFlatFile()], undefined, {
+      autoDeskew: true,
+    });
     expect(batch.errors).toEqual([]);
     expect(batch.pages).toHaveLength(2);
     expect(batch.documents).toHaveLength(2);
@@ -340,12 +351,6 @@ describe('scanBoundaryDetector offline CV utility & import pipeline', () => {
     const flatPage = batch.pages[1];
     expect(flatPage.overrides?.detectedBoundaries).toBeUndefined();
     expect(flatPage.overrides?.deskewInfo).toBeUndefined();
-
-    // 2) autoDeskew: false skips deskew while still detecting raw boundaries
-    const skipped = await importFilesBatch([makeScanFile()], undefined, { autoDeskew: false });
-    expect(skipped.pages[0].overrides?.deskewInfo).toBeUndefined();
-    expect(skipped.documents[0].preDeskewRawBytes).toBeUndefined();
-    expect(skipped.pages[0].overrides?.detectedBoundaries?.isSkewed).toBe(true);
   });
 });
 

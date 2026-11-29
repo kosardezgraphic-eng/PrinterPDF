@@ -2,10 +2,11 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PageItem, PageOverlayImage } from '@shared/models';
+import type { PageItem, PageOverlayImage, PageOverlayShape } from '@shared/models';
 import { DEFAULT_LAYOUT, DEFAULT_SETTINGS, useAppStore } from '../store/useAppStore';
 import { computeImpositionSheets } from './layoutEngine';
 import { computeSnapAndGuides, type SnapContext } from './snapEngine';
+import { moveLayoutGuide, snapMmToGrid } from './sheetInteraction';
 import { PreviewWorkspace } from '../components/PreviewWorkspace';
 import { TopToolRibbon } from '../components/TopToolRibbon';
 
@@ -124,6 +125,58 @@ describe('snapEngine pure calculations', () => {
     expect(noGuides.guides.lines).toHaveLength(0);
     expect(noGuides.guides.spacings).toHaveLength(0);
     expect(noGuides.guides.referenceLines).toHaveLength(0);
+  });
+
+  it('snaps moves and resizes to the workspace grid when snapToGridEnabled=true', () => {
+    const ctx = baseCtx({
+      sheetWidthMm: 200,
+      sheetHeightMm: 200,
+      marginsMm: { top: 0, right: 0, bottom: 0, left: 0 },
+      cells: [],
+      snapEnabled: false,
+      snapToGridEnabled: true,
+      gridSizeMm: 10,
+      smartGuidesEnabled: true,
+    });
+    // Move far from any magnetic target -> snaps cleanly to 10mm grid
+    const moved = computeSnapAndGuides({ x: 23.6, y: 46.2, width: 32, height: 24 }, 'move', ctx);
+    expect(moved.snappedX).toBe(true);
+    expect(moved.snappedY).toBe(true);
+    expect(moved.rectMm.x).toBe(20);
+    expect(moved.rectMm.y).toBe(50);
+    expect(moved.guides.lines.some((l) => l.kind === 'grid' && l.axis === 'x' && l.positionMm === 20)).toBe(true);
+    expect(moved.guides.lines.some((l) => l.kind === 'grid' && l.axis === 'y' && l.positionMm === 50)).toBe(true);
+
+    // Resize SE edge to nearest 10mm grid line
+    const resized = computeSnapAndGuides({ x: 20, y: 20, width: 33.4, height: 27.1 }, 'resize', ctx, 'se', false);
+    expect(resized.snappedX).toBe(true);
+    expect(resized.snappedY).toBe(true);
+    expect(resized.rectMm.width).toBe(30); // right edge 53.4 -> 50
+    expect(resized.rectMm.height).toBe(30); // bottom edge 47.1 -> 50
+
+    // Closer magnetic ruler guide beats farther grid line when both snapEnabled and snapToGridEnabled are on
+    const combined = computeSnapAndGuides(
+      { x: 44.3, y: 20, width: 20, height: 20 },
+      'move',
+      {
+        ...ctx,
+        snapEnabled: true,
+        rulerGuides: [{ id: 'g1', axis: 'x', positionMm: 45 }],
+      },
+    );
+    expect(combined.rectMm.x).toBe(45);
+    expect(combined.rectMm.y).toBe(20);
+  });
+
+  it('snaps layout margins and gutters to grid increments in moveLayoutGuide', () => {
+    expect(snapMmToGrid(13.4, 5, 4, 90)).toBe(15);
+    expect(snapMmToGrid(1.2, 5, 4, 90)).toBe(4);
+    const layout = { ...DEFAULT_LAYOUT, rows: 2, cols: 2, marginsMm: { left: 10, right: 10, top: 10, bottom: 10 }, horizontalGutterMm: 5, verticalGutterMm: 5 };
+    const sheet = { widthMm: 200, heightMm: 200 };
+    const movedMargin = moveLayoutGuide(layout, sheet, { type: 'margin', side: 'left' }, 8.7, 0, undefined, { snapToGridMm: 5 });
+    expect(movedMargin.marginsMm.left).toBe(20);
+    const movedGutter = moveLayoutGuide(layout, sheet, { type: 'gutter', axis: 'horizontal', index: 0, edge: 'center' }, 3.4, 0, undefined, { snapToGridMm: 5 });
+    expect(movedGutter.horizontalGutterMm).toBe(10);
   });
 });
 
@@ -287,5 +340,96 @@ describe('Magnetic Snap & Purple Smart Guides UI integration', () => {
     pointer(content, 'pointermove', 50, 50);
     expect(container.querySelector('[data-smart-guides-overlay]')).toBeNull();
     pointer(content, 'pointerup', 50, 50);
+  });
+
+  it('toggles Snap-to-Grid with grid overlay, snapping shape moves/resizes and layout guide drags', () => {
+    const gridToggle = container.querySelector('[data-snap-grid-toggle]') as HTMLButtonElement;
+    const gridSelect = container.querySelector('[data-grid-size-select]') as HTMLSelectElement;
+    expect(gridToggle).not.toBeNull();
+    expect(gridSelect).not.toBeNull();
+    expect(gridToggle.getAttribute('aria-pressed')).toBe('false');
+    expect(container.querySelector('[data-workspace-grid]')).toBeNull();
+
+    // Disable magnetic edge snap so we isolate pure grid snapping, enable grid snap at 10mm
+    act(() => {
+      useAppStore.getState().setSnapEnabled(false);
+      gridToggle.click();
+    });
+    expect(useAppStore.getState().snapToGridEnabled).toBe(true);
+    expect(gridToggle.getAttribute('aria-pressed')).toBe('true');
+
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!;
+    act(() => {
+      setter.call(gridSelect, '10');
+      gridSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(useAppStore.getState().gridSizeMm).toBe(10);
+    const gridOverlay = container.querySelector('[data-workspace-grid]') as SVGElement;
+    expect(gridOverlay).not.toBeNull();
+    expect(gridOverlay.getAttribute('data-grid-size-mm')).toBe('10');
+
+    // Add a shape overlay at (12mm, 12mm) size (25mm, 25mm) on the 200x200mm sheet
+    const shapeOverlay: PageOverlayShape = {
+      id: 'shape-grid-1',
+      kind: 'shape',
+      type: 'rectangle',
+      target: 'sheet',
+      targetScope: 'all',
+      targetPageIds: [],
+      targetSheetIndex: 1,
+      xPercent: 6, // 12mm
+      yPercent: 6, // 12mm
+      widthPercent: 12.5, // 25mm
+      heightPercent: 12.5, // 25mm
+      rotation: 0,
+      opacity: 1,
+      fillColor: '#0ea5e9',
+      strokeColor: '#000000',
+      strokeWidth: 1,
+      strokeStyle: 'solid',
+      borderRadius: 0,
+      lockAspect: false,
+    };
+    act(() => useAppStore.setState({ overlays: [shapeOverlay], selectedOverlayId: 'shape-grid-1' }));
+
+    const shapeEl = container.querySelector('[data-overlay-id="shape-grid-1"]') as HTMLElement;
+    expect(shapeEl).not.toBeNull();
+
+    // Drag shape right by +14.6mm -> raw x=26.6mm -> snaps to 30mm (15%), raw y=12+11.2=23.2mm -> snaps to 20mm (10%)
+    pointer(shapeEl, 'pointerdown', 20, 20);
+    pointer(shapeEl, 'pointermove', 20 + 14.6 * 1.95, 20 + 11.2 * 1.95);
+    pointer(shapeEl, 'pointerup', 20 + 14.6 * 1.95, 20 + 11.2 * 1.95);
+
+    const movedShape = useAppStore.getState().overlays.find((o) => o.id === 'shape-grid-1') as PageOverlayShape;
+    expect((movedShape.xPercent / 100) * 200).toBeCloseTo(30, 1);
+    expect((movedShape.yPercent / 100) * 200).toBeCloseTo(20, 1);
+
+    // Resize shape SE corner right edge by +13.3mm -> right edge was 30+25=55 -> raw 68.3mm -> snaps to 70mm (width = 40mm)
+    const seHandle = shapeEl.querySelector('[data-text-resize="se"]') as HTMLElement;
+    expect(seHandle).not.toBeNull();
+    pointer(seHandle, 'pointerdown', 55 * 1.95, 45 * 1.95);
+    pointer(seHandle, 'pointermove', (55 + 13.3) * 1.95, (45 + 13.4) * 1.95);
+    pointer(seHandle, 'pointerup', (55 + 13.3) * 1.95, (45 + 13.4) * 1.95);
+    const resizedShape = useAppStore.getState().overlays.find((o) => o.id === 'shape-grid-1') as PageOverlayShape;
+    expect((resizedShape.widthPercent / 100) * 200).toBeCloseTo(40, 1);
+    expect((resizedShape.heightPercent / 100) * 200).toBeCloseTo(40, 1);
+
+    // Layout guide drag (left margin) also snaps to the 10mm grid
+    const sheetCanvas = container.querySelector('[data-sheet-canvas-index="0"]') as HTMLElement;
+    act(() => sheetCanvas.click());
+    const layoutGuides = container.querySelector('[data-layout-guides]') as HTMLElement;
+    expect(layoutGuides).not.toBeNull();
+    vi.spyOn(layoutGuides, 'getBoundingClientRect').mockReturnValue({ x: 0, y: 0, left: 0, top: 0, right: 200, bottom: 200, width: 200, height: 200, toJSON: () => ({}) });
+    const leftMarginHandle = layoutGuides.querySelector('[aria-label="حاشیه چپ"]')!;
+    // Scale is 200mm / 200px = 1mm/px; drag +17.3px -> raw margin 17.3mm -> snaps to 20mm
+    pointer(leftMarginHandle, 'pointerdown', 0, 100);
+    pointer(leftMarginHandle, 'pointermove', 17.3, 100);
+    pointer(leftMarginHandle, 'pointerup', 17.3, 100);
+    expect(useAppStore.getState().layout.marginsMm.left).toBe(20);
+
+    // Toggling off hides workspace grid
+    act(() => gridToggle.click());
+    expect(useAppStore.getState().snapToGridEnabled).toBe(false);
+    expect(container.querySelector('[data-workspace-grid]')).toBeNull();
   });
 });

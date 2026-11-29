@@ -48,6 +48,7 @@ export const QuickBar: React.FC = () => {
     printers,
     selectedPrinterName,
     quickPrintCopies,
+    quickPrintCollate,
     batchQueue,
     lithoJobs,
     canUndo,
@@ -65,6 +66,7 @@ export const QuickBar: React.FC = () => {
     updateLayout,
     openPrinterPreferences,
     setQuickPrintCopies,
+    setQuickPrintCollate,
     silentPrintNow,
     exportMergedOrImposedPdf,
     savePspProject,
@@ -458,6 +460,35 @@ export const QuickBar: React.FC = () => {
           </button>
         </div>
 
+        {/* Quick Print Collate Toggle */}
+        <button
+          type="button"
+          data-quick-collate-toggle
+          aria-pressed={quickPrintCollate}
+          disabled={currentPrinter?.capabilities.supportsCollate === false}
+          onClick={() => setQuickPrintCollate(!quickPrintCollate)}
+          title={
+            quickPrintCollate
+              ? isFa
+                ? 'مرتب‌سازی دسته‌ها فعال (Collate: ۱-۲-۳، ۱-۲-۳) — برای چاپ بدون مرتب‌سازی کلیک کنید'
+                : 'Collated (1-2-3, 1-2-3) — click to switch to Uncollated (1-1, 2-2)'
+              : isFa
+                ? 'بدون مرتب‌سازی دسته‌ها (Uncollated: ۱-۱، ۲-۲) — برای فعال‌سازی مرتب‌سازی کلیک کنید'
+                : 'Uncollated (1-1, 2-2) — click to switch to Collated (1-2-3)'
+          }
+          className={`flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            quickPrintCollate
+              ? 'border-sky-400 bg-sky-50 text-sky-800 hover:bg-sky-100 dark:border-sky-500/50 dark:bg-sky-600/20 dark:text-sky-200'
+              : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+          }`}
+        >
+          <Layers className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{isFa ? (quickPrintCollate ? 'مرتب' : 'سری‌چین') : quickPrintCollate ? 'Collate' : 'Uncollated'}</span>
+          <span dir="ltr" className="font-mono text-[10px] opacity-75 tabular-nums">
+            {quickPrintCollate ? '1·2·3' : '1·1·2'}
+          </span>
+        </button>
+
         {/* PrintNow (Full Print Modal) */}
         <button
           type="button"
@@ -819,12 +850,8 @@ export const QuickBar: React.FC = () => {
                     <label className="flex items-center gap-1.5 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={currentPrinter.activeProfile.collate ?? true}
-                        onChange={(e) =>
-                          void updatePrinterProfile(currentPrinter.name, {
-                            collate: e.target.checked,
-                          })
-                        }
+                        checked={quickPrintCollate}
+                        onChange={(e) => setQuickPrintCollate(e.target.checked)}
                         className="accent-sky-600"
                       />
                       <span>{isFa ? 'مرتب‌سازی (Collate)' : 'Collate'}</span>

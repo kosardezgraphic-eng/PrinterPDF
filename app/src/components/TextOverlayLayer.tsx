@@ -1,10 +1,11 @@
 import React,{useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
-import {Copy,FlipHorizontal,FlipVertical,Layers,RotateCw,Trash2} from 'lucide-react';
+import {Copy,FlipHorizontal,FlipVertical,Group,Layers,RotateCw,Trash2,Ungroup} from 'lucide-react';
 import {createPortal} from 'react-dom';
 import type {ComputedSheetSide,PageItem,PageOverlay,PageOverlayImage,PageOverlayShape,PageOverlayText} from '@shared/models';
 import {drawOverlayText} from '../engine/textOverlays';
 import {imageDrawRect,overlayPlacements,type OverlayPlacement} from '../engine/overlayPlacements';
 import {boxWithinLimits,centreWithinLimits,moveOverlay,overlayLimitsForBox,resizeOverlay,resizeOverlayKeepingAspect,rotationFromPointer,pointerAngle,type OverlayHandle,type OverlayLimits} from '../engine/overlayGeometry';
+import {computeOverlayGroupBounds,resolveGroupResizeUpdates} from '../engine/alignEngine';
 import {rotateVector} from '../engine/pageGeometry';
 import type {EraseShape} from '@shared/models';
 import {beginEraseShape,commitEraseShape,colorFromPixels,eraseMaskCss,erasePaintCss,eraseRegionIsSelected,eraseShapeIsMeaningful,eraseShapeParts,eraseToolPaints,growEraseShape} from '../engine/imageErase';
@@ -133,12 +134,14 @@ const HANDLES: {id:OverlayHandle;left:string;top:string;cursor:string}[]=[
  {id:'sw',left:'0%',top:'100%',cursor:'nesw-resize'},{id:'w',left:'0%',top:'50%',cursor:'ew-resize'}];
 type Gesture={pointer:number;x:number;y:number;node:HTMLDivElement;visual:HTMLElement;copy:boolean;handle:OverlayHandle|'move'|'rotate';frame:number|null;dx:number;dy:number;
  startRotation:number;startAngle:number;centerX:number;centerY:number;lock?:boolean};
-function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacement;pxPerMm:number;selected:boolean;enabled:boolean;sheetMm:{width:number;height:number}}){
+function OverlayOccurrence({p,pxPerMm,selected,multiSelected,showIndividualHandles,selectedSiblings,mirrorPrint,enabled,sheetMm}:{p:OverlayPlacement;pxPerMm:number;selected:boolean;multiSelected:boolean;showIndividualHandles:boolean;selectedSiblings:OverlayPlacement[];mirrorPrint:boolean;enabled:boolean;sheetMm:{width:number;height:number}}){
  const item=targetOf(p);
+ const mirrorSign=mirrorPrint?-1:1;
+ const effClientX=(clientX:number,cx:number)=>mirrorPrint?2*cx-clientX:clientX;
  const smartGuides=useSmartGuides();
  const smartGuidesRef=useRef(smartGuides);
  smartGuidesRef.current=smartGuides;
- const select=useAppStore(s=>s.selectOverlay),update=useAppStore(s=>s.updateOverlay),add=useAppStore(s=>s.addOverlay),remove=useAppStore(s=>s.removeOverlay),reorder=useAppStore(s=>s.reorderOverlay),beginEdit=useAppStore(s=>s.beginTextEdit);
+ const select=useAppStore(s=>s.selectOverlay),update=useAppStore(s=>s.updateOverlay),updateBatch=useAppStore(s=>s.updateOverlaysBatch),add=useAppStore(s=>s.addOverlay),remove=useAppStore(s=>s.removeOverlay),removeOverlays=useAppStore(s=>s.removeOverlays),groupOverlays=useAppStore(s=>s.groupOverlays),ungroupOverlays=useAppStore(s=>s.ungroupOverlays),reorder=useAppStore(s=>s.reorderOverlay),beginEdit=useAppStore(s=>s.beginTextEdit);
  const edit=useAppStore(s=>s.textEdit?.occurrenceKey===p.key?s.textEdit:null);
  const textarea=useRef<HTMLTextAreaElement>(null);
  const mounted=useRef(false);
@@ -162,40 +165,23 @@ function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacem
  // A locked layer or an open text edit keeps the pointer: the eraser paints on the picture, and nowhere else.
  const eraseActive=!!isImage && !!enabled && !edit && eraseTool!=='off';
  const erasing=eraseActive && eraseToolPaints(eraseTool);
- // A brush is applied as it is drawn, so its live gesture goes straight into the picture's own layers. A region
- // is only *selected* until `Delete`, so its live outline is the marching rectangle — the same mark it keeps
- // waiting with, which is what tells the operator the rectangle has not been spent yet.
  const liveBrush=liveErase&&liveErase.mode==='brush'?liveErase:null;
  const selection=liveErase&&eraseRegionIsSelected(liveErase)?liveErase:pending;
- /**
-  * A client point → percent of the picture **as it is painted**, not of the box around it, so a `contain`
-  * letterbox cannot make the hole land somewhere other than under the cursor. A mirrored picture is flipped
-  * back here because the mask is applied before the CSS transform — the hole must follow the artwork, and
-  * the artwork is on the other side of the mirror.
-  */
  const erasePoint=(node:HTMLElement,clientX:number,clientY:number)=>{
    const img=node.querySelector('img')?.getBoundingClientRect()??node.getBoundingClientRect();
    const image=(p as {image:PageOverlayImage}).image;
    let x=(clientX-img.left)/Math.max(1,img.width)*100, y=(clientY-img.top)/Math.max(1,img.height)*100;
-   if(image.flipHorizontal)x=100-x;
+   if(Boolean(image.flipHorizontal)!==mirrorPrint)x=100-x;
    if(image.flipVertical)y=100-y;
    return {x,y};
  };
- /** The ring that replaces the arrow while the brush is armed — the cursor *is* the brush, at its size. */
  const moveRing=(node:HTMLElement,clientX:number,clientY:number)=>{
    const box=node.getBoundingClientRect();
-   const x=clientX-box.left,y=clientY-box.top;
+   const x=mirrorPrint?box.right-clientX:clientX-box.left,y=clientY-box.top;
    ringAt.current={x,y};
-   // The follow itself is a direct style write, not a state update: a pointermove arrives far faster than a
-   // frame, and re-rendering the layer per event would make the cursor lag behind the hand.
    const el=ring.current;if(el){el.style.left=`${x}px`;el.style.top=`${y}px`;}
  };
  const hideRing=()=>{ringAt.current=null;const el=ring.current;if(el){el.style.left='-9999px';el.style.top='-9999px';}};
- /**
-  * The eyedropper: the colour of the artwork under the pointer, taken from the same pixels the picture is
-  * drawn from (and negated when the picture is displayed inverted, because the operator picks what they see).
-  * An empty spot has no colour to take, and the panel says so instead of inventing white.
-  */
  const pickColour=async(node:HTMLElement,clientX:number,clientY:number)=>{
    const image=(p as {image:PageOverlayImage}).image;
    const at=erasePoint(node,clientX,clientY);
@@ -216,9 +202,6 @@ function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacem
      return;
    }
    ctx.drawImage(img,0,0,canvas.width,canvas.height);
-   // The area sampled is the brush's own footprint, at the file's scale — not one pixel. A click on a JPEG
-   // logo or an anti-aliased edge would otherwise pick a single noise pixel and paint a patch that does not
-   // match the surroundings it came from.
    const {rect}=eraseSpaceOf(image,p.width,p.height);
    const radius=Math.max(0,Math.min(16,Math.round(rect.width>0?(eraseBrushMm/2)*(canvas.width/rect.width):0)));
    const cx=Math.floor(at.x/100*canvas.width),cy=Math.floor(at.y/100*canvas.height);
@@ -237,12 +220,6 @@ function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacem
  };
  /** Images and text are free by default; page numbers keep their ratio unless Shift is held. */
  const lockedDefault=item.lockAspect ?? item.kind==='numbering';
- /**
-  * How far the box may travel. A page overlay is clipped by its cell, so the cell — not the narrower
-  * content box the percentages refer to — is the limit; a sheet overlay (and a page whose cell allows
-  * overflow) is limited by the sheet. Everything inside it is printable, so a picture can be pushed into
-  * the margin or over one edge for a bleed, and only its centre must stay on the page.
-  */
  const limits:OverlayLimits = overlayLimitsForBox(
    {x:p.parentX,y:p.parentY,width:p.parentWidth,height:p.parentHeight},p.clip,sheetMm);
  const redrawTextCanvas=(el:HTMLElement,textItem:PageOverlayText,widthMm:number,heightMm:number)=>{
@@ -252,19 +229,33 @@ function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacem
   if(canvas.width!==targetW||canvas.height!==targetH){canvas.width=targetW;canvas.height=targetH;}
   const ctx=canvas.getContext('2d');if(ctx)drawOverlayText(ctx,textItem,canvas.width,canvas.height,pxPerMm*dpr/MM_TO_PT);
  };
+ const isMultiDrag=(g:Gesture)=>!g.copy&&g.handle==='move'&&multiSelected&&selectedSiblings.length>1;
+ const restoreGroupVisuals=(g:Gesture)=>{
+  const sheetRoot=g.node.closest('[data-sheet-canvas-index]');
+  if(!sheetRoot)return;
+  for(const sib of selectedSiblings){
+   const sItem=targetOf(sib);
+   if(sItem.id===item.id)continue;
+   const el=sheetRoot.querySelector<HTMLElement>(`[data-overlay-id="${sItem.id}"]`);
+   if(el){el.style.left=`${sItem.xPercent}%`;el.style.top=`${sItem.yPercent}%`;}
+  }
+  const groupBox=sheetRoot.querySelector<HTMLElement>('[data-overlay-group-box]');
+  if(groupBox){
+   const gb=computeOverlayGroupBounds(selectedSiblings.map(s=>targetOf(s)));
+   if(gb){groupBox.style.left=`${gb.xPercent}%`;groupBox.style.top=`${gb.yPercent}%`;}
+  }
+ };
  const cleanup=(g:Gesture)=>{if(g.frame!==null)cancelAnimationFrame(g.frame);g.node.style.cursor='move';
   if(g.visual!==g.node)g.visual.remove();
   else{g.node.style.left=`${item.xPercent}%`;g.node.style.top=`${item.yPercent}%`;g.node.style.width=`${item.widthPercent}%`;g.node.style.height=`${item.heightPercent}%`;g.node.style.transform=`rotate(${item.rotation}deg)`;if(g.handle!=='move'&&g.handle!=='rotate'&&'renderText'in p&&!isImage&&!isShape)redrawTextCanvas(g.node,p.renderText,p.width,p.height);}
+  if(isMultiDrag(g))restoreGroupVisuals(g);
   gesture.current=null;smartGuidesRef.current?.clearGuides();};
  useEffect(()=>{const cancel=()=>{if(gesture.current)cleanup(gesture.current);
-  // An erase that was never released must not be left hanging on the screen, and must not be committed either.
   if(erase.current){erase.current=null;setLiveErase(null);}};
- // `Delete` on a waiting marquee is a global key (the app owns it), but throwing the marquee away is this
- // layer's business, because it is this layer that drew it.
  const key=(e:KeyboardEvent)=>{if(e.key!=='Escape')return;cancel();if(useAppStore.getState().erasePending?.overlayId===item.id)useAppStore.getState().setErasePending(null);};window.addEventListener('blur',cancel);window.addEventListener('keydown',key);return()=>{window.removeEventListener('blur',cancel);window.removeEventListener('keydown',key);cancel();};},[item.id,p.parentWidth,p.parentHeight,p.parentRotation,pxPerMm,enabled]);
  useLayoutEffect(()=>{if(edit&&textarea.current){textarea.current.focus();textarea.current.setSelectionRange(edit.selectionStart,edit.selectionEnd);}},[!!edit]);
- useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;const pending=useAppStore.getState().textEdit;
-  if(pending?.occurrenceKey===p.key)queueMicrotask(()=>{if(!mounted.current && useAppStore.getState().textEdit===pending)useAppStore.getState().finishTextEdit();});};},[p.key]);
+ useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;const pendingEdit=useAppStore.getState().textEdit;
+  if(pendingEdit?.occurrenceKey===p.key)queueMicrotask(()=>{if(!mounted.current && useAppStore.getState().textEdit===pendingEdit)useAppStore.getState().finishTextEdit();});};},[p.key]);
  const clampFn=item.kind==='numbering'?boxWithinLimits:centreWithinLimits;
  const geometry=(g:Gesture)=>{
   const angle=p.parentRotation+(g.handle==='move'?0:item.rotation);
@@ -277,7 +268,6 @@ function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacem
   const dx=((next.xPercent+next.widthPercent/2)-(item.xPercent+item.widthPercent/2))*pw/100;
   const dy=((next.yPercent+next.heightPercent/2)-(item.yPercent+item.heightPercent/2))*ph/100;
   const shifted=rotateVector(dx,dy,item.rotation);
-  // A rotated box grows its bounding rect, so the centre is moved back and re-clamped rather than the corners.
   return clampFn({...next,
    xPercent:item.xPercent+item.widthPercent/2+shifted.x/pw*100-next.widthPercent/2,
    yPercent:item.yPercent+item.heightPercent/2+shifted.y/ph*100-next.heightPercent/2},limits);
@@ -309,8 +299,31 @@ function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacem
   return clampFn(adjusted,limits);
  };
  const paint=(g:Gesture)=>{
-  if(g.handle==='rotate'){smartGuidesRef.current?.clearGuides();g.node.style.transform=`rotate(${rotationFromPointer(g.centerX,g.centerY,g.x+g.dx,g.y+g.dy,g.startRotation,g.startAngle,g.lock?15:undefined)}deg)`;return;}
+  if(g.handle==='rotate'){smartGuidesRef.current?.clearGuides();g.node.style.transform=`rotate(${rotationFromPointer(g.centerX,g.centerY,effClientX(g.x,g.centerX)+g.dx,g.y+g.dy,g.startRotation,g.startAngle,g.lock?15:undefined)}deg)`;return;}
   const next=snapGeometry(g,false);g.visual.style.left=`${next.xPercent}%`;g.visual.style.top=`${next.yPercent}%`;g.visual.style.width=`${next.widthPercent}%`;g.visual.style.height=`${next.heightPercent}%`;
+  if(isMultiDrag(g)){
+   const deltaXMm=((next.xPercent-item.xPercent)/100)*p.parentWidth;
+   const deltaYMm=((next.yPercent-item.yPercent)/100)*p.parentHeight;
+   const sheetRoot=g.node.closest('[data-sheet-canvas-index]');
+   if(sheetRoot){
+    for(const sib of selectedSiblings){
+     const sItem=targetOf(sib);
+     if(sItem.id===item.id)continue;
+     const sx=sItem.xPercent+(deltaXMm/Math.max(1,sib.parentWidth))*100;
+     const sy=sItem.yPercent+(deltaYMm/Math.max(1,sib.parentHeight))*100;
+     const el=sheetRoot.querySelector<HTMLElement>(`[data-overlay-id="${sItem.id}"]`);
+     if(el){el.style.left=`${sx}%`;el.style.top=`${sy}%`;}
+    }
+    const groupBox=sheetRoot.querySelector<HTMLElement>('[data-overlay-group-box]');
+    if(groupBox){
+     const gb=computeOverlayGroupBounds(selectedSiblings.map(s=>targetOf(s)));
+     if(gb){
+      groupBox.style.left=`${gb.xPercent+(next.xPercent-item.xPercent)}%`;
+      groupBox.style.top=`${gb.yPercent+(next.yPercent-item.yPercent)}%`;
+     }
+    }
+   }
+  }
   if(g.handle!=='move'&&'renderText'in p&&!isImage&&!isShape)redrawTextCanvas(g.visual,p.renderText,(p.parentWidth*next.widthPercent)/100,(p.parentHeight*next.heightPercent)/100);
  };
  const ensureCopy=(g:Gesture)=>{if(!g.copy||g.visual!==g.node||Math.hypot(g.dx,g.dy)<3)return;
@@ -322,11 +335,18 @@ function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacem
  const start=(e:React.PointerEvent<HTMLElement>,handle:OverlayHandle|'move'|'rotate')=>{
   if(!enabled||edit||gesture.current||(e.pointerType==='mouse'&&e.button!==0))return;
   const node=e.currentTarget.closest<HTMLDivElement>('[data-overlay-id]');if(!node)return;
-  e.preventDefault();e.stopPropagation();activate();select(item.id);
+  e.preventDefault();e.stopPropagation();activate();
+  const wantsAdditive=e.shiftKey||e.ctrlKey||e.metaKey;
+  if(wantsAdditive&&handle==='move'){
+   if(e.shiftKey||!multiSelected)select(item.id,{additive:true});
+  }else{
+   select(item.id,{keepMultiIfSelected:true});
+  }
   const box=node.getBoundingClientRect();
+  const centerX=box.left+box.width/2,centerY=box.top+box.height/2;
   node.style.cursor=(handle==='move'&&(e.ctrlKey||e.metaKey))?'copy':handle==='rotate'?'grab':'move';
   gesture.current={pointer:e.pointerId,x:e.clientX,y:e.clientY,node,visual:node,copy:handle==='move'&&(e.ctrlKey||e.metaKey),handle,frame:null,dx:0,dy:0,
-    startRotation:item.rotation,startAngle:pointerAngle(box.left+box.width/2,box.top+box.height/2,e.clientX,e.clientY),centerX:box.left+box.width/2,centerY:box.top+box.height/2,
+    startRotation:item.rotation,startAngle:pointerAngle(centerX,centerY,effClientX(e.clientX,centerX),e.clientY),centerX,centerY,
     lock:handle==='rotate'?e.shiftKey:e.shiftKey?!lockedDefault:lockedDefault};
   e.currentTarget.setPointerCapture(e.pointerId);
  };
@@ -344,8 +364,6 @@ function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacem
   moveRing(e.currentTarget,e.clientX,e.clientY);
   const g=erase.current;if(!g||g.pointer!==e.pointerId)return;
   e.preventDefault();e.stopPropagation();
-  // The box is the part of the picture the eye sees: the brush's own diameter (in millimetres) is compared with it
-  // to decide whether two samples already touch, which is what keeps a fast drag one stroke instead of a dotted line.
   const {box:eraseBox}=eraseSpaceOf((p as {image:PageOverlayImage}).image,p.width,p.height);
   const next=growEraseShape(g.shape,g.anchor,erasePoint(e.currentTarget,e.clientX,e.clientY),eraseBox);
   if(next!==g.shape){g.shape=next;setLiveErase(next);}
@@ -354,63 +372,99 @@ function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacem
   const g=erase.current;if(!g||g.pointer!==e.pointerId)return;
   e.preventDefault();e.stopPropagation();erase.current=null;setLiveErase(null);hideRing();
   if(cancel)return;
-  // A press without travel is a click on the layer, not a hole in the artwork; and the whole stroke lands in
-  // the store in one go, so `Ctrl+Z` gives back a gesture rather than a third of one.
   if(!eraseShapeIsMeaningful(g.shape))return;
-  // The list is read from the store, not from the placement this render was built with: two pointers on the
-  // same picture (or a panel button pressed mid-drag) must not silently drop the stroke that landed first.
   if(g.shape.mode==='region'){setErasePending({overlayId:item.id,shape:g.shape});return;}
   const live=useAppStore.getState().overlays.find(o=>o.id===item.id) as PageOverlayImage|undefined;
   if(!live)return;
   useAppStore.getState().setOverlayErase(item.id,commitEraseShape(live.erase,g.shape));
  };
  const move=(e:React.PointerEvent<HTMLElement>)=>{const g=gesture.current;if(!g){if(enabled&&e.currentTarget instanceof HTMLDivElement)e.currentTarget.style.cursor=eraseActive?'crosshair':e.ctrlKey||e.metaKey?'copy':'move';return;}
-  if(g.pointer!==e.pointerId)return;e.preventDefault();e.stopPropagation();g.dx=e.clientX-g.x;g.dy=e.clientY-g.y;
+  if(g.pointer!==e.pointerId)return;e.preventDefault();e.stopPropagation();g.dx=mirrorSign*(e.clientX-g.x);g.dy=e.clientY-g.y;
   if(g.handle!=='rotate')g.lock=e.shiftKey?!lockedDefault:lockedDefault;else g.lock=e.shiftKey;
   ensureCopy(g);if(g.frame===null)g.frame=requestAnimationFrame(()=>{g.frame=null;if(gesture.current===g)paint(g);});};
  const finish=(e:React.PointerEvent<HTMLElement>,cancel=false)=>{const g=gesture.current;if(!g||g.pointer!==e.pointerId)return;
-  e.preventDefault();e.stopPropagation();g.dx=e.clientX-g.x;g.dy=e.clientY-g.y;
+  e.preventDefault();e.stopPropagation();g.dx=mirrorSign*(e.clientX-g.x);g.dy=e.clientY-g.y;
   const moved=Math.hypot(g.dx,g.dy)>=3;
   const patch:Partial<PageOverlay>=g.handle==='rotate'
-    ? {rotation:rotationFromPointer(g.centerX,g.centerY,g.x+g.dx,g.y+g.dy,g.startRotation,g.startAngle,g.lock?15:undefined)}
+    ? {rotation:rotationFromPointer(g.centerX,g.centerY,effClientX(g.x,g.centerX)+g.dx,g.y+g.dy,g.startRotation,g.startAngle,g.lock?15:undefined)}
     : snapGeometry(g,true);
-  cleanup(g);if(cancel||!moved)return;
+  const wasMultiDrag=isMultiDrag(g);
+  cleanup(g);
+  if(cancel)return;
+  if(!moved){
+   if((e.ctrlKey||e.metaKey)&&multiSelected)select(item.id,{additive:true});
+   return;
+  }
   const live=useAppStore.getState().overlays.find(o=>o.id===item.id);if(!live || live!==item)return;
-  if(g.copy)add({...item,...patch,id:newId()} as PageOverlay);else update(item.id,patch);
+  if(g.copy){add({...item,groupId:undefined,...patch,id:newId()} as PageOverlay);return;}
+  if(wasMultiDrag&&patch.xPercent!==undefined&&patch.yPercent!==undefined){
+   const deltaXMm=((patch.xPercent-item.xPercent)/100)*p.parentWidth;
+   const deltaYMm=((patch.yPercent-item.yPercent)/100)*p.parentHeight;
+   const seen=new Set<string>();
+   const updates=selectedSiblings.flatMap(sib=>{
+    const sItem=targetOf(sib);
+    if(seen.has(sItem.id))return [];
+    seen.add(sItem.id);
+    if(sItem.id===item.id)return [{id:sItem.id,patch:{xPercent:patch.xPercent,yPercent:patch.yPercent}}];
+    const sibLimits=overlayLimitsForBox({x:sib.parentX,y:sib.parentY,width:sib.parentWidth,height:sib.parentHeight},sib.clip,sheetMm);
+    const sClamp=sItem.kind==='numbering'?boxWithinLimits:centreWithinLimits;
+    const clamped=sClamp({...sItem,xPercent:sItem.xPercent+(deltaXMm/Math.max(1,sib.parentWidth))*100,yPercent:sItem.yPercent+(deltaYMm/Math.max(1,sib.parentHeight))*100},sibLimits);
+    return [{id:sItem.id,patch:{xPercent:clamped.xPercent,yPercent:clamped.yPercent}}];
+   });
+   updateBatch(updates);
+   return;
+  }
+  update(item.id,patch);
  };
  const lang=useAppStore(s=>s.settings.language);
  const editable=!isImage && item.kind==='text' ? item as PageOverlayText : null;
  const label=isImage?(p as {image:PageOverlayImage}).image.name:isShape?(lang==='fa'?SHAPE_NAMES[(p as {shape:PageOverlayShape}).shape.type][0]:SHAPE_NAMES[(p as {shape:PageOverlayShape}).shape.type][1]):('renderText' in p ? p.renderText.text : '')||(lang==='fa'?'نوشته':'Overlay');
- return <div data-overlay-id={item.id} role="button" tabIndex={enabled?0:-1} aria-label={label || (lang==='fa'?'لایه':'Overlay')}
-   onContextMenu={e=>{if((!isImage&&!isShape)||!enabled||edit)return;e.preventDefault();e.stopPropagation();activate();select(item.id);setImageMenu({x:Math.min(e.clientX,window.innerWidth-230),y:Math.min(e.clientY,window.innerHeight-290)});}}
+ const uniqueSiblings=useMemo(()=>{const map=new Map<string,PageOverlay>();for(const sib of selectedSiblings){const s=targetOf(sib);map.set(s.id,s);}return Array.from(map.values());},[selectedSiblings]);
+ const siblingIds=uniqueSiblings.map(s=>s.id);
+ const canGroupMenu=uniqueSiblings.length>=2 && (new Set(uniqueSiblings.map(s=>s.groupId).filter(Boolean)).size!==1 || uniqueSiblings.some(s=>!s.groupId));
+ const canUngroupMenu=Boolean(item.groupId) || uniqueSiblings.some(s=>Boolean(s.groupId));
+ return <div data-overlay-id={item.id} data-overlay-group-id={item.groupId || undefined} role="button" tabIndex={enabled?0:-1} aria-label={label || (lang==='fa'?'لایه':'Overlay')}
+   onContextMenu={e=>{if((!isImage&&!isShape)||!enabled||edit)return;e.preventDefault();e.stopPropagation();activate();select(item.id,{keepMultiIfSelected:true});setImageMenu({x:Math.min(e.clientX,window.innerWidth-230),y:Math.min(e.clientY,window.innerHeight-290)});}}
    onDoubleClick={e=>{if(!enabled)return;e.stopPropagation();activate();if(editable)beginEdit(item.id,p.key);else{select(item.id);const el=document.querySelector<HTMLInputElement|HTMLTextAreaElement>('[data-numbering-template],[data-image-source],[data-shape-stroke-width]');if(el){el.focus();el.select();}}}}
    onKeyDown={e=>{if(!enabled)return;
    const arrows:Record<string,[number,number]>={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]};
    const step=arrows[e.key];
    if(step){e.preventDefault();e.stopPropagation();activate();
-     // One millimetre on the sheet, five with Shift; the delta is rotated back into the parent box's own axes.
-     const mm=(e.shiftKey?5:1),delta=rotateVector(step[0]*mm*pxPerMm,step[1]*mm*pxPerMm,-(p.parentRotation+item.rotation));
+     const mm=(e.shiftKey?5:1),delta=rotateVector(step[0]*mirrorSign*mm*pxPerMm,step[1]*mm*pxPerMm,-(p.parentRotation+item.rotation));
+     if(multiSelected&&selectedSiblings.length>1){
+      const dMmX=(delta.x/pxPerMm),dMmY=(delta.y/pxPerMm);
+      const seen=new Set<string>();
+      updateBatch(selectedSiblings.flatMap(sib=>{
+       const sItem=targetOf(sib);
+       if(seen.has(sItem.id))return [];
+       seen.add(sItem.id);
+       const sLimits=overlayLimitsForBox({x:sib.parentX,y:sib.parentY,width:sib.parentWidth,height:sib.parentHeight},sib.clip,sheetMm);
+       const sClamp=sItem.kind==='numbering'?boxWithinLimits:centreWithinLimits;
+       const mv=sClamp({...sItem,xPercent:sItem.xPercent+(dMmX/Math.max(1,sib.parentWidth))*100,yPercent:sItem.yPercent+(dMmY/Math.max(1,sib.parentHeight))*100},sLimits);
+       return [{id:sItem.id,patch:{xPercent:mv.xPercent,yPercent:mv.yPercent}}];
+      }));
+      return;
+     }
      const moved=item.kind==='numbering'
        ? boxWithinLimits({...item,xPercent:item.xPercent+delta.x/(p.parentWidth*pxPerMm)*100,yPercent:item.yPercent+delta.y/(p.parentHeight*pxPerMm)*100},limits)
        : moveOverlay(item,delta.x/(p.parentWidth*pxPerMm)*100,delta.y/(p.parentHeight*pxPerMm)*100,limits);
      update(item.id,moved);return;}
-   if((e.key==='Delete'||e.key==='Backspace')&&(isShape||isImage)&&!edit){e.preventDefault();e.stopPropagation();remove(item.id);return;}
+   if((e.key==='Delete'||e.key==='Backspace')&&(isShape||isImage)&&!edit){
+     e.preventDefault();e.stopPropagation();
+     if(multiSelected&&siblingIds.length>1)removeOverlays(siblingIds);else remove(item.id);
+     return;
+   }
    if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();activate();if(editable)beginEdit(item.id,p.key);else select(item.id);}}}
-   // The ring is the cursor, so it has to be where the pointer is the moment the pointer arrives — not only
-   // after the first move. It stays on while a gesture holds the pointer, even outside the box: that stroke is
-   // still drawing, and a cursor that vanishes mid-drag reads as a dropped gesture.
    onPointerEnter={e=>{if(erasing&&!erase.current)moveRing(e.currentTarget,e.clientX,e.clientY);}}
    onPointerLeave={()=>{if(erasing&&!erase.current)hideRing();}}
    onPointerDown={e=>{if(erase.current)return;if(eraseActive){eraseStart(e);return;}if(!edit)start(e,'move');}} onPointerMove={e=>{if(eraseActive&&!edit)moveRing(e.currentTarget,e.clientX,e.clientY);if(erase.current){eraseMove(e);return;}move(e);}} onPointerUp={e=>{if(erase.current){eraseFinish(e);return;}finish(e);}} onPointerCancel={e=>{if(erase.current){eraseFinish(e,true);return;}finish(e,true);}} onLostPointerCapture={e=>{if(erase.current){eraseFinish(e,true);return;}finish(e,true);}} onClick={e=>e.stopPropagation()}
-   style={{position:'absolute',left:`${item.xPercent}%`,top:`${item.yPercent}%`,width:`${item.widthPercent}%`,height:`${item.heightPercent}%`,transform:`rotate(${item.rotation}deg)`,outline:erasing?'1px dashed #f87171':selected?'2px solid #0ea5e9':'none',cursor:eraseActive?(eraseTool==='brush'?'none':eraseTool==='picker'?'copy':'crosshair'):enabled?'move':'default',touchAction:'none',pointerEvents:enabled?'auto':'none'}}>
+   style={{position:'absolute',left:`${item.xPercent}%`,top:`${item.yPercent}%`,width:`${item.widthPercent}%`,height:`${item.heightPercent}%`,transform:`rotate(${item.rotation}deg)`,outline:erasing?'1px dashed #f87171':selected?'2px solid #0ea5e9':multiSelected?'1.5px solid #38bdf8':'none',cursor:eraseActive?(eraseTool==='brush'?'none':eraseTool==='picker'?'copy':'crosshair'):enabled?'move':'default',touchAction:'none',pointerEvents:enabled?'auto':'none'}}>
    {!edit && (isImage
      ? <ImagePicture item={(p as {image:PageOverlayImage}).image} width={p.width} height={p.height} live={liveBrush}/>
      : isShape
        ? <ShapeGlyph item={(p as {shape:PageOverlayShape}).shape} widthMm={p.width} heightMm={p.height}/>
        : <TextCanvas item={(p as {renderText:PageOverlayText}).renderText} width={p.width} height={p.height} pxPerMm={pxPerMm}/>)}
    {isImage && eraseTool==='brush' && enabled && !edit && <div ref={ring} data-brush-cursor aria-hidden="true" style={{position:'absolute',
-     // The last position the pointer was seen at is kept in a ref *and* rendered from it, so a re-render in the
-     // middle of a stroke — which is what committing one is — cannot blink the cursor back to nowhere.
      left:`${ringAt.current?.x??-9999}px`,top:`${ringAt.current?.y??-9999}px`,width:`${eraseBrushMm*pxPerMm}px`,height:`${eraseBrushMm*pxPerMm}px`,transform:'translate(-50%,-50%)',borderRadius:'50%',pointerEvents:'none',border:`1px solid ${eraseColor??'#f87171'}`,boxShadow:'0 0 0 1px rgba(15,23,42,0.55)',background:eraseColor?`${eraseColor}80`:'transparent'}}/>}
    {isImage && eraseRegionIsSelected(selection) && <div style={{position:'absolute',...pictureFit(p)}}><EraseSelectionMark shape={selection} widthMm={pictureRect(p).width} heightMm={pictureRect(p).height}/></div>}
    {'formulaError' in p && p.formulaError && !edit && <span role="alert" className="absolute bottom-full left-0 whitespace-nowrap bg-red-800 px-1 text-white">{lang==='fa'?'فرمول نامعتبر':'Invalid formula'}</span>}
@@ -424,30 +478,156 @@ function OverlayOccurrence({p,pxPerMm,selected,enabled,sheetMm}:{p:OverlayPlacem
       style={{width:'100%',height:'100%',resize:'none',border:0,padding:0,margin:0,outline:'1.5px dashed #0ea5e9',overflow:'auto',whiteSpace:'pre-wrap',wordBreak:'break-word',overflowWrap:'anywhere',background:editable.backgroundColor||'transparent',color:editable.color,
         fontFamily:`"${editable.fontFamily}", sans-serif`,fontWeight:editable.bold?'bold':'normal',fontStyle:editable.italic?'italic':'normal',textDecoration:editable.underline?'underline':'none',
         textAlign:editable.align,fontSize:editable.fontSize*pxPerMm/MM_TO_PT,lineHeight:editable.lineHeight??1.25,wordSpacing:`${(editable.wordSpacingPt??0)*pxPerMm/MM_TO_PT}px`,letterSpacing:`${(editable.letterSpacingPt??0)*pxPerMm/MM_TO_PT}px`,opacity:editable.opacity,touchAction:'auto'}} />}
-   {selected && enabled && !edit && HANDLES.map(h=><button key={h.id} type="button" aria-label={`${isImage?(lang==='fa'?'تغییر اندازه تصویر':'Resize image'):isShape?(lang==='fa'?'تغییر اندازه شکل':'Resize shape'):item.kind==='numbering'?(lang==='fa'?'تغییر اندازه شماره':'Resize number'):(lang==='fa'?'تغییر اندازه متن':'Resize text')} ${h.id}`} data-text-resize={h.id}
-      onPointerDown={e=>start(e,h.id)} onClick={e=>e.stopPropagation()} style={{position:'absolute',left:h.left,top:h.top,transform:'translate(-50%,-50%)',cursor:h.cursor,touchAction:'none'}}
-      className="flex h-6 w-6 items-center justify-center"><span className="h-2.5 w-2.5 border border-white bg-sky-600"/></button>)}
-   {selected && enabled && !edit && <button type="button" aria-label={lang==='fa'?'چرخش':'Rotate'} data-text-rotate
-      title={lang==='fa'?'برای چرخش آزاد بکشید؛ Shift گام ۱۵ درجه است.':'Drag to rotate; Shift snaps to 15°.'}
-      onPointerDown={e=>start(e,'rotate')} onClick={e=>e.stopPropagation()}
-      style={{position:'absolute',left:'50%',top:'-24px',transform:'translate(-50%,-50%)',cursor:'grab',touchAction:'none'}}
-      className="flex h-6 w-6 items-center justify-center rounded-full border border-white bg-sky-700"/>}
+   {selected && showIndividualHandles && enabled && !edit && HANDLES.map(h=><button key={h.id} type="button" aria-label={`${isImage?(lang==='fa'?'تغییر اندازه تصویر':'Resize image'):isShape?(lang==='fa'?'تغییر اندازه شکل':'Resize shape'):item.kind==='numbering'?(lang==='fa'?'تغییر اندازه شماره':'Resize number'):(lang==='fa'?'تغییر اندازه متن':'Resize text')} ${h.id}`} data-text-resize={h.id}
+     onPointerDown={e=>start(e,h.id)} onClick={e=>e.stopPropagation()} style={{position:'absolute',left:h.left,top:h.top,transform:'translate(-50%,-50%)',cursor:h.cursor,touchAction:'none'}}
+     className="flex h-6 w-6 items-center justify-center"><span className="h-2.5 w-2.5 border border-white bg-sky-600"/></button>)}
+   {selected && showIndividualHandles && enabled && !edit && <button type="button" aria-label={lang==='fa'?'چرخش':'Rotate'} data-text-rotate
+     title={lang==='fa'?'برای چرخش آزاد بکشید؛ Shift گام ۱۵ درجه است.':'Drag to rotate; Shift snaps to 15°.'}
+     onPointerDown={e=>start(e,'rotate')} onClick={e=>e.stopPropagation()}
+     style={{position:'absolute',left:'50%',top:'-24px',transform:'translate(-50%,-50%)',cursor:'grab',touchAction:'none'}}
+     className="flex h-6 w-6 items-center justify-center rounded-full border border-white bg-sky-700"/>}
    {imageMenu && (isImage||isShape) && createPortal(<div data-image-context-menu role="menu" dir={lang==='fa'?'rtl':'ltr'}
-      onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}
-      style={{position:'fixed',left:imageMenu.x,top:imageMenu.y,zIndex:1000}}
-      className="min-w-[210px] rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-800 shadow-2xl dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100">
-      <div className="border-b border-slate-100 px-3 py-2 text-xs font-bold text-slate-500 dark:border-slate-700 dark:text-slate-400">{isShape?(lang==='fa'?'عملیات شکل':'Shape actions'):(lang==='fa'?'عملیات تصویر':'Image actions')}</div>
-      <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{update(item.id,{rotation:(item.rotation+90)%360});setImageMenu(null);}}><RotateCw size={15}/>{lang==='fa'?'چرخش ۹۰ درجه':'Rotate 90°'}</button>
-      <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{add({...item,id:newId(),xPercent:Math.min(95,item.xPercent+2),yPercent:Math.min(95,item.yPercent+2)} as PageOverlay);setImageMenu(null);}}><Copy size={15}/>{isShape?(lang==='fa'?'تکثیر شکل':'Duplicate shape'):(lang==='fa'?'تکثیر تصویر':'Duplicate image')}</button>
-      {isImage && <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{update(item.id,{flipHorizontal:!((p as {image:PageOverlayImage}).image.flipHorizontal)});setImageMenu(null);}}><FlipHorizontal size={15}/>{lang==='fa'?'قرینه افقی':'Flip horizontally'}</button>}
-      {isImage && <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{update(item.id,{flipVertical:!((p as {image:PageOverlayImage}).image.flipVertical)});setImageMenu(null);}}><FlipVertical size={15}/>{lang==='fa'?'قرینه عمودی':'Flip vertically'}</button>}
-      <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{reorder(item.id,'front');setImageMenu(null);}}><Layers size={15}/>{lang==='fa'?'انتقال به جلو':'Bring to front'}</button>
-      {isShape && <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{reorder(item.id,'back');setImageMenu(null);}}><Layers size={15}/>{lang==='fa'?'انتقال به عقب':'Send to back'}</button>}
-      <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10" onClick={()=>{remove(item.id);setImageMenu(null);}}><Trash2 size={15}/>{isShape?(lang==='fa'?'حذف شکل':'Delete shape'):(lang==='fa'?'حذف تصویر':'Delete image')}</button>
-      <button type="button" className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800" onClick={()=>setImageMenu(null)}>{lang==='fa'?'بستن':'Close'}</button>
-    </div>,document.body)}
+     onPointerDown={e=>e.stopPropagation()} onClick={e=>e.stopPropagation()}
+     style={{position:'fixed',left:imageMenu.x,top:imageMenu.y,zIndex:1000}}
+     className="min-w-[210px] rounded-xl border border-slate-200 bg-white p-1.5 text-sm text-slate-800 shadow-2xl dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100">
+     <div className="border-b border-slate-100 px-3 py-2 text-xs font-bold text-slate-500 dark:border-slate-700 dark:text-slate-400">{isShape?(lang==='fa'?'عملیات شکل':'Shape actions'):(lang==='fa'?'عملیات تصویر':'Image actions')}</div>
+     <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{update(item.id,{rotation:(item.rotation+90)%360});setImageMenu(null);}}><RotateCw size={15}/>{lang==='fa'?'چرخش ۹۰ درجه':'Rotate 90°'}</button>
+     <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{add({...item,groupId:undefined,id:newId(),xPercent:Math.min(95,item.xPercent+2),yPercent:Math.min(95,item.yPercent+2)} as PageOverlay);setImageMenu(null);}}><Copy size={15}/>{isShape?(lang==='fa'?'تکثیر شکل':'Duplicate shape'):(lang==='fa'?'تکثیر تصویر':'Duplicate image')}</button>
+     {canGroupMenu && <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-500/10" onClick={()=>{groupOverlays(siblingIds);setImageMenu(null);}}><Group size={15}/>{lang==='fa'?'گروه‌بندی انتخاب‌شده‌ها':'Group selected'}</button>}
+     {canUngroupMenu && <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800" onClick={()=>{ungroupOverlays(siblingIds.length>0?siblingIds:[item.id]);setImageMenu(null);}}><Ungroup size={15}/>{lang==='fa'?'لغو گروه':'Ungroup'}</button>}
+     {isImage && <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{update(item.id,{flipHorizontal:!((p as {image:PageOverlayImage}).image.flipHorizontal)});setImageMenu(null);}}><FlipHorizontal size={15}/>{lang==='fa'?'قرینه افقی':'Flip horizontally'}</button>}
+     {isImage && <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{update(item.id,{flipVertical:!((p as {image:PageOverlayImage}).image.flipVertical)});setImageMenu(null);}}><FlipVertical size={15}/>{lang==='fa'?'قرینه عمودی':'Flip vertically'}</button>}
+     <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{reorder(item.id,'front');setImageMenu(null);}}><Layers size={15}/>{lang==='fa'?'انتقال به جلو':'Bring to front'}</button>
+     {isShape && <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-800" onClick={()=>{reorder(item.id,'back');setImageMenu(null);}}><Layers size={15}/>{lang==='fa'?'انتقال به عقب':'Send to back'}</button>}
+     <button role="menuitem" type="button" className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10" onClick={()=>{if(multiSelected&&siblingIds.length>1)removeOverlays(siblingIds);else remove(item.id);setImageMenu(null);}}><Trash2 size={15}/>{multiSelected&&siblingIds.length>1?(lang==='fa'?'حذف انتخاب‌شده‌ها':'Delete selected'):isShape?(lang==='fa'?'حذف شکل':'Delete shape'):(lang==='fa'?'حذف تصویر':'Delete image')}</button>
+     <button type="button" className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-xs hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800" onClick={()=>setImageMenu(null)}>{lang==='fa'?'بستن':'Close'}</button>
+   </div>,document.body)}
  </div>;
 }
+
+type GroupDragState={pointer:number;x:number;y:number;dx:number;dy:number;handle:OverlayHandle;frame:number|null;lock:boolean;node:HTMLDivElement;
+ startBounds:{xPercent:number;yPercent:number;widthPercent:number;heightPercent:number};startItems:PageOverlay[]};
+function GroupBoundingBox({placements,pxPerMm,sheetMm,mirrorPrint,enabled,lang}:{placements:OverlayPlacement[];pxPerMm:number;sheetMm:{width:number;height:number};mirrorPrint:boolean;enabled:boolean;lang:'fa'|'en'}){
+ const ref=useRef<HTMLDivElement>(null);
+ const drag=useRef<GroupDragState|null>(null);
+ const smartGuides=useSmartGuides();
+ const smartGuidesRef=useRef(smartGuides);
+ smartGuidesRef.current=smartGuides;
+ const updateBatch=useAppStore(s=>s.updateOverlaysBatch);
+ const p0=placements[0];
+ const items=useMemo(()=>placements.map(p=>targetOf(p)),[placements]);
+ const bounds=useMemo(()=>computeOverlayGroupBounds(items),[items]);
+ if(!p0||!bounds)return null;
+ const groupIds=new Set(items.map(i=>i.groupId).filter((g):g is string=>Boolean(g)));
+ const activeGroupId=groupIds.size===1&&items.every(i=>Boolean(i.groupId))?Array.from(groupIds)[0]:'multi';
+ const lockedDefault=items.some(i=>Boolean(i.lockAspect)||i.kind==='numbering');
+ const mirrorSign=mirrorPrint?-1:1;
+ const limits=overlayLimitsForBox({x:p0.parentX,y:p0.parentY,width:p0.parentWidth,height:p0.parentHeight},p0.clip,sheetMm);
+
+ const computeResizedUnion=(g:GroupDragState,commit:boolean)=>{
+  const delta=rotateVector(g.dx,g.dy,-p0.parentRotation),pw=p0.parentWidth*pxPerMm,ph=p0.parentHeight*pxPerMm;
+  const raw=g.lock
+    ? resizeOverlayKeepingAspect(g.startBounds,g.handle,delta.x/pw*100,delta.y/ph*100,{parentWidth:p0.parentWidth,parentHeight:p0.parentHeight},2,limits)
+    : resizeOverlay(g.startBounds,g.handle,delta.x/pw*100,delta.y/ph*100,2,limits);
+  const sg=smartGuidesRef.current;
+  if(!sg||Math.abs(p0.parentRotation)>0.5||p0.parentWidth<=0||p0.parentHeight<=0)return raw;
+  const snapped=sg.applySnap({
+   rectMm:{x:p0.parentX+(p0.parentWidth*raw.xPercent)/100,y:p0.parentY+(p0.parentHeight*raw.yPercent)/100,width:(p0.parentWidth*raw.widthPercent)/100,height:(p0.parentHeight*raw.heightPercent)/100},
+   mode:'resize',
+   resizeHandle:g.handle,
+   keepAspect:g.lock,
+   excludeId:`overlay:${items[0].id}`,
+   commit,
+  });
+  return {
+   xPercent:((snapped.rectMm.x-p0.parentX)/p0.parentWidth)*100,
+   yPercent:((snapped.rectMm.y-p0.parentY)/p0.parentHeight)*100,
+   widthPercent:Math.max(2,(snapped.rectMm.width/p0.parentWidth)*100),
+   heightPercent:Math.max(2,(snapped.rectMm.height/p0.parentHeight)*100),
+  };
+ };
+
+ const paint=(g:GroupDragState)=>{
+  const nextUnion=computeResizedUnion(g,false);
+  g.node.style.left=`${nextUnion.xPercent}%`;
+  g.node.style.top=`${nextUnion.yPercent}%`;
+  g.node.style.width=`${nextUnion.widthPercent}%`;
+  g.node.style.height=`${nextUnion.heightPercent}%`;
+  const sheetRoot=g.node.closest('[data-sheet-canvas-index]');
+  if(!sheetRoot)return;
+  const updates=resolveGroupResizeUpdates(g.startItems,g.startBounds,nextUnion);
+  for(const u of updates){
+   const el=sheetRoot.querySelector<HTMLElement>(`[data-overlay-id="${u.id}"]`);
+   if(el){el.style.left=`${u.patch.xPercent}%`;el.style.top=`${u.patch.yPercent}%`;el.style.width=`${u.patch.widthPercent}%`;el.style.height=`${u.patch.heightPercent}%`;}
+  }
+ };
+
+ const cleanup=(g:GroupDragState)=>{
+  if(g.frame!==null)cancelAnimationFrame(g.frame);
+  g.node.style.left=`${g.startBounds.xPercent}%`;
+  g.node.style.top=`${g.startBounds.yPercent}%`;
+  g.node.style.width=`${g.startBounds.widthPercent}%`;
+  g.node.style.height=`${g.startBounds.heightPercent}%`;
+  const sheetRoot=g.node.closest('[data-sheet-canvas-index]');
+  if(sheetRoot){
+   for(const it of g.startItems){
+    const el=sheetRoot.querySelector<HTMLElement>(`[data-overlay-id="${it.id}"]`);
+    if(el){el.style.left=`${it.xPercent}%`;el.style.top=`${it.yPercent}%`;el.style.width=`${it.widthPercent}%`;el.style.height=`${it.heightPercent}%`;}
+   }
+  }
+  drag.current=null;
+  smartGuidesRef.current?.clearGuides();
+ };
+
+ const startHandle=(e:React.PointerEvent<HTMLButtonElement>,handle:OverlayHandle)=>{
+  if(!enabled||drag.current||(e.pointerType==='mouse'&&e.button!==0)||!ref.current)return;
+  e.preventDefault();e.stopPropagation();
+  drag.current={pointer:e.pointerId,x:e.clientX,y:e.clientY,dx:0,dy:0,handle,frame:null,lock:e.shiftKey?!lockedDefault:lockedDefault,node:ref.current,startBounds:{...bounds},startItems:items.map(i=>({...i}))};
+  e.currentTarget.setPointerCapture(e.pointerId);
+ };
+
+ const moveHandle=(e:React.PointerEvent<HTMLButtonElement>)=>{
+  const g=drag.current;if(!g||g.pointer!==e.pointerId)return;
+  e.preventDefault();e.stopPropagation();
+  g.dx=mirrorSign*(e.clientX-g.x);g.dy=e.clientY-g.y;
+  g.lock=e.shiftKey?!lockedDefault:lockedDefault;
+  if(g.frame===null)g.frame=requestAnimationFrame(()=>{g.frame=null;if(drag.current===g)paint(g);});
+ };
+
+ const finishHandle=(e:React.PointerEvent<HTMLButtonElement>,cancel=false)=>{
+  const g=drag.current;if(!g||g.pointer!==e.pointerId)return;
+  e.preventDefault();e.stopPropagation();
+  g.dx=mirrorSign*(e.clientX-g.x);g.dy=e.clientY-g.y;
+  const moved=Math.hypot(g.dx,g.dy)>=3;
+  const nextUnion=moved&&!cancel?computeResizedUnion(g,true):null;
+  cleanup(g);
+  if(cancel||!moved||!nextUnion)return;
+  const updates=resolveGroupResizeUpdates(g.startItems,g.startBounds,nextUnion);
+  updateBatch(updates.map(u=>({id:u.id,patch:u.patch})));
+ };
+
+ const c=p0.clip;
+ const clip=c?`inset(${c.y*pxPerMm}px ${Math.max(0,(sheetMm.width-c.x-c.width)*pxPerMm)}px ${Math.max(0,(sheetMm.height-c.y-c.height)*pxPerMm)}px ${c.x*pxPerMm}px)`:undefined;
+ return <div className="pointer-events-none absolute inset-0" style={{clipPath:clip}}>
+   <div className="pointer-events-none absolute" style={{left:p0.parentX*pxPerMm,top:p0.parentY*pxPerMm,width:p0.parentWidth*pxPerMm,height:p0.parentHeight*pxPerMm,transform:`rotate(${p0.parentRotation}deg)`}}>
+     <div ref={ref} data-overlay-group-box data-group-id={activeGroupId}
+       style={{position:'absolute',left:`${bounds.xPercent}%`,top:`${bounds.yPercent}%`,width:`${bounds.widthPercent}%`,height:`${bounds.heightPercent}%`,outline:'1.5px dashed #0284c7',pointerEvents:'none'}}>
+       {enabled && HANDLES.map(h=><button key={h.id} type="button"
+         aria-label={`${lang==='fa'?'تغییر اندازه گروه':'Resize group'} ${h.id}`}
+         data-group-resize={h.id}
+         onPointerDown={e=>startHandle(e,h.id)}
+         onPointerMove={moveHandle}
+         onPointerUp={e=>finishHandle(e)}
+         onPointerCancel={e=>finishHandle(e,true)}
+         onLostPointerCapture={e=>finishHandle(e,true)}
+         onClick={e=>e.stopPropagation()}
+         style={{position:'absolute',left:h.left,top:h.top,transform:'translate(-50%,-50%)',cursor:h.cursor,touchAction:'none',pointerEvents:'auto'}}
+         className="flex h-6 w-6 items-center justify-center"><span className="h-2.5 w-2.5 rounded-xs border border-white bg-sky-700 shadow"/></button>)}
+     </div>
+   </div>
+ </div>;
+}
+
 function ThumbnailOverlayOccurrence({p,pxPerMm}:{p:OverlayPlacement;pxPerMm:number}){
  const item=targetOf(p);
  const isImage='image' in p;
@@ -461,11 +641,23 @@ function ThumbnailOverlayOccurrence({p,pxPerMm}:{p:OverlayPlacement;pxPerMm:numb
  </div>;
 }
 export function TextOverlayLayer({sheet,totalSheets,pages,pageIndices,pxPerMm,enabled,previewOnly=false,thumbnailMode=false,thumbnailPageId,thumbnailOccurrenceKey}:{sheet:ComputedSheetSide;totalSheets:number;pages:PageItem[];pageIndices:Map<string,number>;pxPerMm:number;enabled:boolean;previewOnly?:boolean;thumbnailMode?:boolean;thumbnailPageId?:string;thumbnailOccurrenceKey?:string}){
- const overlays=useAppStore(s=>s.overlays),selected=useAppStore(s=>s.selectedOverlayId),textEdit=useAppStore(s=>s.textEdit);
+ const overlays=useAppStore(s=>s.overlays),selected=useAppStore(s=>s.selectedOverlayId),selectedIds=useAppStore(s=>s.selectedOverlayIds),textEdit=useAppStore(s=>s.textEdit),mirrorPrint=useAppStore(s=>Boolean(s.layout.mirrorPrint)),lang=useAppStore(s=>s.settings.language);
  const effectiveOverlays=useMemo(()=>{
   if(!thumbnailMode||!textEdit)return overlays;
   return overlays.map(o=>o.kind==='text'&&o.id===textEdit.overlayId?{...o,text:textEdit.text,scriptRanges:textEdit.ranges}:o);
  },[overlays,thumbnailMode,textEdit]);
+ const activeSelectedIds=useMemo(()=>{
+  const valid=new Set(effectiveOverlays.map(o=>o.id));
+  const ids=selectedIds.filter(id=>valid.has(id));
+  if(selected&&valid.has(selected)&&!ids.includes(selected))ids.unshift(selected);
+  const primary=selected?effectiveOverlays.find(o=>o.id===selected):undefined;
+  if(primary?.groupId&&ids.length<=1){
+   for(const o of effectiveOverlays){
+    if(o.groupId===primary.groupId&&!ids.includes(o.id))ids.push(o.id);
+   }
+  }
+  return ids;
+ },[effectiveOverlays,selected,selectedIds]);
  const rawPlacements=overlayPlacements(sheet,totalSheets,pages,effectiveOverlays,pageIndices);
  const placements=useMemo(()=>{
   if(!thumbnailMode||(!thumbnailPageId&&!thumbnailOccurrenceKey))return rawPlacements;
@@ -476,16 +668,38 @@ export function TextOverlayLayer({sheet,totalSheets,pages,pageIndices,pxPerMm,en
   });
  },[rawPlacements,thumbnailMode,thumbnailPageId,thumbnailOccurrenceKey]);
  const sheetMm={width:sheet.widthMm,height:sheet.heightMm};
+ const selectedPlacements=useMemo(()=>{
+  if(thumbnailMode||activeSelectedIds.length<2)return [];
+  const set=new Set(activeSelectedIds);
+  const byId=new Map<string,OverlayPlacement>();
+  for(const p of placements){
+   const o=targetOf(p);
+   if(set.has(o.id)&&!byId.has(o.id))byId.set(o.id,p);
+  }
+  return Array.from(byId.values());
+ },[placements,activeSelectedIds,thumbnailMode]);
+ const groupBuckets=useMemo(()=>{
+  if(selectedPlacements.length<2)return [];
+  const buckets=new Map<string,OverlayPlacement[]>();
+  for(const p of selectedPlacements){
+   const k=`${p.parentX.toFixed(2)}:${p.parentY.toFixed(2)}:${p.parentWidth.toFixed(2)}:${p.parentHeight.toFixed(2)}:${p.parentRotation.toFixed(2)}`;
+   const arr=buckets.get(k);if(arr)arr.push(p);else buckets.set(k,[p]);
+  }
+  return Array.from(buckets.values()).filter(b=>b.length>=2);
+ },[selectedPlacements]);
+ const bucketedIds=useMemo(()=>new Set(groupBuckets.flat().map(p=>targetOf(p).id)),[groupBuckets]);
  return <div className="pointer-events-none absolute inset-0 z-[25]">{placements.map(p=>{
   const item=targetOf(p);
   const c=p.clip;
   const clip=c?`inset(${c.y*pxPerMm}px ${Math.max(0,(sheet.widthMm-c.x-c.width)*pxPerMm)}px ${Math.max(0,(sheet.heightMm-c.y-c.height)*pxPerMm)}px ${c.x*pxPerMm}px)`:undefined;
+  const isPrimary=selected===item.id;
+  const isMulti=activeSelectedIds.includes(item.id);
   return <div key={p.key} className="pointer-events-none absolute inset-0" style={{clipPath:clip}}>
     <div className="pointer-events-none absolute" style={{left:p.parentX*pxPerMm,top:p.parentY*pxPerMm,width:p.parentWidth*pxPerMm,height:p.parentHeight*pxPerMm,transform:`rotate(${p.parentRotation}deg)`}}>
       {thumbnailMode
         ? <ThumbnailOverlayOccurrence p={p} pxPerMm={pxPerMm}/>
-        : <OverlayOccurrence p={p} pxPerMm={pxPerMm} sheetMm={sheetMm} selected={selected===item.id} enabled={enabled && (!previewOnly || item.target!=='sheet')}/>}
+        : <OverlayOccurrence p={p} pxPerMm={pxPerMm} sheetMm={sheetMm} selected={isPrimary} multiSelected={isMulti} showIndividualHandles={!bucketedIds.has(item.id)} selectedSiblings={selectedPlacements} mirrorPrint={mirrorPrint} enabled={enabled && (!previewOnly || item.target!=='sheet')}/>}
     </div>
   </div>;
- })}</div>;
+ })}{!thumbnailMode && groupBuckets.map((bucket,idx)=><GroupBoundingBox key={`grp-${idx}-${bucket.map(p=>targetOf(p).id).join('-')}`} placements={bucket} pxPerMm={pxPerMm} sheetMm={sheetMm} mirrorPrint={mirrorPrint} enabled={enabled && (!previewOnly || bucket.every(b=>targetOf(b).target!=='sheet'))} lang={lang}/>)}</div>;
 }

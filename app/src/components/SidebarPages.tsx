@@ -24,8 +24,28 @@ import { t } from '../i18n/translations';
 import { computeImpositionSheets } from '../engine/layoutEngine';
 import { effectiveInvert } from '../engine/effectsPipeline';
 import { PageThumbnail } from './PageThumbnail';
-import type { ComputedCellPlacement, ComputedSheetSide, PageItem, SourceDocument } from '@shared/models';
+import type { BookmarkItem, ComputedCellPlacement, ComputedSheetSide, PageItem, SourceDocument } from '@shared/models';
 import { formatLocalizedNumber } from '../i18n/shamsi';
+
+const MergeHorizontalIcon: React.FC<{ className?: string }> = ({ className = 'h-3.5 w-3.5' }) => (
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <rect x="1.5" y="3" width="6" height="10" rx="1" />
+    <rect x="8.5" y="3" width="6" height="10" rx="1" />
+    <path d="M5.5 8h5" />
+    <path d="M7.2 6.6 5.5 8l1.7 1.4" />
+    <path d="M8.8 6.6 10.5 8 8.8 9.4" />
+  </svg>
+);
+
+const MergeVerticalIcon: React.FC<{ className?: string }> = ({ className = 'h-3.5 w-3.5' }) => (
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+    <rect x="3" y="1.5" width="10" height="6" rx="1" />
+    <rect x="3" y="8.5" width="10" height="6" rx="1" />
+    <path d="M8 5.5v5" />
+    <path d="M6.6 7.2 8 5.5l1.4 1.7" />
+    <path d="M6.6 8.8 8 10.5l1.4-1.7" />
+  </svg>
+);
 
 interface ContextMenuState {
   x: number;
@@ -55,9 +75,12 @@ export const SidebarPages: React.FC = () => {
     selectOddEvenForPrint,
     invertPrintSelection,
     reorderPages,
+    movePagesToBookmark,
     moveHighlightedPages,
     rotatePages,
     duplicatePages,
+    mergePagesAsImage,
+    isMergingPages,
     makePagesArray,
     insertBlankPagesAfter,
     deletePages,
@@ -82,13 +105,41 @@ export const SidebarPages: React.FC = () => {
     dropElementRef.current = null;
   };
   const draggingSet = useMemo(() => new Set(dragIds), [dragIds]);
-  useEffect(() => () => { if (clickTimerRef.current) clearTimeout(clickTimerRef.current); }, []);
+  const [dragOverBookmarkId, setDragOverBookmarkId] = useState<string | null>(null);
+  const tabHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+      if (tabHoverTimerRef.current) clearTimeout(tabHoverTimerRef.current);
+    },
+    []
+  );
   const endDrag = () => {
-    dragIdsRef.current = null; setDragIds([]); clearDropTarget();
+    dragIdsRef.current = null;
+    setDragIds([]);
+    setDragOverBookmarkId(null);
+    if (tabHoverTimerRef.current) {
+      clearTimeout(tabHoverTimerRef.current);
+      tabHoverTimerRef.current = null;
+    }
+    clearDropTarget();
     // Prevent a synthesized release click from changing selection or navigating the preview.
     suppressClickRef.current = true;
     if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
     clickTimerRef.current = setTimeout(() => { suppressClickRef.current = false; }, 0);
+  };
+  const resolveDraggedIds = (event: React.DragEvent<HTMLElement>): string[] => {
+    if (dragIdsRef.current?.ids?.length) return dragIdsRef.current.ids;
+    try {
+      const raw = event.dataTransfer?.getData?.('application/x-printstudio-pages');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed.map(String);
+      }
+    } catch {
+      // Ignore synthetic/malformed DataTransfer in tests or browsers
+    }
+    return [];
   };
   const dropPosition = (event: React.DragEvent<HTMLElement>): 'before' | 'after' => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -96,14 +147,31 @@ export const SidebarPages: React.FC = () => {
     return (settings.language === 'fa' ? !isLeft : isLeft) ? 'before' : 'after';
   };
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [mergeMatchEdge, setMergeMatchEdge] = useState(false);
+  const [mergeKeepOriginals, setMergeKeepOriginals] = useState(false);
 
-  // Split repeated document headers into consecutive runs so the visible order
-  // always matches the global output order, including cross-document moves.
-  // Simultaneously imported images sharing `batchGroupId` stay grouped in one side-by-side box.
+  // Split repeated document/bookmark headers into consecutive runs so the visible order
+  // always matches the global output order, including cross-document and cross-bookmark transfers.
   const pageRuns = useMemo(() => {
     const docs = new Map(documents.map((doc) => [doc.id, doc]));
+    const bmById = new Map(bookmarks.map((bm) => [bm.id, bm]));
+    const resolveBookmark = (page: PageItem): BookmarkItem | undefined => {
+      if (page.bookmarkId) {
+        const explicit = bmById.get(page.bookmarkId);
+        if (explicit) return explicit;
+      }
+      return bookmarks.find((bm) =>
+        bm.pageIds && bm.pageIds.length > 0
+          ? bm.pageIds.includes(page.id)
+          : bm.documentIds && bm.documentIds.length > 0
+            ? bm.documentIds.includes(page.documentId)
+            : bm.documentId === page.documentId
+      );
+    };
+
     const runs: {
       runKey: string;
+      bookmark: BookmarkItem | undefined;
       documentId: string;
       docIds: string[];
       docsList: SourceDocument[];
@@ -114,16 +182,22 @@ export const SidebarPages: React.FC = () => {
     }[] = [];
     pages.forEach((page, globalIdx) => {
       const doc = docs.get(page.documentId);
-      const runKey = doc?.batchGroupId ? `group:${doc.batchGroupId}` : page.documentId;
+      const bm = resolveBookmark(page);
+      const runKey = bm
+        ? `bm:${bm.id}`
+        : doc?.batchGroupId
+          ? `group:${doc.batchGroupId}`
+          : page.documentId;
       let run = runs.at(-1);
       if (!run || run.runKey !== runKey) {
         run = {
           runKey,
+          bookmark: bm,
           documentId: page.documentId,
           docIds: [],
           docsList: [],
           doc,
-          name: doc?.batchGroupTitle ?? doc?.name ?? page.documentName,
+          name: bm?.title ?? doc?.batchGroupTitle ?? doc?.name ?? page.documentName,
           totalFileSize: 0,
           items: [],
         };
@@ -139,7 +213,7 @@ export const SidebarPages: React.FC = () => {
       run.items.push({ page, globalIdx });
     });
     return runs;
-  }, [documents, pages]);
+  }, [documents, pages, bookmarks]);
 
   const listRef = useRef<HTMLDivElement>(null);
   const thumbnailRefs = useRef(new Map<string, HTMLDivElement>());
@@ -245,11 +319,41 @@ export const SidebarPages: React.FC = () => {
 
         <button
           type="button"
+          data-bookmarks-tab-drop
           onClick={() => setSidebarTab('bookmarks')}
+          onDragOver={(e) => {
+            if (!dragIdsRef.current?.ids?.length && bookmarks.length === 0) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            if (sidebarTab !== 'bookmarks' && !tabHoverTimerRef.current) {
+              tabHoverTimerRef.current = setTimeout(() => {
+                tabHoverTimerRef.current = null;
+                setSidebarTab('bookmarks');
+              }, 160);
+            }
+          }}
+          onDragLeave={() => {
+            if (tabHoverTimerRef.current) {
+              clearTimeout(tabHoverTimerRef.current);
+              tabHoverTimerRef.current = null;
+            }
+          }}
+          onDrop={(e) => {
+            if (tabHoverTimerRef.current) {
+              clearTimeout(tabHoverTimerRef.current);
+              tabHoverTimerRef.current = null;
+            }
+            if (dragIdsRef.current?.ids?.length) {
+              e.preventDefault();
+              setSidebarTab('bookmarks');
+            }
+          }}
           className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-bold transition cursor-pointer ${
             sidebarTab === 'bookmarks'
               ? 'bg-sky-600 text-white shadow-xs'
-              : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-200'
+              : dragIds.length > 0 && bookmarks.length > 1
+                ? 'border border-dashed border-sky-400 bg-sky-50/70 text-sky-700 dark:bg-sky-950/40 dark:text-sky-300'
+                : 'text-slate-600 hover:bg-white/60 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/60 dark:hover:text-slate-200'
           }`}
         >
           <Bookmark className="h-3.5 w-3.5" />
@@ -264,8 +368,10 @@ export const SidebarPages: React.FC = () => {
         </button>
       </div>
 
-      {sidebarTab === 'pages' ? (
-        <>
+      <div
+        data-pages-panel
+        className={sidebarTab === 'pages' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
+      >
           {/* Quick Page Action Toolbar (A3 / A4) */}
           <div className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-200 bg-white/70 px-2.5 py-1.5 text-[11px] dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center gap-1">
@@ -351,6 +457,54 @@ export const SidebarPages: React.FC = () => {
               </button>
               <button
                 type="button"
+                data-merge-pages="horizontal"
+                disabled={highlightedIds.length < 2 || isMergingPages}
+                onClick={() =>
+                  void mergePagesAsImage(highlightedIds, 'horizontal', {
+                    crossAxisMode: mergeMatchEdge ? 'match-edge' : 'keep-size',
+                    replaceOriginals: !mergeKeepOriginals,
+                  })
+                }
+                title={
+                  lang === 'fa'
+                    ? 'ادغام افقی تصاویر انتخاب‌شده (کنار هم)'
+                    : 'Merge selected images horizontally (side-by-side)'
+                }
+                aria-label={
+                  lang === 'fa'
+                    ? 'ادغام افقی تصاویر انتخاب‌شده'
+                    : 'Merge selected images horizontally'
+                }
+                className="rounded border border-slate-200 bg-white p-1 text-sky-700 hover:bg-sky-50 disabled:opacity-40 disabled:cursor-not-allowed dark:border-slate-700 dark:bg-slate-800 dark:text-sky-300 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                <MergeHorizontalIcon className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                data-merge-pages="vertical"
+                disabled={highlightedIds.length < 2 || isMergingPages}
+                onClick={() =>
+                  void mergePagesAsImage(highlightedIds, 'vertical', {
+                    crossAxisMode: mergeMatchEdge ? 'match-edge' : 'keep-size',
+                    replaceOriginals: !mergeKeepOriginals,
+                  })
+                }
+                title={
+                  lang === 'fa'
+                    ? 'ادغام عمودی تصاویر انتخاب‌شده (زیر هم)'
+                    : 'Merge selected images vertically (stacked)'
+                }
+                aria-label={
+                  lang === 'fa'
+                    ? 'ادغام عمودی تصاویر انتخاب‌شده'
+                    : 'Merge selected images vertically'
+                }
+                className="rounded border border-slate-200 bg-white p-1 text-sky-700 hover:bg-sky-50 disabled:opacity-40 disabled:cursor-not-allowed dark:border-slate-700 dark:bg-slate-800 dark:text-sky-300 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                <MergeVerticalIcon className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
                 onClick={() => deletePages(highlightedIds)}
                 title={`${tr.sidebar.deleteSelected} (Delete)`}
                 className="rounded border border-rose-200 bg-rose-50 p-1 text-rose-600 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-400 dark:hover:bg-rose-500/25 cursor-pointer"
@@ -359,6 +513,74 @@ export const SidebarPages: React.FC = () => {
               </button>
             </div>
           </div>
+
+          {/* Contextual Multi-Selection Image Merge Bar */}
+          {highlightedIds.length >= 2 && (
+            <div
+              data-merge-selection-bar
+              className="border-b border-sky-200 bg-sky-50/90 px-2.5 py-2 text-[11px] dark:border-sky-500/30 dark:bg-sky-950/35"
+            >
+              <div className="flex items-center justify-between gap-1.5 mb-1.5">
+                <span className="font-bold text-sky-800 dark:text-sky-200 tabular-nums">
+                  {lang === 'fa'
+                    ? `ادغام ${formatLocalizedNumber(highlightedIds.length, lang)} تصویر انتخاب‌شده`
+                    : `Merge ${highlightedIds.length} selected`}
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-merge-action="horizontal"
+                    disabled={isMergingPages}
+                    onClick={() =>
+                      void mergePagesAsImage(highlightedIds, 'horizontal', {
+                        crossAxisMode: mergeMatchEdge ? 'match-edge' : 'keep-size',
+                        replaceOriginals: !mergeKeepOriginals,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-sky-600 bg-sky-600 px-2 py-1 text-[10px] font-bold text-white shadow-xs hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
+                  >
+                    <MergeHorizontalIcon className="h-3 w-3" />
+                    <span>{lang === 'fa' ? 'ادغام افقی' : 'Horizontal'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-merge-action="vertical"
+                    disabled={isMergingPages}
+                    onClick={() =>
+                      void mergePagesAsImage(highlightedIds, 'vertical', {
+                        crossAxisMode: mergeMatchEdge ? 'match-edge' : 'keep-size',
+                        replaceOriginals: !mergeKeepOriginals,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-md border border-sky-300 bg-white px-2 py-1 text-[10px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-50 dark:border-sky-500/40 dark:bg-slate-900 dark:text-sky-200 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <MergeVerticalIcon className="h-3 w-3" />
+                    <span>{lang === 'fa' ? 'ادغام عمودی' : 'Vertical'}</span>
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-600 dark:text-slate-300">
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mergeMatchEdge}
+                    onChange={(e) => setMergeMatchEdge(e.target.checked)}
+                    className="h-3 w-3 accent-sky-600 cursor-pointer"
+                  />
+                  <span>{lang === 'fa' ? 'هم‌اندازه‌سازی لبه اتصال' : 'Match touching edge'}</span>
+                </label>
+                <label className="inline-flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={mergeKeepOriginals}
+                    onChange={(e) => setMergeKeepOriginals(e.target.checked)}
+                    className="h-3 w-3 accent-sky-600 cursor-pointer"
+                  />
+                  <span>{lang === 'fa' ? 'حفظ تصاویر اصلی' : 'Keep originals'}</span>
+                </label>
+              </div>
+            </div>
+          )}
 
           {/* Thumbnail Size Control */}
           <div data-thumbnail-zoom-controls className="flex items-center gap-1.5 border-b border-slate-200 bg-white/50 px-2.5 py-1 text-[10px] text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
@@ -398,24 +620,104 @@ export const SidebarPages: React.FC = () => {
           </div>
 
           <div className="border-b border-slate-200 bg-slate-50 px-3 py-1 text-[10px] text-slate-500 dark:border-slate-800 dark:bg-transparent dark:text-slate-400" aria-live="polite">
-            {dragIds.length ? (lang === 'fa' ? `در حال جابه‌جایی ${formatLocalizedNumber(dragIds.length,lang)} صفحه؛ روی نیمهٔ قبل یا بعد مقصد رها کنید.` : `Moving ${dragIds.length} page(s); drop on the before or after half of a thumbnail.`)
-              : (lang === 'fa' ? 'برای جابه‌جایی بکشید؛ انتخاب چندتایی با Ctrl یا Shift.' : 'Drag to reorder; use Ctrl or Shift to select multiple pages.')}
+            {dragIds.length ? (lang === 'fa' ? `در حال جابه‌جایی ${formatLocalizedNumber(dragIds.length,lang)} صفحه؛ روی نیمهٔ قبل/بعد یا روی بوکمارک مقصد رها کنید.` : `Moving ${dragIds.length} page(s); drop on a thumbnail half or onto a destination bookmark.`)
+              : (lang === 'fa' ? 'برای جابه‌جایی بکشید؛ انتخاب چندتایی با Ctrl/Cmd یا Shift.' : 'Drag to reorder; use Ctrl/Cmd or Shift to select multiple pages.')}
           </div>
+
+          {dragIds.length > 0 && bookmarks.length > 1 && (
+            <div
+              data-bookmark-drop-strip
+              className="flex flex-wrap items-center gap-1 border-b border-sky-200 bg-sky-50/90 px-2.5 py-1.5 text-[10px] dark:border-sky-800/70 dark:bg-sky-950/50"
+            >
+              <span className="font-bold text-sky-800 dark:text-sky-200 shrink-0">
+                {lang === 'fa' ? 'انتقال به بوکمارک:' : 'Move to bookmark:'}
+              </span>
+              {bookmarks.map((bm) => (
+                <div
+                  key={bm.id}
+                  data-quick-bookmark-drop={bm.id}
+                  onDragOver={(e) => {
+                    const ids = resolveDraggedIds(e);
+                    if (!ids.length) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = 'move';
+                    setDragOverBookmarkId(bm.id);
+                  }}
+                  onDragLeave={(e) => {
+                    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                    setDragOverBookmarkId((prev) => (prev === bm.id ? null : prev));
+                  }}
+                  onDrop={(e) => {
+                    const ids = resolveDraggedIds(e);
+                    if (!ids.length) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    movePagesToBookmark(ids, bm.id);
+                    endDrag();
+                  }}
+                  className={`flex items-center gap-1 rounded-md border px-2 py-0.5 font-semibold transition ${
+                    dragOverBookmarkId === bm.id
+                      ? 'border-sky-500 bg-sky-600 text-white shadow-sm'
+                      : 'border-sky-300 bg-white text-sky-800 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-200'
+                  }`}
+                >
+                  <Bookmark className="h-3 w-3 shrink-0" />
+                  <span className="max-w-28 truncate">{bm.title}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* Grouped File & Page Thumbnail List */}
           <div ref={listRef} data-thumbnail-list className="flex-1 overflow-y-auto p-2 space-y-2.5">
-            {pageRuns.map(({ runKey, doc, docsList, docIds, documentId, name, totalFileSize, items: docPages }) => {
+            {pageRuns.map(({ runKey, bookmark, doc, docsList, docIds, documentId, name, totalFileSize, items: docPages }) => {
               const isCollapsed = docsList.length > 0 ? docsList.every((d) => d.collapsed) : Boolean(doc?.collapsed);
-              const headerTitle = doc?.batchGroupTitle ?? doc?.name ?? name;
-              const isBatchImageGroup = Boolean(doc?.batchGroupId && docIds.length > 1);
+              const headerTitle = bookmark?.title ?? doc?.batchGroupTitle ?? doc?.name ?? name;
+              const isBatchImageGroup = Boolean((doc?.batchGroupId && docIds.length > 1) || (bookmark && docPages.length > 1));
+              const isDropBookmarkTarget = Boolean(bookmark && dragOverBookmarkId === bookmark.id);
               return (
                 <div
                   key={`${runKey}:${docPages[0].page.id}`}
-                  data-document-group={doc?.batchGroupId ?? documentId}
-                  className="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden dark:border-slate-800 dark:bg-slate-950/60"
+                  data-document-group={bookmark ? bookmark.id : (doc?.batchGroupId ?? documentId)}
+                  className={`rounded-xl border bg-white shadow-xs overflow-hidden transition dark:bg-slate-950/60 ${
+                    isDropBookmarkTarget
+                      ? 'border-sky-500 ring-2 ring-sky-400/70'
+                      : 'border-slate-200 dark:border-slate-800'
+                  }`}
                 >
-                  {/* Collapsible Document Group Header */}
-                  <div className="flex items-center justify-between bg-slate-50 px-2.5 py-2 border-b border-slate-200 dark:bg-slate-900/90 dark:border-slate-800/80">
+                  {/* Collapsible Document / Bookmark Group Header (also acts as Bookmark Drop Target) */}
+                  <div
+                    data-group-drop-bookmark={bookmark?.id}
+                    onDragOver={(e) => {
+                      if (!bookmark) return;
+                      const ids = resolveDraggedIds(e);
+                      if (!ids.length) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.dataTransfer.dropEffect = 'move';
+                      setDragOverBookmarkId(bookmark.id);
+                    }}
+                    onDragLeave={(e) => {
+                      if (!bookmark) return;
+                      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                      setDragOverBookmarkId((prev) => (prev === bookmark.id ? null : prev));
+                    }}
+                    onDrop={(e) => {
+                      if (!bookmark) return;
+                      const ids = resolveDraggedIds(e);
+                      if (!ids.length) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      movePagesToBookmark(ids, bookmark.id);
+                      endDrag();
+                    }}
+                    className={`flex items-center justify-between px-2.5 py-2 border-b transition ${
+                      isDropBookmarkTarget
+                        ? 'border-sky-400 bg-sky-100/90 dark:border-sky-600 dark:bg-sky-900/50'
+                        : 'border-slate-200 bg-slate-50 dark:border-slate-800/80 dark:bg-slate-900/90'
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => { if (doc) toggleDocumentCollapse(doc.id); }}
@@ -426,6 +728,9 @@ export const SidebarPages: React.FC = () => {
                         <ChevronRight className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
                       ) : (
                         <ChevronDown className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                      )}
+                      {bookmark && (
+                        <Bookmark className="h-3 w-3 text-sky-600 dark:text-sky-400 shrink-0" />
                       )}
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">
@@ -470,6 +775,7 @@ export const SidebarPages: React.FC = () => {
                             key={page.id}
                             ref={element => { if (element) thumbnailRefs.current.set(page.id, element); else thumbnailRefs.current.delete(page.id); }}
                             data-page-id={page.id}
+                            aria-selected={page.isHighlighted}
                             aria-label={`${lang === 'fa' ? 'صفحه' : 'Page'} ${globalIdx + 1}`}
                             draggable
                             data-dragging={draggingSet.has(page.id) ? 'true' : undefined}
@@ -482,6 +788,11 @@ export const SidebarPages: React.FC = () => {
                               dragIdsRef.current = {ids,set:new Set(ids)}; setDragIds(ids); clearDropTarget();
                               e.dataTransfer.effectAllowed = 'move';
                               e.dataTransfer.setData('text/plain', 'PrintStudio pages');
+                              try {
+                                e.dataTransfer.setData('application/x-printstudio-pages', JSON.stringify(ids));
+                              } catch {
+                                // Ignore minimal mock DataTransfer objects in tests
+                              }
                             }}
                             onDragOver={e => {
                               if (!dragIdsRef.current) return;
@@ -520,12 +831,21 @@ export const SidebarPages: React.FC = () => {
                                 pageId: page.id,
                               });
                             }}
-                            className={`group relative flex flex-col rounded-xl border p-1.5 transition cursor-pointer ${
+                            className={`group relative flex flex-col select-none rounded-xl border p-1.5 transition cursor-pointer ${
                               page.isHighlighted
                                 ? 'border-sky-500 bg-sky-50 ring-1 ring-sky-500/40 dark:bg-sky-500/10'
                                 : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900/70 dark:hover:border-slate-700'
                             } ${draggingSet.has(page.id) ? 'opacity-50' : !page.selectedForPrint ? 'opacity-45' : ''}`}
                           >
+                            {dragIds.length > 1 && draggingSet.has(page.id) && (
+                              <span
+                                data-drag-group-badge
+                                dir="ltr"
+                                className="pointer-events-none absolute -top-1.5 -end-1.5 z-10 rounded-full bg-sky-600 px-1.5 py-0.5 text-[9px] font-bold text-white shadow tabular-nums"
+                              >
+                                ×{dragIds.length}
+                              </span>
+                            )}
                             {/* Top Row: Checkbox + Global Page Index */}
                             <div className="mb-1 flex items-center justify-between">
                               <button
@@ -616,26 +936,66 @@ export const SidebarPages: React.FC = () => {
               );
             })}
           </div>
-        </>
-      ) : (
-        /* Bookmarks Tab (C2) */
-        <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
-          {bookmarks.map((bm) => (
+      </div>
+
+      {/* Bookmarks Tab (C2): supports clicking to focus AND drag-drop thumbnail transfer */}
+      <div
+        data-bookmarks-panel
+        className={sidebarTab === 'bookmarks' ? 'flex-1 overflow-y-auto p-3 space-y-1.5' : 'hidden'}
+      >
+        {bookmarks.length > 1 && (
+          <div className="mb-1 rounded-lg bg-slate-200/70 px-2.5 py-1 text-[10px] text-slate-600 dark:bg-slate-800/80 dark:text-slate-300">
+            {lang === 'fa'
+              ? 'تامبنیل‌ها را می‌توانید روی هر بوکمارک بکشید و رها کنید تا منتقل شوند.'
+              : 'Drag & drop thumbnails onto any bookmark below to transfer them.'}
+          </div>
+        )}
+        {bookmarks.map((bm) => {
+          const isDropHot = dragOverBookmarkId === bm.id;
+          return (
             <button
               key={bm.id}
               type="button"
-              onClick={() => {
-                highlightPage(bm.targetPageId);
-                setSidebarTab('pages');
+              data-bookmark-id={bm.id}
+              data-bookmark-drop-active={isDropHot ? 'true' : undefined}
+              onDragOver={(e) => {
+                const ids = resolveDraggedIds(e);
+                if (!ids.length) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'move';
+                setDragOverBookmarkId(bm.id);
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-start text-xs text-slate-800 hover:border-sky-400 hover:bg-sky-50/50 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:hover:border-sky-500/40 dark:hover:bg-slate-800/60 cursor-pointer"
+              onDragLeave={(e) => {
+                if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                setDragOverBookmarkId((prev) => (prev === bm.id ? null : prev));
+              }}
+              onDrop={(e) => {
+                const ids = resolveDraggedIds(e);
+                if (!ids.length) return;
+                e.preventDefault();
+                e.stopPropagation();
+                movePagesToBookmark(ids, bm.id);
+                endDrag();
+              }}
+              onClick={() => {
+                if (bm.targetPageId) {
+                  highlightPage(bm.targetPageId);
+                  setSidebarTab('pages');
+                }
+              }}
+              className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-start text-xs transition cursor-pointer ${
+                isDropHot
+                  ? 'border-sky-500 bg-sky-50 text-sky-900 ring-2 ring-sky-400/70 dark:border-sky-400 dark:bg-sky-950/60 dark:text-sky-100'
+                  : 'border-slate-200 bg-white text-slate-800 hover:border-sky-400 hover:bg-sky-50/50 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-200 dark:hover:border-sky-500/40 dark:hover:bg-slate-800/60'
+              }`}
             >
               <div className="flex items-center gap-2 truncate">
                 <Bookmark className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span className="truncate font-semibold">{bm.title}</span>
               </div>
               <div className="flex items-center gap-1 shrink-0">
-                {(bm.itemCount ?? 0) > 1 && (
+                {(bm.itemCount ?? 0) > 0 && (
                   <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:bg-sky-900/50 dark:text-sky-300 tabular-nums">
                     {lang === 'fa'
                       ? `${formatLocalizedNumber(bm.itemCount!, lang)} تصویر`
@@ -647,9 +1007,9 @@ export const SidebarPages: React.FC = () => {
                 </span>
               </div>
             </button>
-          ))}
-        </div>
-      )}
+          );
+        })}
+      </div>
 
       {/* Right-Click Context Menu for Page Operations (A4).
           Every action here works on the whole selection, not on the thumbnail that happened to be
@@ -787,6 +1147,76 @@ export const SidebarPages: React.FC = () => {
               {lang === 'fa' ? 'استخراج صفحات انتخابی به PDF' : 'Extract the selection to PDF'}
             </span>
           </button>
+          {contextTargets.length >= 2 && (
+            <>
+              <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
+              <button
+                type="button"
+                data-context-action="merge-horizontal"
+                disabled={isMergingPages}
+                onClick={() => {
+                  const targets = [...contextTargets];
+                  setContextMenu(null);
+                  void mergePagesAsImage(targets, 'horizontal', {
+                    crossAxisMode: mergeMatchEdge ? 'match-edge' : 'keep-size',
+                    replaceOriginals: !mergeKeepOriginals,
+                  });
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <MergeHorizontalIcon className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                <span>
+                  {lang === 'fa'
+                    ? `ادغام افقی کنار هم (${contextLabel})`
+                    : `Merge horizontally (${contextLabel})`}
+                </span>
+              </button>
+              <button
+                type="button"
+                data-context-action="merge-vertical"
+                disabled={isMergingPages}
+                onClick={() => {
+                  const targets = [...contextTargets];
+                  setContextMenu(null);
+                  void mergePagesAsImage(targets, 'vertical', {
+                    crossAxisMode: mergeMatchEdge ? 'match-edge' : 'keep-size',
+                    replaceOriginals: !mergeKeepOriginals,
+                  });
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <MergeVerticalIcon className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                <span>
+                  {lang === 'fa'
+                    ? `ادغام عمودی زیر هم (${contextLabel})`
+                    : `Merge vertically (${contextLabel})`}
+                </span>
+              </button>
+            </>
+          )}
+          {bookmarks.length > 1 && (
+            <>
+              <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
+              <div className="px-2.5 py-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                {lang === 'fa' ? `انتقال به بوکمارک (${contextLabel})` : `Move to bookmark (${contextLabel})`}
+              </div>
+              {bookmarks.map((bm) => (
+                <button
+                  key={bm.id}
+                  type="button"
+                  data-context-move-bookmark={bm.id}
+                  onClick={() => {
+                    movePagesToBookmark(contextTargets, bm.id);
+                    setContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1 text-slate-700 hover:bg-sky-50 hover:text-sky-800 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Bookmark className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                  <span className="truncate">{bm.title}</span>
+                </button>
+              ))}
+            </>
+          )}
           <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
           <button
             type="button"

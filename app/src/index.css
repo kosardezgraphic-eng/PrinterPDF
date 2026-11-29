@@ -134,10 +134,12 @@
 .psp-properties-dock [data-shape-control-panel],
 .psp-properties-dock [data-watermark-control-panel],
 .psp-properties-dock [data-booklet-control-panel],
+.psp-properties-dock [data-poster-control-panel],
 .psp-tool-panel [data-text-control-panel],
 .psp-tool-panel [data-shape-control-panel],
 .psp-tool-panel [data-watermark-control-panel],
 .psp-tool-panel [data-booklet-control-panel],
+.psp-tool-panel [data-poster-control-panel],
 .psp-tool-panel [data-eraser-control-panel] {
   inline-size: 100%;
   max-inline-size: 100%;

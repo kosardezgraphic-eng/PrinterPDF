@@ -305,6 +305,11 @@ export const App: React.FC = () => {
           state.triggerFitPage();
           return;
         }
+        if (lowerKey === 'g' && e.shiftKey) {
+          e.preventDefault();
+          state.setSnapToGridEnabled(!state.snapToGridEnabled);
+          return;
+        }
         if (lowerKey === 'g' && !e.shiftKey) {
           e.preventDefault();
           state.setShowRulers(!state.showRulers);
@@ -329,9 +334,19 @@ export const App: React.FC = () => {
         }
       }
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (state.selectedOverlayId) {
+        const selectedOverlayList =
+          state.selectedOverlayIds.length > 0
+            ? state.selectedOverlayIds
+            : state.selectedOverlayId
+              ? [state.selectedOverlayId]
+              : [];
+        if (selectedOverlayList.length > 0) {
           e.preventDefault();
-          state.removeOverlay(state.selectedOverlayId);
+          if (selectedOverlayList.length > 1) {
+            state.removeOverlays(selectedOverlayList);
+          } else {
+            state.removeOverlay(selectedOverlayList[0]);
+          }
           return;
         }
         e.preventDefault();

@@ -7,8 +7,8 @@ export type Handle = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
 export interface Rect { x: number; y: number; width: number; height: number }
 
 /** Crop in fractions of the unrotated source dimensions. */
-export function pageCropFractions(page: PageItem): Insets {
-  const crop = page.overrides?.cropBoxMm ?? ZERO_INSETS;
+export function pageCropFractions(page: PageItem, cropBoxOverride?: PagePerPageOverrides['cropBoxMm']): Insets {
+  const crop = cropBoxOverride ?? page.overrides?.cropBoxMm ?? ZERO_INSETS;
   const width = Math.max(page.widthMm, 0.01), height = Math.max(page.heightMm, 0.01);
   return normalizeInsets({ top: crop.top / height, right: crop.right / width, bottom: crop.bottom / height, left: crop.left / width });
 }
@@ -107,9 +107,9 @@ export function panFullCrop(
 
 /** Largest centered rectangle of the requested source-width/source-height ratio inside the existing crop.
  * Returns null when it cannot be represented with the engine's 2% minimum remaining size. */
-export function centeredAspectCrop(page: PageItem, ratio: number): Insets | null {
+export function centeredAspectCrop(page: PageItem, ratio: number, cropBoxOverride?: PagePerPageOverrides['cropBoxMm']): Insets | null {
   if (!Number.isFinite(ratio) || ratio <= 0 || !Number.isFinite(page.widthMm) || !Number.isFinite(page.heightMm) || page.widthMm <= 0 || page.heightMm <= 0) return null;
-  const crop = pageCropFractions(page);
+  const crop = pageCropFractions(page, cropBoxOverride);
   const width = page.widthMm * (1 - crop.left - crop.right);
   const height = page.heightMm * (1 - crop.top - crop.bottom);
   const newWidth = Math.min(width, height * ratio);

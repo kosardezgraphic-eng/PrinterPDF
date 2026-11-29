@@ -13,8 +13,11 @@ import {
   FilePlus2,
   FileSearch,
   FileStack,
+  FlipHorizontal2,
   FolderX,
+  Grid,
   Grid2x2Plus,
+  Grid3x3,
   Hash,
   ImagePlus,
   Layers,
@@ -65,6 +68,8 @@ export const TopToolRibbon: React.FC = () => {
     canvasTool,
     eraseTool,
     snapEnabled,
+    snapToGridEnabled,
+    gridSizeMm,
     smartGuidesEnabled,
     showRulers,
     loupeEnabled,
@@ -87,6 +92,8 @@ export const TopToolRibbon: React.FC = () => {
     setActiveInspectorTool,
     setEraseTool,
     setSnapEnabled,
+    setSnapToGridEnabled,
+    setGridSizeMm,
     setSmartGuidesEnabled,
     setShowRulers,
     setLoupeEnabled,
@@ -96,6 +103,7 @@ export const TopToolRibbon: React.FC = () => {
     addTextOverlay,
     addShapeOverlay,
     addNumberingOverlay,
+    toggleMirrorPrint,
     openPageSetup,
     exportMergedOrImposedPdf,
     openPdfPreviewModal,
@@ -787,9 +795,11 @@ export const TopToolRibbon: React.FC = () => {
                 className={iconTileClass(isToolActive('effects'))}
               >
                 <Sparkles className="h-4 w-4" aria-hidden="true" />
-                {effects.invert && (
+                {(effects.invert || effects.shadowBalance?.enabled) && (
                   <span
-                    className="pointer-events-none absolute -top-0.5 -end-0.5 h-2 w-2 rounded-full bg-fuchsia-500 ring-1 ring-white dark:ring-slate-900"
+                    className={`pointer-events-none absolute -top-0.5 -end-0.5 h-2 w-2 rounded-full ring-1 ring-white dark:ring-slate-900 ${
+                      effects.invert ? 'bg-fuchsia-500' : 'bg-amber-500'
+                    }`}
                     aria-hidden="true"
                   />
                 )}
@@ -825,6 +835,32 @@ export const TopToolRibbon: React.FC = () => {
               <span>{labels.booklet}</span>
             </button>
 
+            <Tooltip
+              label={
+                isFa
+                  ? 'چاپ پوستر (تقسیم برگه بزرگ به چند برگه پازلی)'
+                  : 'Poster tiling (split large pages across multiple sheets)'
+              }
+              side="bottom"
+            >
+              <button
+                type="button"
+                data-ribbon-tool="poster"
+                aria-pressed={
+                  isToolActive('poster') ||
+                  Boolean(layout.poster?.enabled && !layout.booklet?.enabled)
+                }
+                onClick={() => selectTool('poster')}
+                className={labeledMiniButtonClass(
+                  isToolActive('poster') ||
+                    Boolean(layout.poster?.enabled && !layout.booklet?.enabled)
+                )}
+              >
+                <Grid3x3 className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                <span>{labels.poster}</span>
+              </button>
+            </Tooltip>
+
             <Tooltip label={labels.image} side="bottom">
               <button
                 type="button"
@@ -835,6 +871,31 @@ export const TopToolRibbon: React.FC = () => {
               >
                 <ImagePlus className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
                 <span>{labels.image}</span>
+              </button>
+            </Tooltip>
+
+            <Tooltip
+              label={
+                isFa
+                  ? 'چاپ معکوس آینه‌ای (Mirror) — مناسب تی‌شرت، لیوان و ترانسفر حرارتی'
+                  : 'Mirror Print — flip horizontally for T-shirt, mug & heat-transfer printing'
+              }
+              side="bottom"
+            >
+              <button
+                type="button"
+                data-ribbon-tool="mirror-print"
+                aria-pressed={Boolean(layout.mirrorPrint)}
+                title={
+                  isFa
+                    ? 'چاپ معکوس آینه‌ای (Mirror) برای تی‌شرت، لیوان و ترانسفر'
+                    : 'Mirror Print (T-shirt, Mug & Transfer)'
+                }
+                onClick={() => toggleMirrorPrint()}
+                className={labeledMiniButtonClass(Boolean(layout.mirrorPrint))}
+              >
+                <FlipHorizontal2 className="h-3.5 w-3.5 text-fuchsia-600 dark:text-fuchsia-400" aria-hidden="true" />
+                <span>{isFa ? 'آینه‌ای' : 'Mirror'}</span>
               </button>
             </Tooltip>
           </div>
@@ -888,6 +949,41 @@ export const TopToolRibbon: React.FC = () => {
                 <span>{labels.rulers}</span>
               </button>
             </Tooltip>
+
+            <div className="flex items-center gap-0.5">
+              <Tooltip
+                label={isFa ? 'فعال/غیرفعال کردن چسبندگی به شبکه (Grid)' : 'Toggle Snap to Grid'}
+                shortcut="Ctrl+Shift+G"
+                side="bottom"
+              >
+                <button
+                  type="button"
+                  data-snap-grid-toggle
+                  aria-pressed={snapToGridEnabled}
+                  title={isFa ? 'چسبندگی به شبکه (Ctrl+Shift+G)' : 'Snap to Grid (Ctrl+Shift+G)'}
+                  onClick={() => setSnapToGridEnabled(!snapToGridEnabled)}
+                  className={labeledMiniButtonClass(snapToGridEnabled)}
+                >
+                  <Grid className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                  <span>{labels.snapToGrid}</span>
+                </button>
+              </Tooltip>
+
+              <select
+                data-grid-size-select
+                aria-label={isFa ? 'فاصله خطوط شبکه' : 'Grid spacing'}
+                title={isFa ? 'فاصله خطوط شبکه (میلی‌متر)' : 'Grid spacing (mm)'}
+                value={gridSizeMm}
+                onChange={(e) => setGridSizeMm(Number(e.target.value))}
+                className="h-7 rounded-md border border-slate-200 bg-slate-50 px-1 text-[10px] font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer tabular-nums"
+              >
+                {[2, 5, 10, 20].map((size) => (
+                  <option key={size} value={size}>
+                    {size}mm
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
 

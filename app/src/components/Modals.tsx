@@ -53,6 +53,7 @@ export const ModalsAndToasts: React.FC = () => {
     showOnboardingTour,
     showShortcutsModal,
     quickPrintCopies,
+    quickPrintCollate,
     pendingDuplexPrint,
     printProgress,
     pdfPreviewModal,
@@ -61,6 +62,7 @@ export const ModalsAndToasts: React.FC = () => {
     selectPrinter,
     updateLayout,
     updatePrinterProfile,
+    setQuickPrintCollate,
     openPrinterPreferences,
     submitPrintJob,
     confirmDuplexPrint,
@@ -127,6 +129,7 @@ export const ModalsAndToasts: React.FC = () => {
   const [fold, setFold] = useState('None');
   const [outputBin, setOutputBin] = useState('');
   const [borderless, setBorderless] = useState(false);
+  const [mirrorPrint, setMirrorPrint] = useState(Boolean(layout.mirrorPrint));
 
   // Split / Make Array local state
   const [splitN, setSplitN] = useState(2);
@@ -163,7 +166,9 @@ export const ModalsAndToasts: React.FC = () => {
   React.useEffect(() => {
     if (!showPrintModal) return;
     setCopies(quickPrintCopies);
+    setMirrorPrint(Boolean(layout.mirrorPrint));
     if (!selectedPrinter) {
+      setCollate(quickPrintCollate);
       setDuplexMode(layout.duplexMode);
       setOrientation(layout.orientation);
       setSelectedPaperName(layout.paperSize);
@@ -173,7 +178,7 @@ export const ModalsAndToasts: React.FC = () => {
     const c = selectedPrinter.capabilities;
     setTray(prof.tray || c.supportedTrays[0] || 'Auto Select');
     setDpi(prof.dpi || c.supportedDpi[0] || 600);
-    setCollate(prof.collate ?? true);
+    setCollate(prof.collate ?? quickPrintCollate ?? true);
     setMediaType(prof.mediaType || c.supportedMediaTypes[0] || 'Plain Paper');
     setQuality(prof.quality || 'normal');
     setDuplexMode(prof.duplexMode ?? layout.duplexMode);
@@ -570,40 +575,82 @@ export const ModalsAndToasts: React.FC = () => {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="mb-1 block text-slate-600 dark:text-slate-400">
-                      {isFa ? `تعداد کپی (حداکثر ${maxCopies}):` : `Copies (Max ${maxCopies}):`}
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={maxCopies}
-                      value={copies}
-                      onChange={(e) =>
-                        setCopies(Math.max(1, Math.min(maxCopies, Number(e.target.value) || 1)))
-                      }
-                      className={`${fieldCls} tabular-nums`}
-                    />
-                  </div>
-                  <div className="flex items-end pb-2">
-                    <label className="flex items-center gap-2 cursor-pointer">
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-slate-600 dark:text-slate-400">
+                        {isFa ? `تعداد کپی (حداکثر ${maxCopies}):` : `Copies (Max ${maxCopies}):`}
+                      </label>
                       <input
-                        type="checkbox"
-                        aria-label={isFa ? 'مرتب‌سازی دسته‌ها (Collate)' : 'Collate'}
-                        checked={collate}
-                        disabled={caps?.supportsCollate === false}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setCollate(checked);
-                          if (selectedPrinter) {
-                            void updatePrinterProfile(selectedPrinter.name, { collate: checked });
-                          }
-                        }}
-                        className="accent-sky-600"
+                        type="number"
+                        min={1}
+                        max={maxCopies}
+                        value={copies}
+                        onChange={(e) =>
+                          setCopies(Math.max(1, Math.min(maxCopies, Number(e.target.value) || 1)))
+                        }
+                        className={`${fieldCls} tabular-nums`}
                       />
-                      <span>{isFa ? 'مرتب‌سازی دسته‌ها (Collate)' : 'Collate'}</span>
-                    </label>
+                    </div>
+                    <div className="flex items-end pb-2">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          aria-label={isFa ? 'مرتب‌سازی دسته‌ها (Collate)' : 'Collate'}
+                          checked={collate}
+                          disabled={caps?.supportsCollate === false}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setCollate(checked);
+                            setQuickPrintCollate(checked);
+                            if (selectedPrinter) {
+                              void updatePrinterProfile(selectedPrinter.name, { collate: checked });
+                            }
+                          }}
+                          className="accent-sky-600"
+                        />
+                        <span>{isFa ? 'مرتب‌سازی دسته‌ها (Collate)' : 'Collate'}</span>
+                      </label>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {([
+                      {
+                        mode: 'collated' as const,
+                        value: true,
+                        title: isFa ? 'مرتب (1·2·3 · 1·2·3)' : 'Collated (1·2·3 · 1·2·3)',
+                      },
+                      {
+                        mode: 'uncollated' as const,
+                        value: false,
+                        title: isFa ? 'بدون مرتب‌سازی (1·1 · 2·2)' : 'Uncollated (1·1 · 2·2)',
+                      },
+                    ]).map((opt) => {
+                      const active = collate === opt.value;
+                      return (
+                        <button
+                          key={opt.mode}
+                          type="button"
+                          data-print-collate-mode={opt.mode}
+                          disabled={caps?.supportsCollate === false}
+                          aria-pressed={active}
+                          onClick={() => {
+                            setCollate(opt.value);
+                            setQuickPrintCollate(opt.value);
+                            if (selectedPrinter) {
+                              void updatePrinterProfile(selectedPrinter.name, { collate: opt.value });
+                            }
+                          }}
+                          className={`rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition-colors disabled:opacity-40 cursor-pointer ${
+                            active
+                              ? 'border-sky-500 bg-sky-50 text-sky-700 dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
+                              : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          {opt.title}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -927,6 +974,25 @@ export const ModalsAndToasts: React.FC = () => {
                       />
                       <span>{isFa ? 'چاپ از آخر به اول (Reverse)' : 'Reverse Order'}</span>
                     </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-print-mirror-toggle
+                        aria-label={isFa ? 'چاپ معکوس آینه‌ای (Mirror)' : 'Mirror Print'}
+                        checked={mirrorPrint}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setMirrorPrint(checked);
+                          updateLayout({ mirrorPrint: checked });
+                        }}
+                        className="accent-fuchsia-600"
+                      />
+                      <span>
+                        {isFa
+                          ? 'چاپ معکوس آینه‌ای (Mirror — تی‌شرت و ترانسفر)'
+                          : 'Mirror Print (T-shirt / Mug / Transfer)'}
+                      </span>
+                    </label>
                     {caps?.supportsBorderless && (
                       <label className="flex items-center gap-2 cursor-pointer">
                         <input
@@ -960,8 +1026,16 @@ export const ModalsAndToasts: React.FC = () => {
                     • {isFa ? 'تعداد برگ فیزیکی در هر سری:' : 'Sheets per copy:'}{' '}
                     <b>{summary.totalPhysicalSheets}</b> × {copies} ={' '}
                     <b>{summary.totalPhysicalSheets * copies}</b>{' '}
-                    {isFa ? 'برگ' : 'sheets'}
+                    {isFa ? 'برگ' : 'sheets'} •{' '}
+                    {collate
+                      ? (isFa ? 'مرتب (1·2·3)' : 'Collated (1·2·3)')
+                      : (isFa ? 'سری‌چین (1·1·2)' : 'Uncollated (1·1·2)')}
                   </div>
+                  {mirrorPrint && (
+                    <div className="font-bold text-fuchsia-700 dark:text-fuchsia-300">
+                      • {isFa ? 'چاپ معکوس آینه‌ای (Mirror) فعال است — مناسب ترانسفر و سابلیمیشن' : 'Mirror Print Active (Horizontal Reflection)'}
+                    </div>
+                  )}
                   {effects.invert && (
                     <div className="font-bold text-fuchsia-700 dark:text-fuchsia-300">
                       • {isFa ? 'افکت معکوس رنگ (Invert) فعال است' : 'Invert Colors Active'}
@@ -1014,6 +1088,7 @@ export const ModalsAndToasts: React.FC = () => {
                     fold,
                     outputBin: outputBin || undefined,
                     borderless,
+                    mirrorPrint,
                   });
                 }}
                 className="flex items-center gap-2 rounded-xl bg-sky-600 px-5 py-2 text-xs font-bold text-white hover:bg-sky-500 cursor-pointer"
