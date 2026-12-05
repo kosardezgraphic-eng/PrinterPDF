@@ -483,10 +483,27 @@ describe('Deferred full-image Crop mode and Perspective Crop UI', () => {
     const importedState = useAppStore.getState();
     expect(importedState.pages).toHaveLength(1);
     const importedPage = importedState.pages[0];
-    expect(importedPage.overrides?.detectedBoundaries).toBeDefined();
-    expect(importedPage.overrides!.detectedBoundaries!.confidence).toBeGreaterThan(0.5);
+    // Lazy detection: default import skips boundary/skew scanning until 4-corner tool is entered
+    expect(importedPage.overrides?.detectedBoundaries).toBeUndefined();
+    expect(importedPage.overrides?.deskewInfo).toBeUndefined();
 
-    // 1) Standard Crop tool exposes detected scan polygon + Snap to Scan Bounds + Edit 4 Corners
+    // 1) Entering 4-corner perspective-crop lazily triggers boundary detection & draft corners
+    const perspBtn = container.querySelector<HTMLButtonElement>('[data-ribbon-tool="perspective-crop"]')!;
+    await act(async () => {
+      perspBtn.click();
+      const deadline = Date.now() + 2500;
+      while (Date.now() < deadline) {
+        const s = useAppStore.getState();
+        if (s.pages[0]?.overrides?.detectedBoundaries && s.perspectiveDrafts[importedPage.id]) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    });
+
+    const detectedPage = useAppStore.getState().pages[0];
+    expect(detectedPage.overrides?.detectedBoundaries).toBeDefined();
+    expect(detectedPage.overrides!.detectedBoundaries!.confidence).toBeGreaterThan(0.5);
+
+    // 2) Switching to Standard Crop now exposes detected scan polygon + Snap to Scan Bounds
     const cropBtn = container.querySelector<HTMLButtonElement>('[data-ribbon-tool="crop"]')!;
     act(() => cropBtn.click());
     expect(container.querySelector('[data-crop-overlay]')?.getAttribute('data-has-detected-boundaries')).toBe('true');
@@ -497,13 +514,15 @@ describe('Deferred full-image Crop mode and Perspective Crop UI', () => {
     act(() => snapBtn.click());
     const snappedCrop = useAppStore.getState().cropDrafts[importedPage.id];
     expect(snappedCrop).toBeDefined();
-    expect(snappedCrop.left).toBeCloseTo(importedPage.overrides!.detectedBoundaries!.bounds.left, 3);
-    expect(snappedCrop.top).toBeCloseTo(importedPage.overrides!.detectedBoundaries!.bounds.top, 3);
+    expect(snappedCrop.left).toBeCloseTo(detectedPage.overrides!.detectedBoundaries!.bounds.left, 3);
+    expect(snappedCrop.top).toBeCloseTo(detectedPage.overrides!.detectedBoundaries!.bounds.top, 3);
 
-    // 2) Switch to 4-Corner editing: detected coordinates populate immediately as draggable handles
+    // 3) Switch back to 4-Corner editing: detected coordinates populate immediately as draggable handles
     const editCornersBtn = container.querySelector<HTMLButtonElement>('[data-crop-to-perspective]')!;
     expect(editCornersBtn).not.toBeNull();
-    act(() => editCornersBtn.click());
+    await act(async () => {
+      editCornersBtn.click();
+    });
 
     expect(useAppStore.getState().canvasTool).toBe('perspective-crop');
     expect(container.querySelector('[data-perspective-detected-badge]')).not.toBeNull();

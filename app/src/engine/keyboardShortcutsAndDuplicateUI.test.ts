@@ -267,4 +267,65 @@ describe('Duplicate page custom count & keyboard shortcuts UI', () => {
     expect(useAppStore.getState().overlays).toHaveLength(0);
     selectEl.remove();
   });
+
+  it('handles Ctrl+Z (Undo) and Ctrl+Y / Ctrl+Shift+Z (Redo) in English/Persian keyboard layouts and when sliders or selects hold focus', () => {
+    // Create an undoable page change
+    act(() => {
+      useAppStore.getState().duplicatePages(['p1']);
+    });
+    expect(useAppStore.getState().pages).toHaveLength(3);
+    expect(useAppStore.getState().canUndo).toBe(true);
+
+    // Undo via Ctrl+Z while a <select> has focus and OS layout sends Persian 'ظ' + code 'KeyZ'
+    const selectEl = document.createElement('select');
+    host.appendChild(selectEl);
+    act(() => {
+      selectEl.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ظ', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    expect(useAppStore.getState().pages).toHaveLength(2);
+    expect(useAppStore.getState().canRedo).toBe(true);
+
+    // Redo via Ctrl+Y while a range slider <input type="range"> has focus and OS layout sends Persian 'غ' + code 'KeyY'
+    const rangeInput = document.createElement('input');
+    rangeInput.type = 'range';
+    host.appendChild(rangeInput);
+    act(() => {
+      rangeInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'غ', code: 'KeyY', ctrlKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    expect(useAppStore.getState().pages).toHaveLength(3);
+
+    // Undo via lowercase 'z' and Redo via Ctrl+Shift+Z
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    expect(useAppStore.getState().pages).toHaveLength(2);
+
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Z', code: 'KeyZ', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    expect(useAppStore.getState().pages).toHaveLength(3);
+
+    // Text inputs still keep native Ctrl+Z behavior (do not trigger workspace undo)
+    const textInput = document.createElement('input');
+    textInput.type = 'text';
+    host.appendChild(textInput);
+    act(() => {
+      textInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', ctrlKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    expect(useAppStore.getState().pages).toHaveLength(3);
+
+    selectEl.remove();
+    rangeInput.remove();
+    textInput.remove();
+  });
 });

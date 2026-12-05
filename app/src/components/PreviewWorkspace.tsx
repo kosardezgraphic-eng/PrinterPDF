@@ -29,15 +29,16 @@ import { LayoutGuides, MeasurementTool } from './SheetTools';
 import { RulerGuideProvider, SheetRuler, GuidePaperRef, UserGuideLines } from './RulerGuides';
 import { SmartGuideProvider } from './SmartGuidesOverlay';
 import { TextOverlayLayer } from './TextOverlayLayer';
+import { GlobalScopeBar } from './GlobalScopeBar';
 import { hasImageTransfer, routeDroppedFiles } from '../engine/imageImport';
-import { ACCEPTED_DOCUMENT_INPUT_ACCEPT } from '../engine/universalImageDecoder';
+import { ACCEPTED_DOCUMENT_INPUT_ACCEPT } from '../engine/pdfHelpers';
 import {
   DEFAULT_PERSPECTIVE_QUAD,
   isConvexQuad,
   isDefaultPerspectiveQuad,
   PERSPECTIVE_ASPECT_OPTIONS,
   type PerspectiveAspectPreset,
-} from '../engine/perspectiveCrop';
+} from '../engine/perspectiveMath';
 import { AspectCropControls } from './AspectCropControls';
 import { t } from '../i18n/translations';
 import {
@@ -1795,45 +1796,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 </select>
               </label>
             )}
-            <label className="flex items-center gap-1 text-slate-600 dark:text-slate-300">
-              <span>{lang === 'fa' ? 'اعمال روی:' : 'Apply to:'}</span>
-              <select
-                data-edit-scope-select
-                value={editScope}
-                onChange={(e) => setEditScope(e.target.value as PageEditScope)}
-                className="rounded border border-slate-300 bg-white px-1.5 py-0.5 text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-              >
-                <option value="current">
-                  {layout.placementMode === 'step-and-repeat'
-                    ? (lang === 'fa' ? 'فقط همین سلول (جداگانه در تکرار)' : 'This cell only (independent)')
-                    : (lang === 'fa' ? 'فقط همین خانه' : 'This cell only')}
-                </option>
-                <option value="selected">{lang === 'fa' ? 'فقط انتخاب‌شده‌های سایدبار' : 'Selected thumbnails'}</option>
-                <option value="all">{lang === 'fa' ? 'اعمال روی همه' : 'Apply to all'}</option>
-              </select>
-            </label>
-            {layout.placementMode === 'step-and-repeat' && (
-              <button
-                type="button"
-                data-step-repeat-cell-toggle
-                aria-pressed={editScope === 'current'}
-                title={
-                  lang === 'fa'
-                    ? 'تغییر سریع بین ویرایش جداگانه هر سلول یا اعمال هم‌زمان روی تمام سلول‌های تکرارشده'
-                    : 'Toggle between independent single-cell editing vs all repeated cells'
-                }
-                onClick={() => setEditScope(editScope === 'current' ? 'selected' : 'current')}
-                className={`rounded border px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer transition-colors ${
-                  editScope === 'current'
-                    ? 'border-indigo-500 bg-indigo-50 text-indigo-800 dark:border-indigo-500/60 dark:bg-indigo-950/50 dark:text-indigo-200'
-                    : 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-950/50 dark:text-amber-200'
-                }`}
-              >
-                {editScope === 'current'
-                  ? (lang === 'fa' ? 'حالت تکرار: تکی روی همین سلول' : 'Repeat: This cell only')
-                  : (lang === 'fa' ? 'حالت تکرار: تمام سلول‌ها' : 'Repeat: All cells')}
-              </button>
-            )}
+            <GlobalScopeBar variant="toolbar" />
 
             {canvasTool === 'move' && !previewOnlyPage && (() => {
               const activeSheet = sheets[safeSheetIdx];
@@ -2066,7 +2029,15 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                         type="button"
                         data-manual-deskew
                         disabled={!!previewOnlyPage || isDeskewing}
-                        onClick={() => void deskewPages([cropTargetPage.id])}
+                        onClick={() => {
+                          const targetIds =
+                            editScope === 'all'
+                              ? pages.map((p) => p.id)
+                              : editScope === 'selected'
+                                ? pages.filter((p) => p.isHighlighted).map((p) => p.id)
+                                : [cropTargetPage.id];
+                          void deskewPages(targetIds.length ? targetIds : [cropTargetPage.id]);
+                        }}
                         className="rounded border border-teal-400/70 bg-teal-50 px-2 py-0.5 font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-45 dark:border-teal-600/60 dark:bg-teal-950/60 dark:text-teal-200 dark:hover:bg-teal-900/60 cursor-pointer"
                       >
                         {isDeskewing
@@ -2100,7 +2071,9 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                         void autoBalanceShadowLighting(
                           isPerCellCrop && cropTargetCell?.occurrenceKey
                             ? { pageId: cropTargetPage.id, occurrenceKey: cropTargetCell.occurrenceKey }
-                            : { pageId: cropTargetPage.id, perPage: pages.length > 1 }
+                            : editScope === 'all'
+                              ? { pageId: cropTargetPage.id, perPage: false }
+                              : { pageId: cropTargetPage.id, perPage: pages.length > 1 || editScope === 'selected' }
                         )
                       }
                       className="rounded border border-amber-400/70 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-600/60 dark:bg-amber-950/60 dark:text-amber-200 cursor-pointer"
@@ -2189,7 +2162,15 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                         type="button"
                         data-manual-deskew
                         disabled={!!previewOnlyPage || isDeskewing || isApplyingPerspectiveCrop}
-                        onClick={() => void deskewPages([targetPage.id])}
+                        onClick={() => {
+                          const targetIds =
+                            editScope === 'all'
+                              ? pages.map((p) => p.id)
+                              : editScope === 'selected'
+                                ? pages.filter((p) => p.isHighlighted).map((p) => p.id)
+                                : [targetPage.id];
+                          void deskewPages(targetIds.length ? targetIds : [targetPage.id]);
+                        }}
                         className="rounded border border-teal-400/70 bg-teal-50 px-2 py-0.5 font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-45 dark:border-teal-600/60 dark:bg-teal-950/60 dark:text-teal-200 dark:hover:bg-teal-900/60 cursor-pointer"
                       >
                         {isDeskewing
@@ -2206,7 +2187,13 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                     <button
                       type="button"
                       data-scan-shadow-balance
-                      onClick={() => void autoBalanceShadowLighting({ pageId: targetPage.id })}
+                      onClick={() =>
+                        void autoBalanceShadowLighting(
+                          editScope === 'all'
+                            ? { pageId: targetPage.id, perPage: false }
+                            : { pageId: targetPage.id, perPage: pages.length > 1 || editScope === 'selected' }
+                        )
+                      }
                       className="rounded border border-amber-400/70 bg-amber-50 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 hover:bg-amber-100 dark:border-amber-600/60 dark:bg-amber-950/60 dark:text-amber-200 cursor-pointer"
                     >
                       {lang === 'fa' ? 'حذف سایه و تعادل نور' : 'Balance Shadow'}
@@ -2347,17 +2334,26 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
               type="button"
               aria-label={lang === 'fa' ? 'بازنشانی برش و اندازه' : 'Reset crop and size'}
               title={lang === 'fa' ? 'بازنشانی برش و اندازه' : 'Reset crop and size'}
-              disabled={!!previewOnlyPage || !pages.some((page) => page.isHighlighted)}
+              disabled={
+                !!previewOnlyPage ||
+                (editScope === 'all' ? pages.length === 0 : !pages.some((page) => page.isHighlighted))
+              }
               onClick={() => {
                 const page =
                   pages.find((item) => item.id === currentEditPageId && item.isHighlighted) ??
-                  pages.find((item) => item.isHighlighted);
+                  pages.find((item) => item.isHighlighted) ??
+                  (editScope === 'all' ? pages[0] : undefined);
                 if (!page) return;
                 if (editScope === 'current') {
-                  const cell =
-                    sheets[safeSheetIdx]?.cells.find((item) => item.page?.id === page.id && item.occurrenceKey === currentOccurrenceKey) ??
-                    sheets[safeSheetIdx]?.cells.find((item) => item.page?.id === page.id);
-                  if (cell?.occurrenceKey) resetCellGeometry(page.id, cell.occurrenceKey);
+                  if (layout.placementMode === 'step-and-repeat') {
+                    const cell =
+                      sheets[safeSheetIdx]?.cells.find(
+                        (item) => item.page?.id === page.id && item.occurrenceKey === currentOccurrenceKey
+                      ) ?? sheets[safeSheetIdx]?.cells.find((item) => item.page?.id === page.id);
+                    if (cell?.occurrenceKey) resetCellGeometry(page.id, cell.occurrenceKey);
+                  } else {
+                    applyPageGeometry(page.id, 'current', { kind: 'reset' });
+                  }
                 } else {
                   applyPageGeometry(page.id, editScope, { kind: 'reset' });
                 }

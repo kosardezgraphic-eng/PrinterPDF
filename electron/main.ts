@@ -205,9 +205,12 @@ async function createMainWindow(): Promise<void> {
   const userDataDir = app.getPath('userData');
   sessionStore = new SessionStore(userDataDir);
   virtualPrinterManager = new VirtualPrinterManager(sessionStore, userDataDir);
-  await virtualPrinterManager.startWatching((payload) => {
-    sendVirtualPrinterJob(payload);
-  });
+  // Start spool watcher and printer sidecar in parallel without blocking BrowserWindow creation or UI load.
+  void virtualPrinterManager
+    .startWatching((payload) => {
+      sendVirtualPrinterJob(payload);
+    })
+    .catch(() => undefined);
   sidecar.startSidecar(process.resourcesPath);
 
   // Enforce strict Content Security Policy header

@@ -304,10 +304,11 @@ describe('Selected-thumbnail-first scoping, independent step-and-repeat cells, a
       );
     });
 
-    // Quick toggle for step-and-repeat is visible and active in single-cell mode
-    const toggleBtn = host.querySelector<HTMLButtonElement>('[data-step-repeat-cell-toggle]');
-    expect(toggleBtn).toBeTruthy();
-    expect(toggleBtn?.getAttribute('aria-pressed')).toBe('true');
+    // GlobalScopeBar in PreviewWorkspace toolbar is active in single-cell ('current') mode
+    const scopeBar = host.querySelector('[data-global-scope-bar]');
+    expect(scopeBar).toBeTruthy();
+    expect(scopeBar?.getAttribute('data-active-scope')).toBe('current');
+    expect(scopeBar?.querySelector('[data-scope-option="current"]')?.getAttribute('aria-checked')).toBe('true');
 
     // Click the 2nd repeated cell on canvas -> sets activeOccurrenceKey to 2nd cell
     const repeatedNodes = host.querySelectorAll('[data-canvas-page-id="p1"]');
@@ -365,9 +366,9 @@ describe('Selected-thumbnail-first scoping, independent step-and-repeat cells, a
     // Cell 2 (x=100..200): cropped to red half AND inverted -> Cyan (0, 255, 255)!
     expect(pixelRgb(rendered, 150, 50)).toEqual([0, 255, 255]);
 
-    // Switching quick toggle to All Cells & toggling Invert turns Invert on for all repeats via page override
+    // Switching GlobalScopeBar to Selected affects all repeats via page override
     await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-step-repeat-cell-toggle]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-global-scope-bar] [data-scope-option="selected"]')!.click();
     });
     expect(useAppStore.getState().editScope).toBe('selected');
 
@@ -490,5 +491,91 @@ describe('Selected-thumbnail-first scoping, independent step-and-repeat cells, a
     after = useAppStore.getState();
     expect(after.pages.find((p) => p.id === 'p1')?.bookmarkId).toBe('bm-2');
     expect(after.bookmarks.find((b) => b.id === 'bm-2')?.itemCount).toBe(4);
+  });
+
+  it('keeps duplicated/array/blank pages inside the same group without splitting and allows dragging between groups in Pages tab', async () => {
+    const d1 = makeDoc('d1');
+    const d2 = makeDoc('d2');
+    const p1 = makePage('p1', 'd1', true, 'bm-1');
+    const p2 = makePage('p2', 'd2', false, 'bm-2');
+    const bookmarks: BookmarkItem[] = [
+      {
+        id: 'bm-1',
+        documentId: 'd1',
+        documentIds: ['d1'],
+        pageIds: ['p1'],
+        title: 'Group 1',
+        level: 0,
+        pageIndex: 0,
+        targetPageId: 'p1',
+        itemCount: 1,
+      },
+      {
+        id: 'bm-2',
+        documentId: 'd2',
+        documentIds: ['d2'],
+        pageIds: ['p2'],
+        title: 'Group 2',
+        level: 0,
+        pageIndex: 1,
+        targetPageId: 'p2',
+        itemCount: 1,
+      },
+    ];
+
+    useAppStore.setState({
+      documents: [d1, d2],
+      pages: [p1, p2],
+      bookmarks,
+      sidebarTab: 'pages',
+      settings: { ...DEFAULT_SETTINGS, language: 'fa' },
+      layout: { ...DEFAULT_LAYOUT },
+    });
+
+    await act(async () => {
+      root.render(React.createElement(SidebarPages));
+    });
+
+    // Duplicating or making an array must keep ALL copies in bm-1 (still 2 document groups total, NOT 3)
+    act(() => {
+      useAppStore.getState().makePagesArray(['p1'], 3);
+    });
+    expect(host.querySelectorAll('[data-document-group]')).toHaveLength(2);
+    const bm1Group = host.querySelector<HTMLElement>('[data-document-group="bm-1"]')!;
+    expect(bm1Group.querySelectorAll('[data-page-id]')).toHaveLength(3);
+
+    // Group + duplicate button adds another copy inside the same group
+    const dupLastBtn = bm1Group.querySelector<HTMLButtonElement>('[data-group-duplicate-last]')!;
+    expect(dupLastBtn).toBeTruthy();
+    await act(async () => {
+      dupLastBtn.click();
+    });
+    expect(bm1Group.querySelectorAll('[data-page-id]')).toHaveLength(4);
+    expect(host.querySelectorAll('[data-document-group]')).toHaveLength(2);
+
+    // Highlight p1 and drag it directly onto bm-2 group container in Pages tab
+    const storePayload: Record<string, string> = {};
+    const transfer = {
+      effectAllowed: 'none',
+      dropEffect: 'none',
+      setData: (type: string, val: string) => {
+        storePayload[type] = val;
+      },
+      getData: (type: string) => storePayload[type] ?? '',
+    };
+    const cardP1 = bm1Group.querySelector<HTMLElement>('[data-page-id="p1"]')!;
+    await act(async () => {
+      cardP1.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    dispatchDrag(cardP1, 'dragstart', transfer);
+
+    const bm2Group = host.querySelector<HTMLElement>('[data-document-group="bm-2"]')!;
+    dispatchDrag(bm2Group, 'dragover', transfer);
+    expect(bm2Group.getAttribute('data-group-drop-active')).toBe('true');
+    dispatchDrag(bm2Group, 'drop', transfer);
+
+    expect(useAppStore.getState().pages.find((p) => p.id === 'p1')?.bookmarkId).toBe('bm-2');
+    expect(host.querySelector('[data-document-group="bm-1"]')!.querySelectorAll('[data-page-id]')).toHaveLength(3);
+    expect(host.querySelector('[data-document-group="bm-2"]')!.querySelectorAll('[data-page-id]')).toHaveLength(2);
   });
 });

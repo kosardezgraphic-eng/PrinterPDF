@@ -11,7 +11,7 @@ import type {
 } from '@shared/models';
 import { getDefaultPageNumberSettings, getDefaultWatermarkSettings } from './watermarkEngine';
 import { computeImpositionSheets, stripTrailingEmptyDuplexSides } from './layoutEngine';
-import { parsePageRangeText } from './pdfService';
+import { parsePageRangeText } from './pdfHelpers';
 
 export function nUpToRowsCols(nUp: number): { rows: number; cols: number } {
   const safe = Math.max(1, Math.round(nUp || 1));

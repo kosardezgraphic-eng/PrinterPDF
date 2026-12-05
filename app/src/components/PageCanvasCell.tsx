@@ -30,7 +30,7 @@ import {
   sourcePointToDisplay,
   type PerspectiveCornerKey,
   type PerspectiveQuad,
-} from '../engine/perspectiveCrop';
+} from '../engine/perspectiveMath';
 import { PageContentImage, pageImageStyle } from './PageContentImage';
 import { CrispPageCanvas, useCrispPageFrame } from './CrispPageCanvas';
 import { useSmartGuides } from './SmartGuidesOverlay';

@@ -50,8 +50,7 @@ import {
   resolveLithoPlateSizeMm,
   type SeparationBuffers,
 } from '../engine/lithographyColor';
-import { renderPdfPageToRgba } from '../engine/lithographyPreflight';
-import { ACCEPTED_DOCUMENT_INPUT_ACCEPT } from '../engine/universalImageDecoder';
+import { ACCEPTED_DOCUMENT_INPUT_ACCEPT } from '../engine/pdfHelpers';
 import { formatShamsiDate, toPersianDigits } from '../i18n/shamsi';
 import type {
   LithoExportDpi,
@@ -287,7 +286,10 @@ export const LithographyWorkspace: React.FC = () => {
     let cancelled = false;
     setRenderingPage(true);
 
-    void renderPdfPageToRgba(activeBytes, lithoSelectedPageNumber, 960)
+    void import('../engine/lithographyPreflight')
+      .then(({ renderPdfPageToRgba }) =>
+        renderPdfPageToRgba(activeBytes, lithoSelectedPageNumber, 960)
+      )
       .then((res) => {
         if (cancelled) return;
         if (res) {

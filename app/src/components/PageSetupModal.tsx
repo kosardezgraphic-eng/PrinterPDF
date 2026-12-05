@@ -2,10 +2,12 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowLeftRight,
   BookOpen,
+  CheckCircle2,
   FileText,
   Layers,
   RotateCcw,
   SlidersHorizontal,
+  Sparkles,
   X,
 } from 'lucide-react';
 import {
@@ -31,6 +33,11 @@ import {
   getSheetDimensionsMm,
 } from '../engine/layoutEngine';
 import { clampMarginsToMin, resolvePrinterMinMargins } from '../engine/sheetInteraction';
+import {
+  detectPdfPaperRecommendation,
+  findDriverPaperOptionForPreset,
+  isPrintConfigMatchingRecommendation,
+} from '../engine/paperSizeRecommendation';
 
 const DEFAULT_BOOKLET: BookletSettings = {
   enabled: false,
@@ -46,6 +53,8 @@ const DEFAULT_BOOKLET: BookletSettings = {
 export const PageSetupModal: React.FC = () => {
   const showPageSetupModal = useAppStore((s) => s.showPageSetupModal);
   const pageSetupInitialTab = useAppStore((s) => s.pageSetupInitialTab);
+  const documents = useAppStore((s) => s.documents);
+  const pages = useAppStore((s) => s.pages);
   const layout = useAppStore((s) => s.layout);
   const settings = useAppStore((s) => s.settings);
   const printers = useAppStore((s) => s.printers);
@@ -114,6 +123,33 @@ export const PageSetupModal: React.FC = () => {
     hardwareAvailable,
   });
   const dims = getSheetDimensionsMm(draft);
+  const pdfRecommendation = detectPdfPaperRecommendation(documents, pages);
+  const effectiveDraftOrientation: PageOrientation = booklet.enabled ? 'landscape' : draft.orientation;
+  const isPdfPaperMatched = pdfRecommendation
+    ? isPrintConfigMatchingRecommendation(
+        {
+          paperSize: draft.paperSize,
+          widthMm: draft.paperSize === 'Custom' ? draft.customWidthMm : undefined,
+          heightMm: draft.paperSize === 'Custom' ? draft.customHeightMm : undefined,
+          orientation: effectiveDraftOrientation,
+        },
+        pdfRecommendation
+      )
+    : false;
+
+  const applyRecommendedPaperToDraft = () => {
+    if (!pdfRecommendation) return;
+    const matched = findDriverPaperOptionForPreset(pdfRecommendation.paperSize, driverPaperOptions);
+    const std = STANDARD_PAPER_SIZES[pdfRecommendation.paperSize];
+    setSelectedDriverPaperName(matched?.name ?? pdfRecommendation.paperSize);
+    setDraft((prev) => ({
+      ...prev,
+      paperSize: matched?.id ?? pdfRecommendation.paperSize,
+      customWidthMm: matched ? Math.min(matched.widthMm, matched.heightMm) : std.widthMm,
+      customHeightMm: matched ? Math.max(matched.widthMm, matched.heightMm) : std.heightMm,
+      orientation: booklet.enabled ? prev.orientation : pdfRecommendation.orientation,
+    }));
+  };
 
   const updateDraftMargin = (side: 'top' | 'right' | 'bottom' | 'left', rawVal: number) => {
     const minSide = Math.max(0, minMargins?.[side] ?? 0);
@@ -803,6 +839,68 @@ export const PageSetupModal: React.FC = () => {
                           className={inputClass}
                         />
                       </label>
+                    </div>
+                  )}
+
+                  {pdfRecommendation && (
+                    <div
+                      data-pdf-paper-recommendation
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-[11px] ${
+                        isPdfPaperMatched
+                          ? 'border-emerald-300/70 bg-emerald-50/70 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-200'
+                          : 'border-sky-300 bg-sky-50/80 text-sky-950 dark:border-sky-500/40 dark:bg-sky-950/35 dark:text-sky-100'
+                      }`}
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        <Sparkles
+                          className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                            isPdfPaperMatched ? 'text-emerald-600 dark:text-emerald-400' : 'text-sky-600 dark:text-sky-400'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0 leading-snug">
+                          <div className="font-bold">
+                            {isFa
+                              ? `سایز پیشنهادی PDF: ${pdfRecommendation.label}`
+                              : `Recommended for PDF: ${pdfRecommendation.label} (${
+                                  pdfRecommendation.orientation === 'landscape' ? 'Landscape' : 'Portrait'
+                                })`}
+                          </div>
+                          <div className="text-[10px] opacity-85 tabular-nums">
+                            {isFa
+                              ? `ابعاد PDF: ${pdfRecommendation.detectedWidthMm}×${pdfRecommendation.detectedHeightMm} mm${
+                                  pdfRecommendation.isExactMatch
+                                    ? ' · تطابق دقیق'
+                                    : ` · نزدیک‌ترین استاندارد (Δ ${pdfRecommendation.deltaMm} mm)`
+                                }`
+                              : `Detected PDF page: ${pdfRecommendation.detectedWidthMm}×${pdfRecommendation.detectedHeightMm} mm${
+                                  pdfRecommendation.isExactMatch
+                                    ? ' · Exact preset match'
+                                    : ` · Closest preset (Δ ${pdfRecommendation.deltaMm} mm)`
+                                }`}
+                          </div>
+                        </div>
+                      </div>
+                      {isPdfPaperMatched ? (
+                        <span
+                          data-pdf-paper-matched
+                          className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-1 text-[10px] font-bold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300 whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                          <span>{isFa ? 'مطابق PDF' : 'Matches PDF'}</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          data-apply-recommended-paper
+                          onClick={applyRecommendedPaperToDraft}
+                          className="rounded-md bg-sky-600 px-2.5 py-1 text-[10.5px] font-bold text-white shadow-xs hover:bg-sky-500 whitespace-nowrap cursor-pointer"
+                        >
+                          {isFa
+                            ? `اعمال ${pdfRecommendation.paperSize}`
+                            : `Apply ${pdfRecommendation.paperSize}`}
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>

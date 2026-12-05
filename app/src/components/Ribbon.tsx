@@ -43,6 +43,7 @@ import { CrossMarginWidget } from './CrossMarginWidget';
 import { SettingsPresetMenu } from './SettingsPresets';
 import { MarginPresetsMenu } from './MarginPresetsMenu';
 import { ShapePicker } from './ShapeControlPanel';
+import { GlobalScopeBar } from './GlobalScopeBar';
 import { useAppStore, type RibbonTabId } from '../store/useAppStore';
 import { DEFAULT_SHADOW_BALANCE, resolvePageEffects, resolvePageShadowBalance } from '../engine/effectsPipeline';
 import { resolvePrinterMinMargins } from '../engine/sheetInteraction';
@@ -606,18 +607,22 @@ export const Ribbon: React.FC<RibbonProps> = ({
               pages.find((p) => p.isHighlighted) ??
               pages[0];
             const highlightedIds = pages.filter((p) => p.isHighlighted).map((p) => p.id);
-            const targetPageIds = highlightedIds.length > 0 ? highlightedIds : targetPage ? [targetPage.id] : [];
+            const activeScope = effects.scope === 'all' ? 'all' : editScope;
             const isStepAndRepeat = layout.placementMode === 'step-and-repeat';
             const targetOccKey =
               targetPage && isStepAndRepeat
                 ? activeOccurrenceKey ?? cellOccurrenceKey(targetPage.id, 'step-and-repeat', 0, 0)
                 : null;
             const effectMode: 'cell' | 'selected' | 'all' =
-              effects.scope === 'all'
+              activeScope === 'all'
                 ? 'all'
-                : isStepAndRepeat && editScope === 'current' && targetOccKey
+                : isStepAndRepeat && activeScope === 'current' && targetOccKey
                   ? 'cell'
                   : 'selected';
+            const targetPageIds =
+              activeScope === 'current' && !isStepAndRepeat
+                ? (targetPage ? [targetPage.id] : [])
+                : (highlightedIds.length > 0 ? highlightedIds : targetPage ? [targetPage.id] : []);
             const activeCellEffects =
               effectMode === 'cell' && targetOccKey
                 ? layout.cellOverrides?.[targetOccKey]?.effects
@@ -1115,23 +1120,25 @@ export const Ribbon: React.FC<RibbonProps> = ({
 
                 {/* Scope & Reset */}
                 <div className="flex flex-wrap items-center gap-2">
+                  <GlobalScopeBar variant="compact" />
                   <select
                     data-effects-scope-select
                     aria-label={lang === 'fa' ? 'دامنه افکت‌ها' : 'Effects scope'}
+                    aria-hidden="true"
+                    tabIndex={-1}
                     value={effectMode}
                     onChange={(e) => {
                       const val = e.target.value as 'cell' | 'selected' | 'all';
                       if (val === 'all') {
-                        updateEffects({ scope: 'all' });
+                        setEditScope('all');
                       } else if (val === 'cell') {
                         setEditScope('current');
-                        if (effects.scope === 'all') updateEffects({ scope: 'selected' });
                       } else {
-                        if (isStepAndRepeat && editScope === 'current') setEditScope('selected');
+                        setEditScope('selected');
                         updateEffects({ scope: 'selected' });
                       }
                     }}
-                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    className="sr-only"
                   >
                     <option value="selected">
                       {lang === 'fa' ? 'فقط انتخاب‌شده‌های سایدبار' : 'Selected Pages Only'}
@@ -1145,34 +1152,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
                       {lang === 'fa' ? 'اعمال روی همه' : 'Apply to All'}
                     </option>
                   </select>
-                  {isStepAndRepeat && effectMode !== 'all' && (
-                    <button
-                      type="button"
-                      data-effects-cell-scope-toggle
-                      aria-pressed={effectMode === 'cell'}
-                      onClick={() => {
-                        if (effectMode === 'cell') {
-                          setEditScope('selected');
-                        } else {
-                          setEditScope('current');
-                        }
-                      }}
-                      className={`rounded-lg border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
-                        effectMode === 'cell'
-                          ? 'border-indigo-500 bg-indigo-50 text-indigo-800 dark:border-indigo-500/60 dark:bg-indigo-950/50 dark:text-indigo-200'
-                          : 'border-amber-400 bg-amber-50 text-amber-800 dark:border-amber-500/60 dark:bg-amber-950/50 dark:text-amber-200'
-                      }`}
-                    >
-                      {effectMode === 'cell'
-                        ? lang === 'fa'
-                          ? 'سلول فعلی (تکی)'
-                          : 'This Cell Only'
-                        : lang === 'fa'
-                          ? 'کل سلول‌های تکرار'
-                          : 'All Repeat Cells'}
-                    </button>
-                  )}
-                  {effectMode === 'selected' && (() => {
+                  {activeScope === 'selected' && (() => {
                     const targetSet = new Set(
                       effects.targetPageIds !== undefined ? effects.targetPageIds : highlightedIds
                     );

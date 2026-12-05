@@ -323,13 +323,20 @@ describe('scanBoundaryDetector offline CV utility & import pipeline', () => {
       return f;
     };
 
-    // 1) Default import leaves images un-rotated while still detecting raw boundaries
+    // 1) Default import leaves images un-rotated and skips expensive boundary/skew scanning until requested
     const defaultBatch = await importFilesBatch([makeScanFile()]);
     expect(defaultBatch.pages[0].overrides?.deskewInfo).toBeUndefined();
     expect(defaultBatch.documents[0].preDeskewRawBytes).toBeUndefined();
-    expect(defaultBatch.pages[0].overrides?.detectedBoundaries?.isSkewed).toBe(true);
+    expect(defaultBatch.pages[0].overrides?.detectedBoundaries).toBeUndefined();
 
-    // 2) Opting into autoDeskew: true straightens the tilted scan and preserves preDeskewRawBytes
+    // 2) Opting into detectBoundaries: true detects corners without deskewing the raster
+    const boundaryBatch = await importFilesBatch([makeScanFile()], undefined, {
+      detectBoundaries: true,
+    });
+    expect(boundaryBatch.pages[0].overrides?.deskewInfo).toBeUndefined();
+    expect(boundaryBatch.pages[0].overrides?.detectedBoundaries?.isSkewed).toBe(true);
+
+    // 3) Opting into autoDeskew: true straightens the tilted scan and preserves preDeskewRawBytes
     const batch = await importFilesBatch([makeScanFile(), makeFlatFile()], undefined, {
       autoDeskew: true,
     });

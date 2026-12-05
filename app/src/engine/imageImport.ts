@@ -1,10 +1,5 @@
 import { planPictureEmbedding } from './imageFormat';
 import { applyEraseToContext, invertPixelsInContext } from './imageErase';
-import {
-  decodeUniversalImageToPages,
-  decodedPageToDataUrl,
-  detectUniversalImageFormat,
-} from './universalImageDecoder';
 const IMAGE_NAME=/\.(jpe?g|png|webp|gif|bmp|tiff?|svg)$/i;
 /** Files that may become an on-page picture overlay rather than a new document. */
 export function isImageFile(file:File):boolean{
@@ -45,6 +40,11 @@ export async function readFileAsDataUrl(file:File):Promise<string>{
   if (typeof file.arrayBuffer === 'function') {
     const ab = await file.arrayBuffer();
     if (ab.byteLength > 0) {
+      const {
+        decodeUniversalImageToPages,
+        decodedPageToDataUrl,
+        detectUniversalImageFormat,
+      } = await import('./universalImageDecoder');
       const bytes = new Uint8Array(ab);
       const fmt = detectUniversalImageFormat(bytes, file.name ?? '', file.type ?? '');
       if (fmt === 'tiff' || fmt === 'psd' || fmt === 'heic') {

@@ -78,8 +78,10 @@ describe('TopToolRibbon & ToolPanel routing', () => {
       );
     });
 
-    expect(container.querySelector('[data-ribbon-action="reset"]')).not.toBeNull();
-    expect(container.querySelector('[data-preset-menu-trigger]')).not.toBeNull();
+    const filePanel = container.querySelector('[data-ribbon-category-panel="file"]')!;
+    expect(filePanel.querySelector('[data-ribbon-action="reset"]')).not.toBeNull();
+    expect(filePanel.querySelector('[data-preset-menu-trigger]')).not.toBeNull();
+    expect(filePanel.querySelector('[data-ribbon-action="open-project"]')).not.toBeNull();
     expect(container.querySelector('[data-snap-toggle]')).not.toBeNull();
     expect(container.querySelector('[data-smart-guides-toggle]')).not.toBeNull();
     expect(container.querySelector('[data-ribbon-action="save-as-pdf"]')).not.toBeNull();
@@ -127,36 +129,121 @@ describe('TopToolRibbon & ToolPanel routing', () => {
     expect(container.querySelector('[data-ribbon-quick="save-project"]')).not.toBeNull();
     expect(container.querySelector('[data-ribbon-quick="diagnostics"]')).not.toBeNull();
 
-    // All 11 moved utility/module buttons live in the start cluster (next to/below document controls)
-    const startCluster = container.querySelector('[data-top-tool-ribbon-start]')!;
-    const centerCluster = container.querySelector('[data-top-tool-ribbon-tools]')!;
-    for (const sel of [
-      '[data-ribbon-tool="pdf"]',
-      '[data-ribbon-tool="batch"]',
-      '[data-ribbon-tool="printers"]',
-      '[data-ribbon-tool="view"]',
-      '[data-ribbon-quick="save-project"]',
-      '[data-ribbon-quick="diagnostics"]',
-      '[data-ribbon-tool="loupe"]',
-      '[data-ribbon-tool="light-table"]',
-      '[data-ribbon-tool="preflight"]',
-      '[data-ribbon-tool="fit-page"]',
-      '[data-ribbon-tool="page-setup"]',
-    ]) {
-      expect(startCluster.querySelector(sel)).not.toBeNull();
-      expect(centerCluster.querySelector(sel)).toBeNull();
+    // Verify 4 category tabs + Quick-Access strip + Save As button exist; legacy 'file' tool tile stays absent
+    expect(container.querySelector('[data-ribbon-tool="file"]')).toBeNull();
+    expect(container.querySelector('[data-ribbon-quick="save-project"]')).not.toBeNull();
+    expect(container.querySelector('[data-ribbon-quick="diagnostics"]')).not.toBeNull();
+    expect(container.querySelector('[data-ribbon-action="save-as"]')).not.toBeNull();
+    expect(container.querySelector('[data-ribbon-quick-access]')).not.toBeNull();
+
+    for (const cat of ['file', 'layout', 'tools', 'view'] as const) {
+      const tabBtn = container.querySelector<HTMLButtonElement>(`[data-ribbon-category="${cat}"]`)!;
+      expect(tabBtn).not.toBeNull();
+      act(() => tabBtn.click());
+      expect(tabBtn.getAttribute('aria-selected')).toBe('true');
+      const activePanel = container.querySelector<HTMLElement>(`[data-ribbon-category-panel="${cat}"]`)!;
+      expect(activePanel.classList.contains('hidden')).toBe(false);
+      for (const other of (['file', 'layout', 'tools', 'view'] as const).filter((c) => c !== cat)) {
+        const otherPanel = container.querySelector<HTMLElement>(`[data-ribbon-category-panel="${other}"]`)!;
+        expect(otherPanel.classList.contains('hidden')).toBe(true);
+      }
+    }
+
+    // Every button inside the 4 category panels renders both an icon SVG and a visible text label
+    const panelButtons = container.querySelectorAll<HTMLButtonElement>(
+      '[data-ribbon-category-panel] button[data-ribbon-tool], [data-ribbon-category-panel] button[data-ribbon-action], [data-ribbon-category-panel] button[data-ribbon-quick], [data-ribbon-category-panel] button[data-snap-toggle], [data-ribbon-category-panel] button[data-smart-guides-toggle], [data-ribbon-category-panel] button[data-snap-grid-toggle]'
+    );
+    expect(panelButtons.length).toBeGreaterThanOrEqual(30);
+    for (const btn of Array.from(panelButtons)) {
+      if (btn.getAttribute('data-ribbon-action') === 'duplicate-array-menu') continue;
+      expect(btn.querySelector('svg')).not.toBeNull();
+      expect((btn.textContent ?? '').trim().length).toBeGreaterThan(0);
     }
 
     act(() => root.unmount());
   });
 
-  it('removes the redundant Merge button from QuickBar', () => {
+  it('renders QuickBar with separate application and printer rows, opens Save As modal, and omits legacy Merge button', () => {
     const root = createRoot(container);
     act(() => {
-      root.render(React.createElement(QuickBar));
+      root.render(
+        React.createElement(
+          'div',
+          null,
+          React.createElement(QuickBar),
+          React.createElement(TopToolRibbon),
+          React.createElement(ModalsAndToasts)
+        )
+      );
     });
     expect(container.querySelector('[data-quick-merge]')).toBeNull();
-    act(() => root.unmount());
+
+    const appRow = container.querySelector('[data-quickbar-app-row]')!;
+    const printerRow = container.querySelector('[data-quickbar-printer-row]')!;
+    expect(appRow).not.toBeNull();
+    expect(printerRow).not.toBeNull();
+    expect(appRow.querySelector('[data-app-mode-switcher]')).not.toBeNull();
+    expect(appRow.querySelector('[data-quick-undo]')).not.toBeNull();
+    expect(printerRow.querySelector('[data-quick-print]')).not.toBeNull();
+    expect(printerRow.querySelector('[data-full-print-dialog]')).not.toBeNull();
+    expect(printerRow.querySelector('[data-counter-trigger]')).not.toBeNull();
+
+    // Quick Print and Print Now must sit right next to the printer selector dropdown
+    const printerGroup = printerRow.querySelector('[data-printer-selector-group]')!;
+    const printNowBtn = printerRow.querySelector('[data-full-print-dialog]')!;
+    const quickPrintBtn = printerRow.querySelector('[data-quick-print]')!;
+    expect(printerGroup).not.toBeNull();
+    expect(printerGroup.nextElementSibling).toBe(printNowBtn);
+    expect(printNowBtn.nextElementSibling).toBe(quickPrintBtn);
+
+    // Direct visual adjustment tools exist in Quick section (compact) and update effects state
+    const quickStrip = container.querySelector('[data-ribbon-quick-access]')!;
+    expect(quickStrip).not.toBeNull();
+    const quickGrayBtn = quickStrip.querySelector<HTMLButtonElement>('[data-ribbon-quick="grayscale"]')!;
+    const quickBlackTextBtn = quickStrip.querySelector<HTMLButtonElement>('[data-ribbon-quick="black-text"]')!;
+    const quickBwBtn = quickStrip.querySelector<HTMLButtonElement>('[data-ribbon-quick="bw-threshold"]')!;
+    const quickBrightnessInput = quickStrip.querySelector<HTMLInputElement>('[data-ribbon-quick-slider="brightness"]')!;
+    const quickContrastInput = quickStrip.querySelector<HTMLInputElement>('[data-ribbon-quick-slider="contrast"]')!;
+    const quickGammaInput = quickStrip.querySelector<HTMLInputElement>('[data-ribbon-quick-slider="gamma"]')!;
+    expect(quickGrayBtn).not.toBeNull();
+    expect(quickBlackTextBtn).not.toBeNull();
+    expect(quickBwBtn).not.toBeNull();
+    expect(quickBrightnessInput).not.toBeNull();
+    expect(quickContrastInput).not.toBeNull();
+    expect(quickGammaInput).not.toBeNull();
+
+    act(() => {
+      quickGrayBtn.click();
+      quickBlackTextBtn.click();
+      quickBwBtn.click();
+    });
+    expect(useAppStore.getState().pages[0].overrides?.grayscale).toBe(true);
+    expect(useAppStore.getState().pages[0].overrides?.blackText).toBe(true);
+    expect(useAppStore.getState().pages[0].overrides?.threshold).toBe(true);
+    expect(quickStrip.querySelector<HTMLInputElement>('[data-ribbon-quick-slider="threshold"]')).not.toBeNull();
+
+    // Adjustment controls live in Quick strip and are no longer duplicated inside the Tools tab panel
+    const toolsPanel = container.querySelector('[data-ribbon-category-panel="tools"]')!;
+    expect(toolsPanel.querySelector('[data-ribbon-tool="grayscale"]')).toBeNull();
+    expect(toolsPanel.querySelector('[data-ribbon-tool="black-text"]')).toBeNull();
+    expect(toolsPanel.querySelector('[data-ribbon-tool="bw-threshold"]')).toBeNull();
+    expect(toolsPanel.querySelector('[data-ribbon-effect-brightness]')).toBeNull();
+    expect(toolsPanel.querySelector('[data-ribbon-effect-contrast]')).toBeNull();
+    expect(toolsPanel.querySelector('[data-ribbon-effect-gamma]')).toBeNull();
+
+    // Open Save As modal from File tab -> switches format to .psp and saves with custom name
+    const fileTab = container.querySelector<HTMLButtonElement>('[data-ribbon-category="file"]')!;
+    act(() => fileTab.click());
+    const saveAsBtn = container.querySelector<HTMLButtonElement>('[data-ribbon-action="save-as"]')!;
+    act(() => saveAsBtn.click());
+    expect(useAppStore.getState().showSaveAsModal).toBe(true);
+    expect(container.querySelector('[data-save-as-modal]')).not.toBeNull();
+    expect(container.querySelector('[data-save-as-filename]')).not.toBeNull();
+
+    act(() => {
+      useAppStore.getState().setModalState('saveAs', false);
+      root.unmount();
+    });
   });
 
   it('updates pdfExportOptions from the PDF dropdowns in TopToolRibbon', () => {

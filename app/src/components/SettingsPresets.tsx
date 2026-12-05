@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, KeyRound, Layers, Pencil, RotateCcw, Save, Trash2, ChevronDown, X } from 'lucide-react';
+import { BookmarkCheck, Check, KeyRound, Layers, Pencil, RotateCcw, Save, Trash2, ChevronDown, X } from 'lucide-react';
 import { useAppStore, type SettingsPresetEditError } from '../store/useAppStore';
 import { buildSheetPresetRows, type SheetPresetRow } from '../engine/sheetPresets';
 import { formatShortcut } from '@shared/models';
@@ -152,11 +152,11 @@ export function SettingsPresetMenu() {
         aria-expanded={open}
         onClick={() => setOpen(value => !value)}
         title={isFa ? 'پروفایل‌های تنظیمات شیت' : 'Saved sheet profiles'}
-        className="flex h-16 min-w-14 flex-col items-center justify-center gap-0.5 rounded-lg border border-slate-200 bg-white px-2 text-slate-700 transition hover:border-violet-400 hover:bg-violet-50 hover:text-violet-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+        className="flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 transition hover:border-violet-400 hover:bg-violet-50 hover:text-violet-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap shrink-0"
       >
-        <Layers className="h-5 w-5 text-violet-600 dark:text-violet-400" />
-        <span className="sr-only">{isFa ? 'پروفایل شیت' : 'Sheet profiles'}</span>
-        <ChevronDown className="h-3 w-3 text-slate-500 dark:text-slate-400" />
+        <Layers className="h-4 w-4 text-violet-600 dark:text-violet-400 shrink-0" aria-hidden="true" />
+        <span>{isFa ? 'پروفایل شیت' : 'Profiles'}</span>
+        <ChevronDown className="h-3 w-3 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
       </button>
       {open && (
         <div

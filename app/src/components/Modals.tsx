@@ -16,6 +16,8 @@ import {
   ArrowUp,
   FileText,
   Keyboard,
+  SaveAll,
+  Sparkles,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { PrinterRetryButton, PrinterServiceStatus } from './PrinterStatus';
@@ -28,13 +30,18 @@ import {
   computeManualDuplexPasses,
   getSheetDimensionsMm,
 } from '../engine/layoutEngine';
-import { triggerBlobDownload } from '../engine/pdfService';
+import { triggerBlobDownload } from '../engine/pdfHelpers';
 import { formatLocalizedNumber, formatShamsiDate } from '../i18n/shamsi';
 import {
   STANDARD_PAPER_SIZES,
   type DuplexMode,
   type PageOrientation,
 } from '@shared/models';
+import {
+  detectPdfPaperRecommendation,
+  findDriverPaperOptionForPreset,
+  isPrintConfigMatchingRecommendation,
+} from '../engine/paperSizeRecommendation';
 
 export const ModalsAndToasts: React.FC = () => {
   const {
@@ -52,6 +59,8 @@ export const ModalsAndToasts: React.FC = () => {
     showSplitModal,
     showOnboardingTour,
     showShortcutsModal,
+    showSaveAsModal,
+    isExportingPdf,
     quickPrintCopies,
     quickPrintCollate,
     pendingDuplexPrint,
@@ -72,6 +81,8 @@ export const ModalsAndToasts: React.FC = () => {
     closePdfPreviewModal,
     splitEveryNPages,
     makePageArray,
+    savePspProject,
+    exportMergedOrImposedPdf,
     updateSettings,
     dismissToast,
   } = useAppStore();
@@ -81,9 +92,12 @@ export const ModalsAndToasts: React.FC = () => {
   const summary = computeCounterSummary(documents, pages, layout, settings);
 
   useEffect(() => {
-    if (!pdfPreviewModal && !showShortcutsModal) return;
+    if (!pdfPreviewModal && !showShortcutsModal && !showSaveAsModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (showSaveAsModal) {
+          setModalState('saveAs', false);
+        }
         if (showShortcutsModal) {
           setModalState('shortcuts', false);
         }
@@ -94,7 +108,7 @@ export const ModalsAndToasts: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pdfPreviewModal, closePdfPreviewModal, showShortcutsModal, setModalState]);
+  }, [pdfPreviewModal, closePdfPreviewModal, showShortcutsModal, showSaveAsModal, setModalState]);
 
   const fieldCls =
     'w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white';
@@ -141,6 +155,21 @@ export const ModalsAndToasts: React.FC = () => {
   // Duplex Quick Print confirmation local controls
   const [quickDuplexOrientation, setQuickDuplexOrientation] = useState<PageOrientation>('portrait');
   const [quickDuplexMode, setQuickDuplexMode] = useState<DuplexMode>('long-edge');
+
+  // Save As modal local state
+  const [saveAsFormat, setSaveAsFormat] = useState<'pdf' | 'psp'>('pdf');
+  const [saveAsFileName, setSaveAsFileName] = useState('PrintStudio-Output');
+  const [saveAsOnlyHighlighted, setSaveAsOnlyHighlighted] = useState(false);
+
+  React.useEffect(() => {
+    if (!showSaveAsModal) return;
+    const baseName =
+      documents.length === 1 && documents[0]?.name
+        ? documents[0].name.replace(/\.[^.]+$/, '')
+        : `PrintStudio-${layout.rows}x${layout.cols}`;
+    setSaveAsFileName(baseName || 'PrintStudio-Output');
+    setSaveAsOnlyHighlighted(false);
+  }, [showSaveAsModal, documents, layout.rows, layout.cols]);
 
   React.useEffect(() => {
     if (!pendingDuplexPrint) return;
@@ -218,6 +247,48 @@ export const ModalsAndToasts: React.FC = () => {
   const sheetDims = getSheetDimensionsMm(layout);
   const sheets = computeImpositionSheets(pages, layout);
   const manualDuplexInfo = computeManualDuplexPasses(sheets, layout.duplexMode);
+  const pdfRecommendation = detectPdfPaperRecommendation(documents, pages);
+  const selectedPaperOption = paperOptions.find(
+    (o) => o.name === selectedPaperName || String(o.id) === selectedPaperName
+  );
+  const isPdfPaperMatched = pdfRecommendation
+    ? isPrintConfigMatchingRecommendation(
+        {
+          paperSize: selectedPaperOption?.id ?? selectedPaperName,
+          widthMm: selectedPaperOption?.widthMm,
+          heightMm: selectedPaperOption?.heightMm,
+          orientation,
+        },
+        pdfRecommendation
+      )
+    : false;
+  const applyRecommendedPaperInPrintModal = () => {
+    if (!pdfRecommendation) return;
+    const matched = findDriverPaperOptionForPreset(pdfRecommendation.paperSize, paperOptions);
+    const std = STANDARD_PAPER_SIZES[pdfRecommendation.paperSize];
+    const targetName = matched?.name ?? pdfRecommendation.paperSize;
+    setSelectedPaperName(targetName);
+    setOrientation(pdfRecommendation.orientation);
+    if (selectedPrinter) {
+      void updatePrinterProfile(selectedPrinter.name, {
+        paperSize: matched?.id ?? pdfRecommendation.paperSize,
+        paperName: targetName,
+        paperWidthMm: matched ? Math.min(matched.widthMm, matched.heightMm) : std.widthMm,
+        paperHeightMm: matched ? Math.max(matched.widthMm, matched.heightMm) : std.heightMm,
+        orientation: pdfRecommendation.orientation,
+      });
+    } else {
+      updateLayout(
+        {
+          paperSize: pdfRecommendation.paperSize,
+          customWidthMm: std.widthMm,
+          customHeightMm: std.heightMm,
+          orientation: pdfRecommendation.orientation,
+        },
+        true
+      );
+    }
+  };
 
   const exportCounterCsv = () => {
     const rows = [
@@ -574,6 +645,74 @@ export const ModalsAndToasts: React.FC = () => {
                     </select>
                   </div>
                 </div>
+
+                {pdfRecommendation && (
+                  <div
+                    data-pdf-paper-recommendation
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
+                      isPdfPaperMatched
+                        ? 'border-emerald-300/70 bg-emerald-50/70 text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-200'
+                        : 'border-sky-300 bg-sky-50/80 text-sky-950 dark:border-sky-500/40 dark:bg-sky-950/35 dark:text-sky-100'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <Sparkles
+                        className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                          isPdfPaperMatched ? 'text-emerald-600 dark:text-emerald-400' : 'text-sky-600 dark:text-sky-400'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 leading-snug">
+                        <div className="font-bold">
+                          {isFa
+                            ? `سایز کاغذ پیشنهادی PDF: ${pdfRecommendation.label}`
+                            : `Recommended for PDF: ${pdfRecommendation.label} (${
+                                pdfRecommendation.orientation === 'landscape' ? 'Landscape' : 'Portrait'
+                              })`}
+                        </div>
+                        <div className="text-[10px] opacity-85 tabular-nums">
+                          {isFa
+                            ? `ابعاد تشخیص‌داده‌شده: ${pdfRecommendation.detectedWidthMm}×${pdfRecommendation.detectedHeightMm} mm (${
+                                pdfRecommendation.orientation === 'landscape' ? 'افقی' : 'عمودی'
+                              })${
+                                pdfRecommendation.isExactMatch
+                                  ? ' · تطابق دقیق'
+                                  : ` · نزدیک‌ترین استاندارد (اختلاف ${pdfRecommendation.deltaMm} mm)`
+                              }${pdfRecommendation.hasMixedSizes ? ' · PDF چندسایزی (بیشترین صفحات)' : ''}`
+                            : `Detected PDF page: ${pdfRecommendation.detectedWidthMm}×${pdfRecommendation.detectedHeightMm} mm${
+                                pdfRecommendation.isExactMatch
+                                  ? ' · Exact preset match'
+                                  : ` · Closest preset (Δ ${pdfRecommendation.deltaMm} mm)`
+                              }${
+                                pdfRecommendation.hasMixedSizes
+                                  ? ` · Dominant (${pdfRecommendation.matchingPageCount}/${pdfRecommendation.pdfPageCount} pages)`
+                                  : ''
+                              }`}
+                        </div>
+                      </div>
+                    </div>
+                    {isPdfPaperMatched ? (
+                      <span
+                        data-pdf-paper-matched
+                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2 py-1 text-[10px] font-bold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300 whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                        <span>{isFa ? 'مطابق PDF' : 'Matches PDF'}</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        data-apply-recommended-paper
+                        onClick={applyRecommendedPaperInPrintModal}
+                        className="rounded-lg bg-sky-600 px-2.5 py-1 text-[10.5px] font-bold text-white shadow-xs hover:bg-sky-500 whitespace-nowrap cursor-pointer"
+                      >
+                        {isFa
+                          ? `اعمال ${pdfRecommendation.paperSize}`
+                          : `Apply ${pdfRecommendation.paperSize}`}
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   <div className="grid grid-cols-2 gap-2">
@@ -2147,6 +2286,145 @@ export const ModalsAndToasts: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 12. SAVE AS MODAL (.pdf / .psp with custom filename) */}
+      {showSaveAsModal && (
+        <div
+          data-save-as-modal
+          role="dialog"
+          aria-modal="true"
+          aria-label={isFa ? 'ذخیره با نام (Save As)' : 'Save As'}
+          onClick={() => setModalState('saveAs', false)}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs dark:bg-black/70"
+        >
+          <form
+            dir={isFa ? 'rtl' : 'ltr'}
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const cleanName = saveAsFileName.trim() || 'PrintStudio-Output';
+              if (saveAsFormat === 'psp') {
+                savePspProject(cleanName);
+                setModalState('saveAs', false);
+              } else {
+                await exportMergedOrImposedPdf(saveAsOnlyHighlighted, cleanName);
+                setModalState('saveAs', false);
+              }
+            }}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          >
+            <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <SaveAll className="h-5 w-5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                <h2 className="text-base font-extrabold">
+                  {isFa ? 'ذخیره با نام دلخواه (Save As)' : 'Save As'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                data-save-as-close
+                aria-label={isFa ? 'بستن' : 'Close'}
+                onClick={() => setModalState('saveAs', false)}
+                className={closeBtnCls}
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4 text-xs">
+              <div>
+                <div className="mb-1.5 font-semibold text-slate-600 dark:text-slate-300">
+                  {isFa ? 'فرمت خروجی:' : 'File Format:'}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    data-save-as-format="pdf"
+                    aria-pressed={saveAsFormat === 'pdf'}
+                    onClick={() => setSaveAsFormat('pdf')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-bold transition cursor-pointer ${
+                      saveAsFormat === 'pdf'
+                        ? 'border-sky-500 bg-sky-50 text-sky-800 dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    <FileText className="h-4 w-4 text-rose-500" aria-hidden="true" />
+                    <span>{isFa ? 'فایل PDF چاپی (.pdf)' : 'Imposed PDF (.pdf)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-save-as-format="psp"
+                    aria-pressed={saveAsFormat === 'psp'}
+                    onClick={() => setSaveAsFormat('psp')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-bold transition cursor-pointer ${
+                      saveAsFormat === 'psp'
+                        ? 'border-sky-500 bg-sky-50 text-sky-800 dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
+                        : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                    }`}
+                  >
+                    <SaveAll className="h-4 w-4 text-emerald-500" aria-hidden="true" />
+                    <span>{isFa ? 'پروژه استودیو (.psp)' : 'Studio Project (.psp)'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block font-semibold text-slate-600 dark:text-slate-300">
+                  {isFa ? 'نام فایل:' : 'File Name:'}
+                </label>
+                <div className="flex items-center gap-1.5" dir="ltr">
+                  <input
+                    type="text"
+                    autoFocus
+                    data-save-as-filename
+                    aria-label={isFa ? 'نام فایل خروجی' : 'Output file name'}
+                    value={saveAsFileName}
+                    onChange={(e) => setSaveAsFileName(e.target.value)}
+                    className={fieldCls}
+                  />
+                  <span className="shrink-0 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-2 font-mono text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                    .{saveAsFormat}
+                  </span>
+                </div>
+              </div>
+
+              {saveAsFormat === 'pdf' && (
+                <label className="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={saveAsOnlyHighlighted}
+                    onChange={(e) => setSaveAsOnlyHighlighted(e.target.checked)}
+                    className="accent-sky-600"
+                  />
+                  <span>
+                    {isFa
+                      ? 'فقط صفحات هایلایت‌شده در سایدبار ذخیره شوند'
+                      : 'Export highlighted pages only'}
+                  </span>
+                </label>
+              )}
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2 border-t border-slate-200 pt-3.5 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setModalState('saveAs', false)}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                {isFa ? 'انصراف' : 'Cancel'}
+              </button>
+              <button
+                type="submit"
+                data-save-as-submit
+                disabled={isExportingPdf}
+                className="rounded-xl bg-sky-600 px-5 py-2 text-xs font-bold text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
+              >
+                {isFa ? 'ذخیره فایل' : 'Save File'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

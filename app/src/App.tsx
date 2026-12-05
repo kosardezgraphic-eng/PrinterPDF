@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { useAppStore } from './store/useAppStore';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AppShell } from './components/AppShell';
@@ -11,8 +11,17 @@ import { PreviewWorkspace } from './components/PreviewWorkspace';
 import { StatusBar } from './components/StatusBar';
 import { ModalsAndToasts } from './components/Modals';
 import { BatchPrintWorkspace } from './components/BatchPrintWorkspace';
-import { TicketNumberingWorkspace } from './components/TicketNumberingWorkspace';
-import { LithographyWorkspace } from './components/LithographyWorkspace';
+
+const TicketNumberingWorkspace = lazy(() =>
+  import('./components/TicketNumberingWorkspace').then((m) => ({
+    default: m.TicketNumberingWorkspace,
+  }))
+);
+const LithographyWorkspace = lazy(() =>
+  import('./components/LithographyWorkspace').then((m) => ({
+    default: m.LithographyWorkspace,
+  }))
+);
 import { routeDroppedFiles } from './engine/imageImport';
 import { extractFilesFromClipboardData } from './engine/clipboardImport';
 import { buildSheetPresetRows, findPresetIdByShortcut } from './engine/sheetPresets';
@@ -207,17 +216,24 @@ export const App: React.FC = () => {
       }
 
       const target = e.target as HTMLElement | null;
-      if (
+      const isTextEditingTarget = Boolean(
         target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
+          (target.tagName === 'TEXTAREA' ||
+            target.isContentEditable ||
+            (typeof target.closest === 'function' && target.closest('[contenteditable="true"]') !== null) ||
+            (target.tagName === 'INPUT' &&
+              ['', 'text', 'search', 'url', 'email', 'password', 'tel', 'number'].includes(
+                ((target as HTMLInputElement).type || '').toLowerCase()
+              )))
+      );
+      if (isTextEditingTarget) {
         return;
       }
 
       const state = useAppStore.getState();
+      if (state.shortcutRecordingFor) {
+        return;
+      }
       if (state.appMode === 'batch' || state.appMode === 'ticket' || state.appMode === 'lithography') {
         if (e.ctrlKey || e.metaKey) {
           if (e.key === '/' || e.key === '?' || e.code === 'Slash') {
@@ -228,9 +244,15 @@ export const App: React.FC = () => {
         return;
       }
       const ctrl = e.ctrlKey || e.metaKey;
-      const lowerKey = e.key.toLowerCase();
+      const rawLowerKey = e.key.toLowerCase();
+      const lowerKey = /^[a-z]$/.test(rawLowerKey)
+        ? rawLowerKey
+        : e.code && /^Key[A-Z]$/.test(e.code)
+          ? e.code.slice(3).toLowerCase()
+          : rawLowerKey;
 
       if (e.shiftKey && !ctrl && !e.altKey && (e.key === 'Insert' || e.code === 'Insert')) {
+        if (target?.tagName === 'SELECT') return;
         e.preventDefault();
         state.insertBlankPagesAfter(getTargetPageIds(state));
         return;
@@ -294,7 +316,22 @@ export const App: React.FC = () => {
         }
         if (lowerKey === 'r' && !e.shiftKey) {
           e.preventDefault();
-          const targetIds = getTargetPageIds(state);
+          if (state.editScope === 'current' && state.layout.placementMode === 'step-and-repeat') {
+            const activePage =
+              state.pages.find((p) => p.id === state.activePageId && p.isHighlighted) ??
+              state.pages.find((p) => p.isHighlighted) ??
+              state.pages[0];
+            if (activePage && state.activeOccurrenceKey) {
+              state.rotateCell(activePage.id, state.activeOccurrenceKey, 90);
+              return;
+            }
+          }
+          const targetIds =
+            state.editScope === 'all'
+              ? state.pages.map((p) => p.id)
+              : state.editScope === 'current' && state.activePageId
+                ? [state.activePageId]
+                : getTargetPageIds(state);
           if (targetIds.length > 0) {
             state.rotatePages(targetIds, 90);
           }
@@ -325,6 +362,10 @@ export const App: React.FC = () => {
           state.setModalState('shortcuts', !state.showShortcutsModal);
           return;
         }
+      }
+
+      if (target && (target.tagName === 'SELECT' || target.tagName === 'INPUT')) {
+        return;
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace' || e.key === 'Escape') {
@@ -446,9 +487,25 @@ export const App: React.FC = () => {
           appMode === 'batch' ? (
             <BatchPrintWorkspace />
           ) : appMode === 'ticket' ? (
-            <TicketNumberingWorkspace />
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+                  {settings.language === 'fa' ? 'در حال باز کردن بخش قبض...' : 'Loading Ticket Workspace...'}
+                </div>
+              }
+            >
+              <TicketNumberingWorkspace />
+            </Suspense>
           ) : appMode === 'lithography' ? (
-            <LithographyWorkspace />
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center text-xs text-slate-500 dark:text-slate-400">
+                  {settings.language === 'fa' ? 'در حال باز کردن پیش‌چاپ لیتوگرافی...' : 'Loading Lithography Studio...'}
+                </div>
+              }
+            >
+              <LithographyWorkspace />
+            </Suspense>
           ) : (
             <div dir="ltr" className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
               <SidebarPages />

@@ -76,6 +76,7 @@ export const SidebarPages: React.FC = () => {
     invertPrintSelection,
     reorderPages,
     movePagesToBookmark,
+    movePagesToGroup,
     moveHighlightedPages,
     rotatePages,
     duplicatePages,
@@ -106,6 +107,7 @@ export const SidebarPages: React.FC = () => {
   };
   const draggingSet = useMemo(() => new Set(dragIds), [dragIds]);
   const [dragOverBookmarkId, setDragOverBookmarkId] = useState<string | null>(null);
+  const [dragOverGroupKey, setDragOverGroupKey] = useState<string | null>(null);
   const tabHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -118,6 +120,7 @@ export const SidebarPages: React.FC = () => {
     dragIdsRef.current = null;
     setDragIds([]);
     setDragOverBookmarkId(null);
+    setDragOverGroupKey(null);
     if (tabHoverTimerRef.current) {
       clearTimeout(tabHoverTimerRef.current);
       tabHoverTimerRef.current = null;
@@ -675,45 +678,59 @@ export const SidebarPages: React.FC = () => {
               const isCollapsed = docsList.length > 0 ? docsList.every((d) => d.collapsed) : Boolean(doc?.collapsed);
               const headerTitle = bookmark?.title ?? doc?.batchGroupTitle ?? doc?.name ?? name;
               const isBatchImageGroup = Boolean((doc?.batchGroupId && docIds.length > 1) || (bookmark && docPages.length > 1));
-              const isDropBookmarkTarget = Boolean(bookmark && dragOverBookmarkId === bookmark.id);
+              const groupInstanceKey = `${runKey}:${docPages[0].page.id}`;
+              const isDropGroupTarget = Boolean(
+                (bookmark && dragOverBookmarkId === bookmark.id) ||
+                dragOverGroupKey === groupInstanceKey
+              );
+              const handleGroupDragOver = (e: React.DragEvent<HTMLElement>) => {
+                const ids = resolveDraggedIds(e);
+                if (!ids.length) return;
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'move';
+                setDragOverGroupKey(groupInstanceKey);
+                if (bookmark) setDragOverBookmarkId(bookmark.id);
+              };
+              const handleGroupDragLeave = (e: React.DragEvent<HTMLElement>) => {
+                if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+                setDragOverGroupKey((prev) => (prev === groupInstanceKey ? null : prev));
+                if (bookmark) setDragOverBookmarkId((prev) => (prev === bookmark.id ? null : prev));
+              };
+              const handleGroupDrop = (e: React.DragEvent<HTMLElement>) => {
+                const ids = resolveDraggedIds(e);
+                if (!ids.length) return;
+                e.preventDefault();
+                e.stopPropagation();
+                movePagesToGroup(ids, {
+                  bookmarkId: bookmark?.id,
+                  targetPageId: docPages[0].page.id,
+                });
+                endDrag();
+              };
+              const lastGroupPage = docPages[docPages.length - 1]?.page;
               return (
                 <div
-                  key={`${runKey}:${docPages[0].page.id}`}
+                  key={groupInstanceKey}
                   data-document-group={bookmark ? bookmark.id : (doc?.batchGroupId ?? documentId)}
+                  data-group-drop-active={isDropGroupTarget ? 'true' : undefined}
+                  onDragOver={handleGroupDragOver}
+                  onDragLeave={handleGroupDragLeave}
+                  onDrop={handleGroupDrop}
                   className={`rounded-xl border bg-white shadow-xs overflow-hidden transition dark:bg-slate-950/60 ${
-                    isDropBookmarkTarget
+                    isDropGroupTarget
                       ? 'border-sky-500 ring-2 ring-sky-400/70'
                       : 'border-slate-200 dark:border-slate-800'
                   }`}
                 >
-                  {/* Collapsible Document / Bookmark Group Header (also acts as Bookmark Drop Target) */}
+                  {/* Collapsible Document / Group Header (also acts as Group Drop Target) */}
                   <div
-                    data-group-drop-bookmark={bookmark?.id}
-                    onDragOver={(e) => {
-                      if (!bookmark) return;
-                      const ids = resolveDraggedIds(e);
-                      if (!ids.length) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      e.dataTransfer.dropEffect = 'move';
-                      setDragOverBookmarkId(bookmark.id);
-                    }}
-                    onDragLeave={(e) => {
-                      if (!bookmark) return;
-                      if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
-                      setDragOverBookmarkId((prev) => (prev === bookmark.id ? null : prev));
-                    }}
-                    onDrop={(e) => {
-                      if (!bookmark) return;
-                      const ids = resolveDraggedIds(e);
-                      if (!ids.length) return;
-                      e.preventDefault();
-                      e.stopPropagation();
-                      movePagesToBookmark(ids, bookmark.id);
-                      endDrag();
-                    }}
+                    data-group-drop-bookmark={bookmark?.id ?? groupInstanceKey}
+                    onDragOver={handleGroupDragOver}
+                    onDragLeave={handleGroupDragLeave}
+                    onDrop={handleGroupDrop}
                     className={`flex items-center justify-between px-2.5 py-2 border-b transition ${
-                      isDropBookmarkTarget
+                      isDropGroupTarget
                         ? 'border-sky-400 bg-sky-100/90 dark:border-sky-600 dark:bg-sky-900/50'
                         : 'border-slate-200 bg-slate-50 dark:border-slate-800/80 dark:bg-slate-900/90'
                     }`}
@@ -740,17 +757,44 @@ export const SidebarPages: React.FC = () => {
                           <span>
                             {formatLocalizedNumber(docPages.length, lang)}{' '}
                             {isBatchImageGroup
-                              ? (lang === 'fa' ? 'تصویر' : 'images')
-                              : (lang === 'fa' ? 'صفحه' : 'pages')}
+                              ? (lang === 'fa' ? 'تصویر' : (docPages.length === 1 ? 'image' : 'images'))
+                              : (lang === 'fa' ? 'صفحه' : (docPages.length === 1 ? 'page' : 'pages'))}
                           </span>
                           {(doc || totalFileSize > 0) && <><span>•</span><span>{formatBytes(doc && docIds.length === 1 ? doc.fileSize : totalFileSize)}</span></>}
                         </div>
                       </div>
                     </button>
 
+                    {lastGroupPage && (
+                      <button
+                        type="button"
+                        data-group-duplicate-last
+                        onClick={() => duplicatePages([lastGroupPage.id])}
+                        title={lang === 'fa' ? 'تکثیر و افزودن به همین گروه' : 'Duplicate into this group'}
+                        className="rounded-lg p-1 text-slate-500 hover:bg-emerald-50 hover:text-emerald-600 dark:text-slate-400 dark:hover:bg-emerald-500/20 dark:hover:text-emerald-400 cursor-pointer"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+
                     <button
                       type="button"
-                      onClick={() => (docIds.length > 1 ? removeDocuments(docIds) : removeDocument(documentId))}
+                      onClick={() => {
+                        const groupPageIds = new Set(docPages.map((dp) => dp.page.id));
+                        const sharedDocIds = new Set(
+                          pages.filter((p) => !groupPageIds.has(p.id)).map((p) => p.documentId)
+                        );
+                        const unsharedDocIds = docIds.filter((id) => !sharedDocIds.has(id));
+                        if (unsharedDocIds.length === docIds.length) {
+                          if (docIds.length > 1) removeDocuments(docIds);
+                          else removeDocument(documentId);
+                        } else {
+                          deletePages(docPages.map((dp) => dp.page.id));
+                          if (unsharedDocIds.length > 0) {
+                            removeDocuments(unsharedDocIds);
+                          }
+                        }
+                      }}
                       title={lang === 'fa' ? 'حذف این فایل از پروژه' : 'Remove file'}
                       className="rounded-lg p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-500/20 dark:hover:text-rose-400 cursor-pointer"
                     >

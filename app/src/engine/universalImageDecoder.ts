@@ -6,11 +6,16 @@
  */
 
 import { inspectJpeg, inspectPng } from './imageFormat';
-
-export const ACCEPTED_IMAGE_EXTENSIONS_REGEX = /\.(jpe?g|png|webp|bmp|gif|tiff?|psd|heic|heif|svg)$/i;
-export const ACCEPTED_DOCUMENT_EXTENSIONS_REGEX = /\.(pdf|jpe?g|png|webp|bmp|gif|tiff?|psd|heic|heif|svg)$/i;
-export const ACCEPTED_IMAGE_INPUT_ACCEPT = 'image/*,.tif,.tiff,.psd,.webp,.heic,.heif,.bmp,.svg';
-export const ACCEPTED_DOCUMENT_INPUT_ACCEPT = '.pdf,image/*,.tif,.tiff,.psd,.webp,.heic,.heif,.bmp,.svg';
+import { isSupportedImageFileNameOrType } from './pdfHelpers';
+export {
+  ACCEPTED_IMAGE_EXTENSIONS_REGEX,
+  ACCEPTED_DOCUMENT_EXTENSIONS_REGEX,
+  ACCEPTED_IMAGE_INPUT_ACCEPT,
+  ACCEPTED_DOCUMENT_INPUT_ACCEPT,
+  isSupportedImageFileNameOrType,
+  isSupportedDocumentFileNameOrType,
+  decodedPageToDataUrl,
+} from './pdfHelpers';
 
 export type UniversalImageFormat =
   | 'png'
@@ -36,18 +41,7 @@ export interface DecodedRasterPage {
   formatLabel: string;
 }
 
-export function isSupportedImageFileNameOrType(name: string, mimeType = ''): boolean {
-  const lowerType = (mimeType || '').toLowerCase();
-  if (lowerType.startsWith('image/')) return true;
-  if (lowerType === 'application/x-photoshop' || lowerType === 'application/photoshop') return true;
-  return ACCEPTED_IMAGE_EXTENSIONS_REGEX.test(name || '');
-}
-
-export function isSupportedDocumentFileNameOrType(name: string, mimeType = ''): boolean {
-  const lowerType = (mimeType || '').toLowerCase();
-  if (lowerType === 'application/pdf' || /\.pdf$/i.test(name || '')) return true;
-  return isSupportedImageFileNameOrType(name, mimeType);
-}
+// isSupportedImageFileNameOrType & isSupportedDocumentFileNameOrType moved to ./pdfHelpers and re-exported above.
 
 export function detectUniversalImageFormat(
   bytes: Uint8Array,
@@ -718,13 +712,4 @@ export async function decodeUniversalImageToPages(
   ];
 }
 
-export function decodedPageToDataUrl(page: Pick<DecodedRasterPage, 'bytes' | 'mimeType'>): string {
-  const CHUNK = 0x8000;
-  let binary = '';
-  for (let i = 0; i < page.bytes.length; i += CHUNK) {
-    const sub = page.bytes.subarray(i, Math.min(page.bytes.length, i + CHUNK));
-    binary += String.fromCharCode(...sub);
-  }
-  const b64 = typeof btoa === 'function' ? btoa(binary) : Buffer.from(page.bytes).toString('base64');
-  return `data:${page.mimeType};base64,${b64}`;
-}
+// decodedPageToDataUrl moved to ./pdfHelpers and re-exported above.

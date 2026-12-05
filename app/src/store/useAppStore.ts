@@ -76,22 +76,23 @@ import {
   getDefaultWatermarkSettings,
 } from '../engine/watermarkEngine';
 import { readImagesFromSystemClipboard } from '../engine/clipboardImport';
-import { PDFDocument } from 'pdf-lib';
 import {
   buildCrispPageSvgDataUrl,
-  createSamplePrintShopWorkspace,
-  exportImposedPdf,
-  importFilesBatch,
+  decodedPageToDataUrl,
+  isSupportedDocumentFileNameOrType,
   parsePageRangeText,
-  renderPdfToSheetPngs,
   triggerBlobDownload,
-} from '../engine/pdfService';
+} from '../engine/pdfHelpers';
 import { clampMarginsToMin, resolvePrinterMinMargins } from '../engine/sheetInteraction';
 import {
   BUILTIN_MARGIN_PRESETS_MM,
   DEFAULT_LAST_CUSTOM_MARGINS_MM,
   type MarginPresetId,
 } from '../engine/marginPresets';
+import {
+  detectPdfPaperRecommendation,
+  findDriverPaperOptionForPreset,
+} from '../engine/paperSizeRecommendation';
 import {
   SHEET_DEFAULT_PRESET_ID,
   SHEET_DEFAULT_PRESET_SHORTCUT,
@@ -112,26 +113,23 @@ import { isImageFile, measureImage, readFileAsDataUrl } from '../engine/imageImp
 import { centeredAspectCrop, cropToMm, IDENTITY_TRANSFORM, normalizeInsets, pageCropFractions, type Insets } from '../engine/pageGeometry';
 import {
   DEFAULT_PERSPECTIVE_QUAD,
-  autoDetectPagePerspectiveQuad,
   clonePerspectiveQuad,
   isConvexQuad,
   isDefaultPerspectiveQuad,
   orderCornersClockwise,
-  rectifyPagePerspective,
   sourcePointToDisplay,
   type PerspectiveAspectPreset,
   type PerspectiveQuad,
-} from '../engine/perspectiveCrop';
+} from '../engine/perspectiveMath';
 import { computeImpositionSheets, getSheetDimensionsMm, sortCellsByLayer, stripTrailingEmptyDuplexSides } from '../engine/layoutEngine';
 import { ipcBridge, selectOptimalPrinter } from '../engine/ipcBridge';
 import { adjustScriptRanges, setScriptRange } from '../engine/textFormatting';
 import { buildBatchExecutionPlan, nUpToRowsCols } from '../engine/batchService';
 import { computeAutoPackPlan, type AutoPackPlan } from '../engine/autoPack';
-import {
-  mergeEditedPagesToSingleImage,
-  type MergeAlignment,
-  type MergeCrossAxisMode,
-  type MergeDirection,
+import type {
+  MergeAlignment,
+  MergeCrossAxisMode,
+  MergeDirection,
 } from '../engine/imageMerge';
 import {
   buildTicketStudioLayout,
@@ -150,28 +148,9 @@ import {
   normalizeLithoFormPlacement,
   parseIccProfileBytes,
 } from '../engine/lithographyColor';
-import {
-  autoFixPdfForLithography,
-  buildPreflightReportHtml,
-  buildPreflightReportPdf,
-  createSampleLithoPdfBytes,
-  inspectPdfForLithography,
-  prepareLithoInputToPdfBytes,
-  runLithographyPreflight,
-} from '../engine/lithographyPreflight';
-import { decodedPageToDataUrl, isSupportedDocumentFileNameOrType } from '../engine/universalImageDecoder';
-import {
-  autoDeskewDecodedImage,
-  decodeImageBytesToRgba,
-  detectRawScanBoundariesFromEncodedBytes,
-  toDetectedDocumentBoundaries,
-} from '../engine/scanBoundaryDetector';
+import { runLithographyPreflight } from '../engine/lithographyRules';
 import { globalThumbnailCache } from '../engine/pageCache';
-import {
-  createZipArchive,
-  generateLithographyExports,
-  type LithoExportResult,
-} from '../engine/lithographyExport';
+import type { LithoExportResult } from '../engine/lithographyExport';
 
 export interface AutoPackRequest {
   pageId?: string;
@@ -463,7 +442,7 @@ function writeStoredNumber(key: string, value: number): void {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  language: 'fa',
+  language: 'en',
   theme: 'light',
   unit: 'mm',
   calendar: 'shamsi',
@@ -651,6 +630,7 @@ interface AppState {
   pageSetupInitialTab: 'margins' | 'paper';
   showOnboardingTour: boolean;
   showShortcutsModal: boolean;
+  showSaveAsModal: boolean;
   lastCustomMarginsMm: MarginsMm | null;
   quickPrintCopies: number;
   quickPrintCollate: boolean;
@@ -692,6 +672,10 @@ interface AppState {
   reorderPage: (fromIndex: number, toIndex: number) => void;
   reorderPages: (pageIds: string[], targetPageId: string, position: 'before' | 'after') => void;
   movePagesToBookmark: (pageIds: string[], targetBookmarkId: string) => void;
+  movePagesToGroup: (
+    pageIds: string[],
+    target: { bookmarkId?: string; targetPageId?: string }
+  ) => void;
   moveHighlightedPages: (direction: 'up' | 'down') => void;
   rotatePages: (pageIds: string[], deltaDeg: 90 | 180 | 270) => void;
   rotateCell: (pageId: string, occurrenceKey: string, deltaDeg: 90 | 180 | 270) => void;
@@ -838,10 +822,10 @@ interface AppState {
 
   // Export & Print & Project
   setPdfExportOptions: (patch: Partial<PdfExportOptions>) => void;
-  exportMergedOrImposedPdf: (onlyHighlighted?: boolean) => Promise<void>;
+  exportMergedOrImposedPdf: (onlyHighlighted?: boolean, customFileName?: string) => Promise<void>;
   openPdfPreviewModal: () => Promise<void>;
   closePdfPreviewModal: () => void;
-  savePspProject: () => void;
+  savePspProject: (customFileName?: string) => void;
   openPspProjectFile: (file: File) => Promise<void>;
 
   // Printers & Spooler
@@ -853,6 +837,7 @@ interface AppState {
     printerName: string,
     profile: PrinterProfileSettings | Partial<PrinterProfileSettings>
   ) => Promise<void>;
+  applyRecommendedPdfPaper: () => boolean;
   setDefaultPrinter: (printerName: string) => Promise<void>;
   openPrinterPreferences: (printerName: string) => Promise<void>;
   submitPrintJob: (request: PrintJobRequest) => Promise<void>;
@@ -973,7 +958,8 @@ interface AppState {
       | 'split'
       | 'pageSetup'
       | 'tour'
-      | 'shortcuts',
+      | 'shortcuts'
+      | 'saveAs',
     open: boolean
   ) => void;
   openPageSetup: (tab?: 'margins' | 'paper') => void;
@@ -1030,6 +1016,68 @@ function captureSnapshot(state: AppState): WorkspaceSnapshot {
     pageNumbering: state.pageNumbering,
     overlays: state.overlays,
   };
+}
+
+function resolvePageBookmark(
+  page: PageItem,
+  bookmarks: BookmarkItem[]
+): BookmarkItem | undefined {
+  if (page.bookmarkId) {
+    const explicit = bookmarks.find((bm) => bm.id === page.bookmarkId);
+    if (explicit) return explicit;
+  }
+  return bookmarks.find((bm) =>
+    bm.pageIds && bm.pageIds.length > 0
+      ? bm.pageIds.includes(page.id)
+      : bm.documentIds && bm.documentIds.length > 0
+        ? bm.documentIds.includes(page.documentId)
+        : bm.documentId === page.documentId
+  );
+}
+
+function syncBookmarksWithPages(
+  pages: PageItem[],
+  bookmarks: BookmarkItem[],
+  options?: { dropEmptyForRemovedIds?: Set<string> }
+): BookmarkItem[] {
+  return bookmarks.flatMap((bm) => {
+    const members = pages.filter((p) => resolvePageBookmark(p, bookmarks)?.id === bm.id);
+    if (members.length === 0) {
+      if (
+        options?.dropEmptyForRemovedIds &&
+        (bm.pageIds?.some((id) => options.dropEmptyForRemovedIds!.has(id)) ||
+          options.dropEmptyForRemovedIds.has(bm.targetPageId))
+      ) {
+        return [];
+      }
+      return [
+        {
+          ...bm,
+          documentIds: [],
+          pageIds: [],
+          targetPageId: '',
+          itemCount: 0,
+        },
+      ];
+    }
+    const memberDocIds = Array.from(new Set(members.map((m) => m.documentId)));
+    const firstIdx = pages.findIndex((p) => p.id === members[0].id);
+    const nextTarget =
+      bm.targetPageId && members.some((m) => m.id === bm.targetPageId)
+        ? bm.targetPageId
+        : members[0].id;
+    return [
+      {
+        ...bm,
+        documentId: memberDocIds.includes(bm.documentId) ? bm.documentId : memberDocIds[0],
+        documentIds: memberDocIds,
+        pageIds: members.map((m) => m.id),
+        targetPageId: nextTarget,
+        pageIndex: Math.max(0, firstIdx),
+        itemCount: members.length,
+      },
+    ];
+  });
 }
 
 function perspectiveDraftFromPageSource(page: PageItem | undefined) {
@@ -1356,6 +1404,7 @@ export const useAppStore = create<AppState>((set, get) => {
     pageSetupInitialTab: 'margins',
     showOnboardingTour: false,
     showShortcutsModal: false,
+    showSaveAsModal: false,
     lastCustomMarginsMm: null,
     quickPrintCopies: 1,
     quickPrintCollate: true,
@@ -1412,6 +1461,7 @@ export const useAppStore = create<AppState>((set, get) => {
     // `useAppStore.getState().loadSampleWorkspace()`.
     loadSampleWorkspace: async () => {
       const before = captureSnapshot(get());
+      const { createSamplePrintShopWorkspace } = await import('../engine/pdfService');
       const sample = await createSamplePrintShopWorkspace();
       set({
         documents: sample.documents,
@@ -1440,6 +1490,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (files.length === 0) return;
       const before = captureSnapshot(get());
       const autoDeskew = get().settings.autoDeskewOnImport ?? false;
+      const { importFilesBatch } = await import('../engine/pdfService');
       const result = await importFilesBatch(files, undefined, { autoDeskew });
 
       if (result.documents.length > 0) {
@@ -1465,12 +1516,19 @@ export const useAppStore = create<AppState>((set, get) => {
         // on the sheet that was open before is what made a successful drop look like nothing happened.
         const firstImportedPage = result.pages[0];
         if (firstImportedPage) get().requestPreviewPage(firstImportedPage.id);
+        const isFa = get().settings.language === 'fa';
+        const pdfRec = detectPdfPaperRecommendation(result.documents, result.pages);
+        const recMessage = pdfRec
+          ? isFa
+            ? `اندازه PDF: ${pdfRec.detectedWidthMm}×${pdfRec.detectedHeightMm} mm — کاغذ پیشنهادی: ${pdfRec.label}`
+            : `Detected PDF (${pdfRec.detectedWidthMm}×${pdfRec.detectedHeightMm} mm, ${pdfRec.orientation}) — Recommended paper: ${pdfRec.label}`
+          : undefined;
         get().addToast({
           type: 'success',
-          title:
-            get().settings.language === 'fa'
-              ? `${result.documents.length} فایل (${result.pages.length} صفحه) اضافه شد`
-              : `Imported ${result.documents.length} file(s) (${result.pages.length} pages)`,
+          title: isFa
+            ? `${result.documents.length} فایل (${result.pages.length} صفحه) اضافه شد`
+            : `Imported ${result.documents.length} file(s) (${result.pages.length} pages)`,
+          ...(recMessage ? { message: recMessage } : {}),
         });
       }
 
@@ -1681,6 +1739,7 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     highlightPage: (pageId, multiSelect = false, rangeSelect = false) => {
+      let needsLazyPerspectiveDetect = false;
       set((state) => {
         const targetIndex = state.pages.findIndex((p) => p.id === pageId);
         if (targetIndex === -1) return state;
@@ -1711,6 +1770,9 @@ export const useAppStore = create<AppState>((set, get) => {
           }));
         }
 
+        const highlightedIds = nextPages.filter((p) => p.isHighlighted).map((p) => p.id);
+        const autoSwitchToSelected =
+          (multiSelect || rangeSelect) && highlightedIds.length > 1 && state.editScope === 'current';
         const shouldFollowHighlight =
           state.effects.scope === 'selected' && !hasActiveVisualEffects(state.effects);
 
@@ -1721,10 +1783,19 @@ export const useAppStore = create<AppState>((set, get) => {
           !state.perspectiveDrafts[pageId]
             ? initialPerspectiveDraftForPage(nextTargetPage)
             : null;
+        if (
+          state.canvasTool === 'perspective-crop' &&
+          nextTargetPage &&
+          !state.perspectiveDrafts[pageId] &&
+          !savedPerspDraft
+        ) {
+          needsLazyPerspectiveDetect = true;
+        }
 
         return {
           activePageId: pageId,
           pages: nextPages,
+          ...(autoSwitchToSelected ? { editScope: 'selected' as PageEditScope } : {}),
           ...(savedPerspDraft
             ? {
                 perspectiveDrafts: {
@@ -1737,12 +1808,20 @@ export const useAppStore = create<AppState>((set, get) => {
             ? {
                 effects: {
                   ...state.effects,
-                  targetPageIds: nextPages.filter((p) => p.isHighlighted).map((p) => p.id),
+                  targetPageIds: highlightedIds,
                 },
               }
             : {}),
         };
       });
+      if (needsLazyPerspectiveDetect) {
+        queueMicrotask(() => {
+          const curr = get();
+          if (curr.canvasTool === 'perspective-crop' && !curr.perspectiveDrafts[pageId]) {
+            void curr.autoDetectPerspectiveDraft(pageId, { silent: true });
+          }
+        });
+      }
     },
 
     selectAllForPrint: (selected) => {
@@ -1828,16 +1907,85 @@ export const useAppStore = create<AppState>((set, get) => {
       const state = get();
       const ids = new Set(pageIds);
       if (!ids.size || ids.size !== pageIds.length || ids.has(targetPageId) || (position !== 'before' && position !== 'after')) return;
-      const moving = state.pages.filter(page => ids.has(page.id));
+      const moving = state.pages.filter((page) => ids.has(page.id));
       if (moving.length !== ids.size) return; // A source disappeared while dragging.
-      const remaining = state.pages.filter(page => !ids.has(page.id));
-      const targetIndex = remaining.findIndex(page => page.id === targetPageId);
+      const remaining = state.pages.filter((page) => !ids.has(page.id));
+      const targetIndex = remaining.findIndex((page) => page.id === targetPageId);
       if (targetIndex < 0) return;
+      const targetPage = remaining[targetIndex];
+      const docsById = new Map(state.documents.map((d) => [d.id, d]));
+
+      const groupKeyOf = (p: PageItem): string => {
+        const bm = resolvePageBookmark(p, state.bookmarks);
+        if (bm) return `bm:${bm.id}`;
+        const doc = docsById.get(p.documentId);
+        if (doc?.batchGroupId) return `group:${doc.batchGroupId}`;
+        return `doc:${p.documentId}`;
+      };
+
+      const targetGroupKey = groupKeyOf(targetPage);
+      const isCrossGroup = moving.some((m) => groupKeyOf(m) !== targetGroupKey);
+      const targetBm = resolvePageBookmark(targetPage, state.bookmarks);
+      const targetDoc = docsById.get(targetPage.documentId);
+      const sourceHasBookmark = moving.some((m) => Boolean(resolvePageBookmark(m, state.bookmarks)));
+
       const insertion = targetIndex + (position === 'after' ? 1 : 0);
-      const next = [...remaining.slice(0,insertion), ...moving, ...remaining.slice(insertion)];
-      if (next.every((page,index) => page === state.pages[index])) return;
+      let nextBookmarks = state.bookmarks;
+      let nextRemaining = remaining;
+      let nextMoving = moving;
+
+      if (isCrossGroup && targetBm) {
+        nextRemaining = remaining.map((p) => {
+          const resolved = resolvePageBookmark(p, state.bookmarks);
+          return resolved && p.bookmarkId !== resolved.id
+            ? { ...p, bookmarkId: resolved.id }
+            : p;
+        });
+        nextMoving = moving.map((m) => ({ ...m, bookmarkId: targetBm.id }));
+      } else if (isCrossGroup && (sourceHasBookmark || Boolean(targetDoc?.batchGroupId))) {
+        const newBmId = `bm-group-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const targetGroupTitle =
+          targetDoc?.batchGroupTitle ?? targetDoc?.name ?? targetPage.documentName;
+        const targetMemberPages = remaining.filter((p) => groupKeyOf(p) === targetGroupKey);
+        const targetMemberIds = new Set(targetMemberPages.map((p) => p.id));
+        nextRemaining = remaining.map((p) => {
+          if (targetMemberIds.has(p.id)) return { ...p, bookmarkId: newBmId };
+          const resolved = resolvePageBookmark(p, state.bookmarks);
+          return resolved && p.bookmarkId !== resolved.id
+            ? { ...p, bookmarkId: resolved.id }
+            : p;
+        });
+        nextMoving = moving.map((m) => ({ ...m, bookmarkId: newBmId }));
+        nextBookmarks = [
+          ...state.bookmarks,
+          {
+            id: newBmId,
+            title: targetGroupTitle,
+            documentId: targetPage.documentId,
+            documentIds: Array.from(new Set(targetMemberPages.map((m) => m.documentId))),
+            pageIds: targetMemberPages.map((m) => m.id),
+            targetPageId: targetMemberPages[0]?.id ?? targetPage.id,
+            pageIndex: Math.max(0, targetIndex),
+            level: 0,
+            itemCount: targetMemberPages.length,
+          },
+        ];
+      }
+
+      const next = [
+        ...nextRemaining.slice(0, insertion),
+        ...nextMoving,
+        ...nextRemaining.slice(insertion),
+      ];
+      if (!isCrossGroup && next.every((page, index) => page === state.pages[index])) return;
       const before = captureSnapshot(state);
-      set({pages:next});
+      const syncedBookmarks = nextBookmarks.length
+        ? syncBookmarksWithPages(next, nextBookmarks)
+        : nextBookmarks;
+      set({
+        pages: next,
+        ...(syncedBookmarks !== state.bookmarks ? { bookmarks: syncedBookmarks } : {}),
+      });
       pushUndo('جابجایی ترتیب صفحات', 'Reorder pages', before, captureSnapshot(get()));
     },
 
@@ -1848,29 +1996,27 @@ export const useAppStore = create<AppState>((set, get) => {
       const moveSet = new Set(pageIds.filter((id) => state.pages.some((p) => p.id === id)));
       if (moveSet.size === 0) return;
 
-      const matchesBookmark = (page: PageItem, bm: BookmarkItem): boolean => {
-        if (page.bookmarkId !== undefined) return page.bookmarkId === bm.id;
-        if (bm.pageIds && bm.pageIds.length > 0) return bm.pageIds.includes(page.id);
-        if (bm.documentIds && bm.documentIds.length > 0) return bm.documentIds.includes(page.documentId);
-        return page.documentId === bm.documentId;
-      };
-
       const alreadyAllInTarget = Array.from(moveSet).every((id) => {
         const pg = state.pages.find((p) => p.id === id);
-        return pg ? matchesBookmark(pg, targetBm) : false;
+        return pg ? resolvePageBookmark(pg, state.bookmarks)?.id === targetBookmarkId : false;
       });
       if (alreadyAllInTarget) return;
 
       const before = captureSnapshot(state);
-      const updatedPages = state.pages.map((p) =>
-        moveSet.has(p.id) ? { ...p, bookmarkId: targetBookmarkId } : p
-      );
+      const updatedPages = state.pages.map((p) => {
+        if (moveSet.has(p.id)) return { ...p, bookmarkId: targetBookmarkId };
+        const resolved = resolvePageBookmark(p, state.bookmarks);
+        if (resolved && p.bookmarkId !== resolved.id) {
+          return { ...p, bookmarkId: resolved.id };
+        }
+        return p;
+      });
       const remaining = updatedPages.filter((p) => !moveSet.has(p.id));
       const moved = updatedPages.filter((p) => moveSet.has(p.id));
 
       let insertIdx = -1;
       for (let i = remaining.length - 1; i >= 0; i--) {
-        if (matchesBookmark(remaining[i], targetBm)) {
+        if (resolvePageBookmark(remaining[i], state.bookmarks)?.id === targetBookmarkId) {
           insertIdx = i + 1;
           break;
         }
@@ -1885,29 +2031,7 @@ export const useAppStore = create<AppState>((set, get) => {
         ...remaining.slice(insertIdx),
       ];
 
-      const nextBookmarks: BookmarkItem[] = state.bookmarks.map((bm) => {
-        const members = reorderedPages.filter((p) => matchesBookmark(p, bm));
-        if (members.length === 0) {
-          return {
-            ...bm,
-            documentIds: [],
-            pageIds: [],
-            targetPageId: '',
-            itemCount: 0,
-          };
-        }
-        const memberDocIds = Array.from(new Set(members.map((m) => m.documentId)));
-        const firstIdx = reorderedPages.findIndex((p) => p.id === members[0].id);
-        return {
-          ...bm,
-          documentId: memberDocIds.includes(bm.documentId) ? bm.documentId : memberDocIds[0],
-          documentIds: memberDocIds,
-          pageIds: members.map((m) => m.id),
-          targetPageId: members[0].id,
-          pageIndex: Math.max(0, firstIdx),
-          itemCount: members.length,
-        };
-      });
+      const nextBookmarks = syncBookmarksWithPages(reorderedPages, state.bookmarks);
 
       set({
         pages: reorderedPages,
@@ -1929,6 +2053,109 @@ export const useAppStore = create<AppState>((set, get) => {
       });
     },
 
+    movePagesToGroup: (pageIds, target) => {
+      const state = get();
+      if (target.bookmarkId && state.bookmarks.some((bm) => bm.id === target.bookmarkId)) {
+        get().movePagesToBookmark(pageIds, target.bookmarkId);
+        return;
+      }
+      const anchorPage = target.targetPageId
+        ? state.pages.find((p) => p.id === target.targetPageId)
+        : undefined;
+      if (!anchorPage) return;
+
+      const resolvedAnchorBm = resolvePageBookmark(anchorPage, state.bookmarks);
+      if (resolvedAnchorBm) {
+        get().movePagesToBookmark(pageIds, resolvedAnchorBm.id);
+        return;
+      }
+
+      const moveSet = new Set(pageIds.filter((id) => state.pages.some((p) => p.id === id)));
+      if (moveSet.size === 0) return;
+
+      const docsById = new Map(state.documents.map((d) => [d.id, d]));
+      const anchorDoc = docsById.get(anchorPage.documentId);
+      const isTargetMember = (p: PageItem): boolean => {
+        if (resolvePageBookmark(p, state.bookmarks)) return false;
+        const pDoc = docsById.get(p.documentId);
+        if (anchorDoc?.batchGroupId) {
+          return pDoc?.batchGroupId === anchorDoc.batchGroupId;
+        }
+        return p.documentId === anchorPage.documentId;
+      };
+
+      const targetMembers = state.pages.filter(isTargetMember);
+      if (Array.from(moveSet).every((id) => targetMembers.some((m) => m.id === id))) {
+        return;
+      }
+
+      const before = captureSnapshot(state);
+      const newBmId = `bm-group-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const groupTitle = anchorDoc?.batchGroupTitle ?? anchorDoc?.name ?? anchorPage.documentName;
+      const targetMemberSet = new Set(targetMembers.map((m) => m.id));
+
+      const updatedPages = state.pages.map((p) => {
+        if (moveSet.has(p.id) || targetMemberSet.has(p.id)) {
+          return { ...p, bookmarkId: newBmId };
+        }
+        const resolved = resolvePageBookmark(p, state.bookmarks);
+        if (resolved && p.bookmarkId !== resolved.id) {
+          return { ...p, bookmarkId: resolved.id };
+        }
+        return p;
+      });
+
+      const remaining = updatedPages.filter((p) => !moveSet.has(p.id));
+      const moved = updatedPages.filter((p) => moveSet.has(p.id));
+
+      let insertIdx = -1;
+      for (let i = remaining.length - 1; i >= 0; i--) {
+        if (remaining[i].bookmarkId === newBmId) {
+          insertIdx = i + 1;
+          break;
+        }
+      }
+      if (insertIdx < 0) insertIdx = remaining.length;
+
+      const reorderedPages = [
+        ...remaining.slice(0, insertIdx),
+        ...moved,
+        ...remaining.slice(insertIdx),
+      ];
+
+      const newBookmark: BookmarkItem = {
+        id: newBmId,
+        title: groupTitle,
+        documentId: anchorPage.documentId,
+        documentIds: Array.from(new Set(targetMembers.map((m) => m.documentId))),
+        pageIds: [],
+        targetPageId: anchorPage.id,
+        pageIndex: 0,
+        level: 0,
+        itemCount: 0,
+      };
+      const nextBookmarks = syncBookmarksWithPages(reorderedPages, [...state.bookmarks, newBookmark]);
+
+      set({
+        pages: reorderedPages,
+        bookmarks: nextBookmarks,
+      });
+
+      const isFa = state.settings.language === 'fa';
+      pushUndo(
+        `انتقال ${moved.length} تصویر به گروه «${groupTitle}»`,
+        `Move ${moved.length} item(s) to "${groupTitle}"`,
+        before,
+        captureSnapshot(get())
+      );
+      get().addToast({
+        type: 'success',
+        title: isFa
+          ? `${moved.length} مورد به گروه «${groupTitle}» منتقل شد`
+          : `Moved ${moved.length} item(s) to "${groupTitle}"`,
+      });
+    },
+
     moveHighlightedPages: (direction) => {
       const state = get();
       const next = state.pages.slice();
@@ -1947,7 +2174,27 @@ export const useAppStore = create<AppState>((set, get) => {
       pushUndo('جابجایی صفحات انتخاب‌شده', 'Move selected pages', before, captureSnapshot(get()));
     },
 
-    setEditScope: (scope) => set({ editScope: scope }),
+    setEditScope: (scope) =>
+      set((state) => {
+        const highlightedIds = state.pages.filter((p) => p.isHighlighted).map((p) => p.id);
+        const nextEffectsScope = scope === 'all' ? 'all' : 'selected';
+        let nextTargetPageIds = state.effects.targetPageIds;
+        if (nextEffectsScope === 'all') {
+          nextTargetPageIds = undefined;
+        } else if (scope === 'selected') {
+          nextTargetPageIds = highlightedIds;
+        } else if (state.effects.targetPageIds === undefined) {
+          nextTargetPageIds = highlightedIds;
+        }
+        return {
+          editScope: scope,
+          effects: {
+            ...state.effects,
+            scope: nextEffectsScope,
+            targetPageIds: nextTargetPageIds,
+          },
+        };
+      }),
 
     setActiveOccurrenceKey: (occurrenceKey) => set({ activeOccurrenceKey: occurrenceKey }),
 
@@ -2268,15 +2515,28 @@ export const useAppStore = create<AppState>((set, get) => {
 
       set({ isAutoDetectingPerspective: true });
       try {
+        const { autoDetectPagePerspectiveQuad } = await import('../engine/perspectiveCrop');
         const res = await autoDetectPagePerspectiveQuad({
           page: detectPage,
           sourceDoc: doc,
           effectiveRotation,
         });
-        const latest = get();
-        // Only apply if still targeting an active perspective session or manual trigger
         if (res.found) {
-          latest.setPerspectiveDraft(targetPage.id, res.quad, { effectiveRotation });
+          if (!prevSource && doc?.fileType === 'image' && res.detectedBoundaries) {
+            set((curr) => ({
+              pages: curr.pages.map((p) => {
+                if (p.id !== targetPage.id || p.overrides?.detectedBoundaries) return p;
+                return {
+                  ...p,
+                  overrides: {
+                    ...(p.overrides ?? {}),
+                    detectedBoundaries: res.detectedBoundaries,
+                  },
+                };
+              }),
+            }));
+          }
+          get().setPerspectiveDraft(targetPage.id, res.quad, { effectiveRotation });
           set({ isAutoDetectingPerspective: false });
           if (!opts?.silent) {
             get().addToast({
@@ -2356,6 +2616,7 @@ export const useAppStore = create<AppState>((set, get) => {
           const appliedRotation =
             draft.effectiveRotation ?? prevSource?.effectiveRotation ?? sourcePage.rotation;
 
+          const { rectifyPagePerspective } = await import('../engine/perspectiveCrop');
           const rectified = await rectifyPagePerspective({
             page: sourcePage,
             sourceDoc: doc,
@@ -2510,6 +2771,9 @@ export const useAppStore = create<AppState>((set, get) => {
           const sourceMime: 'image/png' | 'image/jpeg' =
             (doc.preDeskewMimeType ?? doc.mimeType) === 'image/jpeg' ? 'image/jpeg' : 'image/png';
 
+          const { autoDeskewDecodedImage, toDetectedDocumentBoundaries } = await import(
+            '../engine/scanBoundaryDetector'
+          );
           const deskewed = await autoDeskewDecodedImage({
             bytes: sourceBytes,
             mimeType: sourceMime,
@@ -2670,6 +2934,8 @@ export const useAppStore = create<AppState>((set, get) => {
         globalThumbnailCache.set(page.id, previewUrl);
         releaseCrispPreviewDocument(doc.id);
 
+        const { detectRawScanBoundariesFromEncodedBytes, toDetectedDocumentBoundaries } =
+          await import('../engine/scanBoundaryDetector');
         const rawDetect = await detectRawScanBoundariesFromEncodedBytes(origBytes, origMime);
         const detected = toDetectedDocumentBoundaries(rawDetect);
         const deskewInfo = page.overrides.deskewInfo;
@@ -2886,19 +3152,26 @@ export const useAppStore = create<AppState>((set, get) => {
       if (pageIds.length === 0) return;
       const before = captureSnapshot(get());
       const idSet = new Set(pageIds);
+      const stamp = Date.now();
       set((state) => {
         const next: PageItem[] = [];
         for (const p of state.pages) {
-          next.push(p);
+          const resolvedBm = resolvePageBookmark(p, state.bookmarks);
+          const basePage =
+            resolvedBm && p.bookmarkId !== resolvedBm.id ? { ...p, bookmarkId: resolvedBm.id } : p;
+          next.push(basePage);
           if (idSet.has(p.id)) {
+            const rand = Math.random().toString(36).slice(2, 6);
             next.push({
-              ...structuredClone(p),
-              id: `${p.id}-dup-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              ...structuredClone(basePage),
+              id: `${p.id}-dup-${stamp}-${rand}`,
               isHighlighted: true,
+              ...(resolvedBm ? { bookmarkId: resolvedBm.id } : {}),
             });
           }
         }
-        return { pages: next };
+        const nextBookmarks = syncBookmarksWithPages(next, state.bookmarks);
+        return { pages: next, bookmarks: nextBookmarks };
       });
       pushUndo('تکثیر صفحه (Duplicate)', 'Duplicate page(s)', before, captureSnapshot(get()));
     },
@@ -2932,6 +3205,7 @@ export const useAppStore = create<AppState>((set, get) => {
             ? 'preserve-uniform-global'
             : 'bake-all';
 
+        const { mergeEditedPagesToSingleImage } = await import('../engine/imageMerge');
         const merged = await mergeEditedPagesToSingleImage({
           pages: orderedSourcePages,
           allPages: state.pages,
@@ -3198,19 +3472,26 @@ export const useAppStore = create<AppState>((set, get) => {
       const idSet = new Set(pageIds);
       if (!idSet.size) return;
       const before = captureSnapshot(get());
+      const stamp = Date.now();
       set((state) => {
         const next: PageItem[] = [];
         for (const p of state.pages) {
-          next.push(p);
+          const resolvedBm = resolvePageBookmark(p, state.bookmarks);
+          const basePage =
+            resolvedBm && p.bookmarkId !== resolvedBm.id ? { ...p, bookmarkId: resolvedBm.id } : p;
+          next.push(basePage);
           if (!idSet.has(p.id)) continue;
           for (let i = 1; i < safeCount; i++) {
+            const rand = Math.random().toString(36).slice(2, 5);
             next.push({
-              ...structuredClone(p),
-              id: `${p.id}-arr-${i}-${Date.now()}`,
+              ...structuredClone(basePage),
+              id: `${p.id}-arr-${i}-${stamp}-${rand}`,
+              ...(resolvedBm ? { bookmarkId: resolvedBm.id } : {}),
             });
           }
         }
-        return { pages: next };
+        const nextBookmarks = syncBookmarksWithPages(next, state.bookmarks);
+        return { pages: next, bookmarks: nextBookmarks };
       });
       pushUndo(
         `تکرار آرایه‌ای ${idSet.size} صفحه (${safeCount} نسخه)`,
@@ -3236,7 +3517,11 @@ export const useAppStore = create<AppState>((set, get) => {
         accentColor: '#94a3b8',
         lines: [],
       });
-      const makeBlank = (refPage: PageItem | undefined, serial: number): PageItem => ({
+      const makeBlank = (
+        refPage: PageItem | undefined,
+        serial: number,
+        bookmarkId?: string
+      ): PageItem => ({
         id: `blank-${Date.now()}-${serial}-${Math.random().toString(36).slice(2, 6)}`,
         documentId: refPage?.documentId ?? 'blank-doc',
         documentName: refPage?.documentName ?? 'صفحات الحاقی',
@@ -3250,6 +3535,7 @@ export const useAppStore = create<AppState>((set, get) => {
         colorProfile: 'blank',
         inkCoveragePercent: 0,
         thumbnailDataUrl: blankThumb,
+        ...(bookmarkId ? { bookmarkId } : {}),
       });
 
       const before = captureSnapshot(get());
@@ -3266,10 +3552,16 @@ export const useAppStore = create<AppState>((set, get) => {
         const next: PageItem[] = [];
         let serial = 0;
         for (const page of state.pages) {
-          next.push(page);
-          if (afterIds.has(page.id)) next.push(makeBlank(page, serial++));
+          const resolvedBm = resolvePageBookmark(page, state.bookmarks);
+          const basePage =
+            resolvedBm && page.bookmarkId !== resolvedBm.id
+              ? { ...page, bookmarkId: resolvedBm.id }
+              : page;
+          next.push(basePage);
+          if (afterIds.has(page.id)) next.push(makeBlank(basePage, serial++, resolvedBm?.id ?? basePage.bookmarkId));
         }
-        return { pages: next };
+        const nextBookmarks = syncBookmarksWithPages(next, state.bookmarks);
+        return { pages: next, bookmarks: nextBookmarks };
       });
 
       pushUndo('درج صفحه خالی', 'Insert Blank Page', before, captureSnapshot(get()));
@@ -4046,7 +4338,14 @@ export const useAppStore = create<AppState>((set, get) => {
                 ...patch.shadowBalance,
               })
             : state.effects.shadowBalance ?? { ...DEFAULT_SHADOW_BALANCE };
+        const nextEditScope: PageEditScope =
+          patch.scope === 'all'
+            ? 'all'
+            : patch.scope === 'selected' && state.editScope === 'all'
+              ? 'selected'
+              : state.editScope;
         return {
+          ...(nextEditScope !== state.editScope ? { editScope: nextEditScope } : {}),
           effects: {
             ...state.effects,
             ...patch,
@@ -4287,6 +4586,7 @@ export const useAppStore = create<AppState>((set, get) => {
             }
           }
           if (bytes && bytes.length > 0) {
+            const { decodeImageBytesToRgba } = await import('../engine/scanBoundaryDetector');
             const decoded = await decodeImageBytesToRgba(bytes, mimeType);
             const analysis = analyzePageIllumination(
               decoded.rgba,
@@ -5197,7 +5497,7 @@ export const useAppStore = create<AppState>((set, get) => {
         pdfExportOptions: { ...state.pdfExportOptions, ...patch },
       })),
 
-    exportMergedOrImposedPdf: async (onlyHighlighted = false) => {
+    exportMergedOrImposedPdf: async (onlyHighlighted = false, customFileName?: string) => {
       if(get().textEdit)get().finishTextEdit();
       const state = get();
       const targetPages = onlyHighlighted
@@ -5221,6 +5521,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const exportPages = onlyHighlighted
           ? targetPages.map((p) => (p.selectedForPrint ? p : { ...p, selectedForPrint: true }))
           : targetPages;
+        const { exportImposedPdf } = await import('../engine/pdfService');
         const pdfBytes = await exportImposedPdf({
           documents: state.documents,
           pages: exportPages,
@@ -5235,9 +5536,16 @@ export const useAppStore = create<AppState>((set, get) => {
           onProgress: (percent) => set({ exportProgress: percent }),
         });
 
-        const fileName = onlyHighlighted
-          ? `PrintStudio-Extracted-${targetPages.length}p.pdf`
-          : `PrintStudio-Imposed-${state.layout.rows}x${state.layout.cols}-${Date.now()}.pdf`;
+        const cleanCustom = customFileName
+          ?.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
+          .trim();
+        const fileName = cleanCustom
+          ? cleanCustom.toLowerCase().endsWith('.pdf')
+            ? cleanCustom
+            : `${cleanCustom}.pdf`
+          : onlyHighlighted
+            ? `PrintStudio-Extracted-${targetPages.length}p.pdf`
+            : `PrintStudio-Imposed-${state.layout.rows}x${state.layout.cols}-${Date.now()}.pdf`;
 
         triggerBlobDownload(pdfBytes, fileName, 'application/pdf');
 
@@ -5275,6 +5583,7 @@ export const useAppStore = create<AppState>((set, get) => {
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
       try {
         let previewPageCount: number | null = null;
+        const { exportImposedPdf } = await import('../engine/pdfService');
         const pdfBytes = await exportImposedPdf({
           documents: state.documents,
           pages: targetPages,
@@ -5291,7 +5600,9 @@ export const useAppStore = create<AppState>((set, get) => {
             previewPageCount = sheetCount;
           },
         });
-        const pageCount = previewPageCount ?? (await PDFDocument.load(pdfBytes)).getPageCount();
+        const pageCount =
+          previewPageCount ??
+          (await (await import('pdf-lib')).PDFDocument.load(pdfBytes)).getPageCount();
         const safeBytes =
           pdfBytes.byteOffset === 0 && pdfBytes.byteLength === pdfBytes.buffer.byteLength
             ? (pdfBytes.buffer as ArrayBuffer)
@@ -5331,7 +5642,7 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ pdfPreviewModal: null });
     },
 
-    savePspProject: () => {
+    savePspProject: (customFileName?: string) => {
       if(get().textEdit)get().finishTextEdit();
       const state = get();
       const project: PspProjectFile = {
@@ -5348,17 +5659,25 @@ export const useAppStore = create<AppState>((set, get) => {
         bookmarks: state.bookmarks,
       };
       void ipcBridge.saveAutoSaveSession(project);
+      const cleanCustom = customFileName
+        ?.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
+        .trim();
+      const fileName = cleanCustom
+        ? cleanCustom.toLowerCase().endsWith('.psp')
+          ? cleanCustom
+          : `${cleanCustom}.psp`
+        : `PrintStudio-Session-${Date.now()}.psp`;
       triggerBlobDownload(
         JSON.stringify(project, null, 2),
-        `PrintStudio-Session-${Date.now()}.psp`,
+        fileName,
         'application/json'
       );
       state.addToast({
         type: 'success',
         title:
           state.settings.language === 'fa'
-            ? 'پروژه با فرمت .psp ذخیره شد (Auto-save نیز به‌روزرسانی گردید)'
-            : 'Project saved as .psp file',
+            ? `پروژه (${fileName}) با فرمت .psp ذخیره شد`
+            : `Project (${fileName}) saved as .psp file`,
       });
     },
 
@@ -5654,6 +5973,42 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+    applyRecommendedPdfPaper: () => {
+      const state = get();
+      const rec = detectPdfPaperRecommendation(state.documents, state.pages);
+      if (!rec) return false;
+      const std = STANDARD_PAPER_SIZES[rec.paperSize];
+      const activePrinter =
+        state.printers.find((p) => p.name === state.selectedPrinterName) ?? state.printers[0];
+      if (activePrinter) {
+        const driverOpts = activePrinter.capabilities.paperOptions?.length
+          ? activePrinter.capabilities.paperOptions
+          : (activePrinter.capabilities.supportedPapers ?? []).map((id) => {
+              const d = id !== 'Custom' ? STANDARD_PAPER_SIZES[id] : std;
+              return { id, name: String(id), widthMm: d.widthMm, heightMm: d.heightMm };
+            });
+        const matched = findDriverPaperOptionForPreset(rec.paperSize, driverOpts);
+        void state.updatePrinterProfile(activePrinter.name, {
+          paperSize: matched?.id ?? rec.paperSize,
+          paperName: matched?.name ?? rec.paperSize,
+          paperWidthMm: matched ? Math.min(matched.widthMm, matched.heightMm) : std.widthMm,
+          paperHeightMm: matched ? Math.max(matched.widthMm, matched.heightMm) : std.heightMm,
+          orientation: rec.orientation,
+        });
+      } else {
+        state.updateLayout(
+          {
+            paperSize: rec.paperSize,
+            customWidthMm: std.widthMm,
+            customHeightMm: std.heightMm,
+            orientation: rec.orientation,
+          },
+          true
+        );
+      }
+      return true;
+    },
+
     setDefaultPrinter: async (printerName) => {
       await ipcBridge.setDefaultPrinter(printerName);
       const printers = (await ipcBridge.listPrinters()).map(sanitizePrinterInfo);
@@ -5809,6 +6164,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
       try {
         ensureNotCanceled();
+        const { exportImposedPdf, renderPdfToSheetPngs } = await import('../engine/pdfService');
         let imposedPdfBytes = await exportImposedPdf({
           documents: state.documents,
           pages: targetPages.map((p) => ({ ...p, selectedForPrint: true })),
@@ -5835,6 +6191,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
         // Apply sheet-level Odd/Even & Reverse filters directly on the imposed PDF sheets
         if (finalRequest.oddEvenFilter !== 'all' || finalRequest.reverseOrder) {
+          const { PDFDocument } = await import('pdf-lib');
           const srcPdf = await PDFDocument.load(imposedPdfBytes);
           const filteredPdf = await PDFDocument.create();
           let sheetIndices = Array.from({ length: srcPdf.getPageCount() }, (_, i) => i);
@@ -6209,6 +6566,7 @@ export const useAppStore = create<AppState>((set, get) => {
     importTicketSourceFiles: async (files) => {
       if (!files.length) return;
       const autoDeskew = get().settings.autoDeskewOnImport ?? false;
+      const { importFilesBatch } = await import('../engine/pdfService');
       const result = await importFilesBatch([files[0]], undefined, { autoDeskew });
       const isFa = get().settings.language === 'fa';
       if (result.documents.length > 0 && result.pages.length > 0) {
@@ -6391,6 +6749,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const nextLayout = buildTicketStudioLayout(state.layout, config);
         const nextOverlays = buildTicketStudioOverlays(config, nextLayout, generatedPages);
 
+        const { exportImposedPdf } = await import('../engine/pdfService');
         const pdfBytes = await exportImposedPdf({
           documents: [sourceDoc],
           pages: generatedPages,
@@ -6489,6 +6848,9 @@ export const useAppStore = create<AppState>((set, get) => {
 
           try {
             const state = get();
+            const { inspectPdfForLithography, prepareLithoInputToPdfBytes } = await import(
+              '../engine/lithographyPreflight'
+            );
             const prepared = await prepareLithoInputToPdfBytes(
               rawBytes,
               file.name,
@@ -6570,6 +6932,7 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     loadSampleLithoJob: async () => {
+      const { createSampleLithoPdfBytes } = await import('../engine/lithographyPreflight');
       const bytes = await createSampleLithoPdfBytes();
       const safeBytes = new Uint8Array(bytes);
       const file = new File([safeBytes], 'بروشور-تست-۴رنگ-دوصفحه‌ای.pdf', {
@@ -6753,6 +7116,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!job || !bytes) return;
       set({ lithoBusy: true });
       try {
+        const { inspectPdfForLithography } = await import('../engine/lithographyPreflight');
         const metadata = await inspectPdfForLithography(bytes, job.fileName, {
           colorSettings: state.lithoColorSettings,
           tacThresholdPercent: state.lithoTacThreshold,
@@ -6783,6 +7147,9 @@ export const useAppStore = create<AppState>((set, get) => {
 
       set({ lithoBusy: true, lithoProgress: 20 });
       try {
+        const { autoFixPdfForLithography, inspectPdfForLithography } = await import(
+          '../engine/lithographyPreflight'
+        );
         const fixedBytes = await autoFixPdfForLithography(
           inputBytes,
           job.metadata,
@@ -6850,6 +7217,9 @@ export const useAppStore = create<AppState>((set, get) => {
 
       set({ lithoBusy: true, lithoProgress: 5 });
       try {
+        const { createZipArchive, generateLithographyExports } = await import(
+          '../engine/lithographyExport'
+        );
         const result = await generateLithographyExports({
           pdfBytes,
           metadata: job.metadata,
@@ -6929,9 +7299,11 @@ export const useAppStore = create<AppState>((set, get) => {
       if (!job || !job.metadata || !job.preflight) return;
       const base = job.fileName.replace(/\.pdf$/i, '');
       if (format === 'html') {
+        const { buildPreflightReportHtml } = await import('../engine/lithographyPreflight');
         const html = buildPreflightReportHtml(job.metadata, job.preflight);
         triggerBlobDownload(html, `${base}_Preflight_Report.html`, 'text/html;charset=utf-8');
       } else {
+        const { buildPreflightReportPdf } = await import('../engine/lithographyPreflight');
         const pdfBytes = await buildPreflightReportPdf(job.metadata, job.preflight);
         triggerBlobDownload(pdfBytes, `${base}_Preflight_Report.pdf`, 'application/pdf');
       }
@@ -7141,6 +7513,8 @@ export const useAppStore = create<AppState>((set, get) => {
 
       set({ lithoBusy: true, lithoProgress: 10 });
       try {
+        const { exportImposedPdf } = await import('../engine/pdfService');
+        const { PDFDocument } = await import('pdf-lib');
         let outBytes = await exportImposedPdf({
           documents: state.documents,
           pages: selectedPages,
@@ -7219,6 +7593,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const addedJobs: BatchJobItem[] = [];
 
       const batchAutoDeskew = state.settings.autoDeskewOnImport ?? false;
+      const { importFilesBatch } = await import('../engine/pdfService');
       for (const file of files) {
         const result = await importFilesBatch([file], undefined, { autoDeskew: batchAutoDeskew });
         for (const doc of result.documents) {
@@ -7588,6 +7963,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
           if (canceledBatchJobIds.has(jobId) || batchRunPaused) continue;
 
+          const { exportImposedPdf, renderPdfToSheetPngs } = await import('../engine/pdfService');
           const imposedPdfBytes = await exportImposedPdf({
             documents: currentJob.snapshotDocuments,
             pages: plan.targetPages,
@@ -8074,6 +8450,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (modal === 'pageSetup') set({ showPageSetupModal: open });
       if (modal === 'tour') set({ showOnboardingTour: open });
       if (modal === 'shortcuts') set({ showShortcutsModal: open });
+      if (modal === 'saveAs') set({ showSaveAsModal: open });
     },
     openPageSetup: (tab = 'margins') => {
       set({ pageSetupInitialTab: tab, showPageSetupModal: true });
