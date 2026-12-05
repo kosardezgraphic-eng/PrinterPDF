@@ -196,15 +196,17 @@ describe('TopToolRibbon & ToolPanel routing', () => {
     expect(printerGroup.nextElementSibling).toBe(printNowBtn);
     expect(printNowBtn.nextElementSibling).toBe(quickPrintBtn);
 
-    // Direct visual adjustment tools exist in Quick section (compact) and update effects state
+    // Direct visual adjustment tools + Reset exist in Quick section (compact) and update state
     const quickStrip = container.querySelector('[data-ribbon-quick-access]')!;
     expect(quickStrip).not.toBeNull();
+    const quickResetBtn = quickStrip.querySelector<HTMLButtonElement>('[data-ribbon-quick="reset"]')!;
     const quickGrayBtn = quickStrip.querySelector<HTMLButtonElement>('[data-ribbon-quick="grayscale"]')!;
     const quickBlackTextBtn = quickStrip.querySelector<HTMLButtonElement>('[data-ribbon-quick="black-text"]')!;
     const quickBwBtn = quickStrip.querySelector<HTMLButtonElement>('[data-ribbon-quick="bw-threshold"]')!;
     const quickBrightnessInput = quickStrip.querySelector<HTMLInputElement>('[data-ribbon-quick-slider="brightness"]')!;
     const quickContrastInput = quickStrip.querySelector<HTMLInputElement>('[data-ribbon-quick-slider="contrast"]')!;
     const quickGammaInput = quickStrip.querySelector<HTMLInputElement>('[data-ribbon-quick-slider="gamma"]')!;
+    expect(quickResetBtn).not.toBeNull();
     expect(quickGrayBtn).not.toBeNull();
     expect(quickBlackTextBtn).not.toBeNull();
     expect(quickBwBtn).not.toBeNull();

@@ -497,6 +497,22 @@ export const TopToolRibbon: React.FC = () => {
 
           <button
             type="button"
+            data-ribbon-quick="reset"
+            onClick={() => resetAllSettings()}
+            title={
+              isFa
+                ? 'بازگردانی تمام تنظیمات به پیش‌فرض (Alt+F6)'
+                : 'Reset all sheet settings to defaults (Alt+F6)'
+            }
+            aria-label={labels.reset}
+            className={quickPinBtnClass(false)}
+          >
+            <RotateCcw className="h-3 w-3 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+            <span>{labels.reset}</span>
+          </button>
+
+          <button
+            type="button"
             data-ribbon-pinned="select-move"
             aria-pressed={canvasTool === 'move' && eraseTool === 'off'}
             onClick={handleSelectMoveClick}
