@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeft,
+  ArrowRight,
   Binary,
   Blend,
   Bold,
   BookOpen,
   Boxes,
+  Check,
   ChevronDown,
   ClipboardCheck,
   ClipboardPaste,
@@ -31,11 +34,14 @@ import {
   ImagePlus,
   Layers,
   LayoutGrid,
+  LayoutList,
   Magnet,
   Maximize2,
   MousePointer2,
+  Move,
   PackagePlus,
   PanelsTopLeft,
+  Plus,
   Printer,
   Puzzle,
   RotateCcw,
@@ -52,6 +58,7 @@ import {
   Trash2,
   Type,
   Wand2,
+  X,
 } from 'lucide-react';
 import type { PdfCompressionMode, PdfImageHandling } from '@shared/models';
 import { useAppStore, type InspectorToolId } from '../store/useAppStore';
@@ -62,11 +69,18 @@ import {
   ACCEPTED_DOCUMENT_INPUT_ACCEPT,
   ACCEPTED_IMAGE_INPUT_ACCEPT,
 } from '../engine/pdfHelpers';
+import {
+  getRibbonItemDefinition,
+  type RibbonCategoryId,
+  type RibbonItemId,
+  type RibbonMenuId,
+} from '../engine/ribbonCustomization';
 import { SettingsPresetMenu } from './SettingsPresets';
+import { RibbonCustomizeModal } from './RibbonCustomizeModal';
 import { Tooltip } from './Tooltip';
 import { t } from '../i18n/translations';
 
-export type RibbonCategoryId = 'file' | 'layout' | 'tools' | 'view';
+export type { RibbonCategoryId } from '../engine/ribbonCustomization';
 
 const PerspectiveCornersIcon: React.FC<{ className?: string }> = ({ className = 'h-3.5 w-3.5' }) => (
   <svg
@@ -86,6 +100,22 @@ const PerspectiveCornersIcon: React.FC<{ className?: string }> = ({ className = 
     <circle cx="3" cy="18" r="1.6" fill="currentColor" />
   </svg>
 );
+
+const ADJUSTMENT_ITEM_SET = new Set<RibbonItemId>([
+  'grayscale',
+  'black-text',
+  'bw-threshold',
+  'brightness',
+  'contrast',
+  'gamma',
+]);
+
+const DIVIDER_BEFORE_BY_CATEGORY: Partial<Record<RibbonCategoryId, Set<RibbonItemId>>> = {
+  file: new Set<RibbonItemId>(['add-files', 'open-project', 'pdf']),
+  layout: new Set<RibbonItemId>(['booklet']),
+  tools: new Set<RibbonItemId>(['text']),
+  view: new Set<RibbonItemId>(['snap', 'preflight']),
+};
 
 export const TopToolRibbon: React.FC = () => {
   const {
@@ -116,6 +146,8 @@ export const TopToolRibbon: React.FC = () => {
     isExportingPdf,
     exportProgress,
     isGeneratingPdfPreview,
+    ribbonMenuConfig,
+    showCustomizeMenusModal,
     resetAllSettings,
     importFiles,
     importFromClipboard,
@@ -152,15 +184,26 @@ export const TopToolRibbon: React.FC = () => {
     openPspProjectFile,
     sendStudioSheetsToLithography,
     setModalState,
+    removeRibbonMenuItem,
+    moveRibbonMenuItem,
+    transferRibbonMenuItem,
+    reorderRibbonCategoryTabs,
   } = useAppStore();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pictureInputRef = useRef<HTMLInputElement>(null);
   const pspInputRef = useRef<HTMLInputElement>(null);
   const arrayMenuRef = useRef<HTMLDivElement>(null);
-  const [arrayMenuOpen, setArrayMenuOpen] = useState(false);
+  const [arrayMenuSurface, setArrayMenuSurface] = useState<RibbonMenuId | null>(null);
   const [customArrayCount, setCustomArrayCount] = useState('3');
   const [activeCategory, setActiveCategory] = useState<RibbonCategoryId>('file');
+  const [inlineEditMode, setInlineEditMode] = useState(false);
+  const [customizeInitialMenu, setCustomizeInitialMenu] = useState<RibbonMenuId>('quick');
+  const [draggedItem, setDraggedItem] = useState<{
+    menuId: RibbonMenuId;
+    itemId: RibbonItemId;
+  } | null>(null);
+  const [draggedCategoryIdx, setDraggedCategoryIdx] = useState<number | null>(null);
 
   useEffect(() => {
     const onAddFilesTrigger = () => {
@@ -171,15 +214,15 @@ export const TopToolRibbon: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (!arrayMenuOpen) return;
+    if (!arrayMenuSurface) return;
     const onDown = (e: MouseEvent) => {
       if (arrayMenuRef.current && !arrayMenuRef.current.contains(e.target as Node)) {
-        setArrayMenuOpen(false);
+        setArrayMenuSurface(null);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setArrayMenuOpen(false);
+        setArrayMenuSurface(null);
       }
     };
     window.addEventListener('mousedown', onDown);
@@ -188,7 +231,7 @@ export const TopToolRibbon: React.FC = () => {
       window.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
     };
-  }, [arrayMenuOpen]);
+  }, [arrayMenuSurface]);
 
   const lang = settings.language;
   const isFa = lang === 'fa';
@@ -383,6 +426,11 @@ export const TopToolRibbon: React.FC = () => {
     }
   };
 
+  const openCustomizerFor = (menuId: RibbonMenuId) => {
+    setCustomizeInitialMenu(menuId);
+    setModalState('customizeMenus', true);
+  };
+
   const ribbonBtnClass = (active: boolean) =>
     `relative flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
       active
@@ -391,18 +439,24 @@ export const TopToolRibbon: React.FC = () => {
     }`;
 
   const quickPinBtnClass = (active: boolean) =>
-    `relative flex h-6 items-center gap-1 rounded-md border px-1.5 text-[10px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+    `relative flex h-6 items-center gap-1 rounded-md border px-1.5 text-[10px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
       active
         ? 'border-sky-500 bg-sky-50 text-sky-700 shadow-xs dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
         : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-200 dark:hover:bg-slate-700'
     }`;
 
-  const categories: Array<{ id: RibbonCategoryId; label: string }> = [
-    { id: 'file', label: labels.catFile },
-    { id: 'layout', label: labels.catLayout },
-    { id: 'tools', label: labels.catTools },
-    { id: 'view', label: labels.catView },
-  ];
+  const categoryLabelMap: Record<RibbonCategoryId, string> = {
+    file: labels.catFile,
+    layout: labels.catLayout,
+    tools: labels.catTools,
+    view: labels.catView,
+  };
+
+  const categories: Array<{ id: RibbonCategoryId; label: string }> =
+    ribbonMenuConfig.categoryOrder.map((id) => ({
+      id,
+      label: categoryLabelMap[id],
+    }));
 
   const shortAddLabel = isFa ? 'افزودن فایل' : 'Add Files';
   const shortPasteLabel = isFa ? 'چسباندن' : 'Paste';
@@ -410,12 +464,1251 @@ export const TopToolRibbon: React.FC = () => {
   const shortPerspectiveLabel = isFa ? 'رفع کجی' : 'Perspective';
   const shortAutoPackLabel = isFa ? 'چیدمان ابعاد' : 'Auto-Pack';
 
+  const renderRibbonItemControl = (
+    itemId: RibbonItemId,
+    surface: RibbonMenuId
+  ): React.ReactNode => {
+    const isQuick = surface === 'quick';
+    const btnCls = (active: boolean) => (isQuick ? quickPinBtnClass(active) : ribbonBtnClass(active));
+    const iconCls = isQuick ? 'h-3.5 w-3.5 shrink-0' : 'h-4 w-4 shrink-0';
+    const smallIconCls = isQuick ? 'h-3 w-3 shrink-0' : 'h-4 w-4 shrink-0';
+
+    switch (itemId) {
+      case 'reset': {
+        const button = (
+          <button
+            type="button"
+            data-ribbon-quick={isQuick ? 'reset' : undefined}
+            data-ribbon-action={isQuick ? undefined : 'reset'}
+            onClick={() => resetAllSettings()}
+            title={
+              isFa
+                ? 'بازگردانی تمام تنظیمات به پیش‌فرض (Alt+F6)'
+                : 'Reset all sheet settings to defaults (Alt+F6)'
+            }
+            aria-label={labels.reset}
+            className={btnCls(false)}
+          >
+            <RotateCcw className={`${smallIconCls} text-rose-600 dark:text-rose-400`} aria-hidden="true" />
+            <span>{labels.reset}</span>
+          </button>
+        );
+        return isQuick ? (
+          button
+        ) : (
+          <Tooltip
+            label={isFa ? 'بازگردانی تمام تنظیمات به پیش‌فرض' : 'Reset all sheet settings to defaults'}
+            shortcut="Alt+F6"
+            side="bottom"
+          >
+            {button}
+          </Tooltip>
+        );
+      }
+
+      case 'profiles':
+        return <SettingsPresetMenu compact={isQuick} />;
+
+      case 'add-files':
+        return (
+          <Tooltip label={labels.add} shortcut="Ctrl+O" side="bottom">
+            <button
+              type="button"
+              data-ribbon-action="add-files"
+              aria-label={labels.add}
+              title={`${labels.add} (Ctrl+O)`}
+              onClick={() => fileInputRef.current?.click()}
+              className={btnCls(false)}
+            >
+              <FolderPlus className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+              <span>{shortAddLabel}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'paste-clipboard':
+        return (
+          <Tooltip label={labels.pasteClipboard} shortcut="Ctrl+V" side="bottom">
+            <button
+              type="button"
+              data-ribbon-action="paste-clipboard"
+              aria-label={labels.pasteClipboard}
+              title={`${labels.pasteClipboard} (Ctrl+V)`}
+              onClick={() => void importFromClipboard({ target: 'document' })}
+              className={btnCls(false)}
+            >
+              <ClipboardPaste className={`${iconCls} text-emerald-600 dark:text-emerald-400`} aria-hidden="true" />
+              <span>{shortPasteLabel}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'blank-page':
+        return (
+          <Tooltip label={labels.blankPage} shortcut="Shift+Insert" side="bottom">
+            <button
+              type="button"
+              data-ribbon-action="blank-page"
+              aria-label={labels.blankPage}
+              title={`${labels.blankPage} (Shift+Insert)`}
+              onClick={() => insertBlankPagesAfter(targetPageIds)}
+              className={btnCls(false)}
+            >
+              <FilePlus2 className={`${iconCls} text-emerald-600 dark:text-emerald-400`} aria-hidden="true" />
+              <span>{labels.blankPage}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'duplicate-page': {
+        const menuOpen = arrayMenuSurface === surface;
+        const heightCls = isQuick ? 'h-6 text-[10px]' : 'h-8 text-[11px]';
+        return (
+          <div ref={menuOpen ? arrayMenuRef : undefined} className="relative flex items-center shrink-0">
+            <Tooltip label={labels.duplicatePage} shortcut="Ctrl+D" side="bottom">
+              <button
+                type="button"
+                data-ribbon-action="duplicate-page"
+                title={`${labels.duplicatePage} (Ctrl+D)`}
+                disabled={targetPageIds.length === 0}
+                onClick={() => duplicatePages(targetPageIds)}
+                className={`flex ${heightCls} items-center gap-1.5 rounded-s-md border border-slate-200 bg-slate-50 px-2.5 font-medium text-slate-700 hover:bg-white disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap`}
+              >
+                <CopyPlus className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+                <span>{labels.duplicatePage}</span>
+              </button>
+            </Tooltip>
+            <button
+              type="button"
+              data-ribbon-action="duplicate-array-menu"
+              aria-label={isFa ? 'تکرار آرایه‌ای و تعداد سفارشی' : 'Array copies & custom count'}
+              aria-expanded={menuOpen}
+              title={isFa ? 'انتخاب تعداد تکرار یا عدد سفارشی' : 'Choose repeat presets or custom count'}
+              disabled={targetPageIds.length === 0}
+              onClick={() => setArrayMenuSurface((curr) => (curr === surface ? null : surface))}
+              className={`flex ${heightCls} items-center justify-center rounded-e-md border border-s-0 border-slate-200 bg-slate-50 px-1.5 text-slate-600 hover:bg-white disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer`}
+            >
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            {menuOpen && (
+              <div
+                data-duplicate-array-menu
+                className="absolute top-full start-0 z-50 mt-1 w-48 rounded-lg border border-slate-200 bg-white p-1.5 text-xs shadow-xl dark:border-slate-700 dark:bg-slate-900"
+              >
+                {[2, 4, 8, 16].map((cnt) => (
+                  <button
+                    key={cnt}
+                    type="button"
+                    data-duplicate-preset={cnt}
+                    onClick={() => {
+                      makePagesArray(targetPageIds, cnt);
+                      setArrayMenuSurface(null);
+                    }}
+                    className="flex w-full items-center justify-between rounded px-2 py-1.5 text-start hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Grid2x2Plus className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
+                      <span>{isFa ? `آرایه ×${cnt}` : `Array ×${cnt}`}</span>
+                    </span>
+                  </button>
+                ))}
+                <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
+                <form
+                  className="flex flex-col gap-1.5 px-1 py-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const parsed = Number.parseInt(customArrayCount, 10);
+                    const clamped = Number.isFinite(parsed) ? Math.max(2, Math.min(100, parsed)) : 2;
+                    makePagesArray(targetPageIds, clamped);
+                    setArrayMenuSurface(null);
+                  }}
+                >
+                  <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                    {isFa ? 'تعداد سفارشی (۲ تا ۱۰۰):' : 'Custom count (2–100):'}
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={2}
+                      max={100}
+                      data-duplicate-custom-input
+                      aria-label={isFa ? 'تعداد سفارشی تکثیر' : 'Custom duplicate count'}
+                      value={customArrayCount}
+                      onChange={(e) => setCustomArrayCount(e.target.value)}
+                      className="h-7 min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+                    <button
+                      type="submit"
+                      data-duplicate-custom-apply
+                      className="h-7 shrink-0 rounded bg-sky-600 px-2.5 text-[11px] font-bold text-white hover:bg-sky-500 cursor-pointer"
+                    >
+                      {isFa ? 'اعمال' : 'Apply'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      case 'delete-page':
+        return (
+          <Tooltip label={labels.deletePage} shortcut="Delete" side="bottom">
+            <button
+              type="button"
+              data-ribbon-action="delete-page"
+              aria-label={labels.deletePage}
+              title={`${labels.deletePage} (Delete)`}
+              disabled={targetPageIds.length === 0}
+              onClick={() => deletePages(targetPageIds)}
+              className={btnCls(false)}
+            >
+              <Trash2 className={`${iconCls} text-rose-600 dark:text-rose-400`} aria-hidden="true" />
+              <span>{labels.deletePage}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'close-all':
+        return (
+          <Tooltip label={labels.closeAll} shortcut="Ctrl+W" side="bottom">
+            <button
+              type="button"
+              data-ribbon-action="close-all"
+              aria-label={labels.closeAll}
+              title={`${labels.closeAll} (Ctrl+W)`}
+              disabled={documents.length === 0 && pages.length === 0 && overlays.length === 0}
+              onClick={() => clearWorkspace()}
+              className={btnCls(false)}
+            >
+              <FolderX className={`${iconCls} text-rose-600 dark:text-rose-400`} aria-hidden="true" />
+              <span>{labels.closeAll}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'open-project':
+        return (
+          <Tooltip
+            label={isFa ? 'باز کردن فایل پروژه (.psp)' : 'Open .psp project'}
+            shortcut="Ctrl+Shift+O"
+            side="bottom"
+          >
+            <button
+              type="button"
+              data-ribbon-action="open-project"
+              aria-label={isFa ? 'باز کردن پروژه (.psp)' : 'Open project (.psp)'}
+              title={
+                isFa
+                  ? 'باز کردن فایل پروژه (.psp) — Ctrl+Shift+O'
+                  : 'Open project (.psp) — Ctrl+Shift+O'
+              }
+              onClick={() => pspInputRef.current?.click()}
+              className={btnCls(false)}
+            >
+              <FolderOpen className={`${iconCls} text-amber-500`} aria-hidden="true" />
+              <span>{isFa ? 'باز کردن پروژه' : 'Open .psp'}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'save-project':
+        return (
+          <Tooltip label={isFa ? 'ذخیره پروژه' : 'Save project'} shortcut="Ctrl+Shift+S" side="bottom">
+            <button
+              type="button"
+              data-ribbon-quick="save-project"
+              aria-label={isFa ? 'ذخیره پروژه (.psp)' : 'Save project (.psp)'}
+              title={isFa ? 'ذخیره پروژه (.psp) — Ctrl+Shift+S' : 'Save project (.psp) — Ctrl+Shift+S'}
+              onClick={() => savePspProject()}
+              className={btnCls(false)}
+            >
+              <Save className={`${iconCls} text-emerald-600 dark:text-emerald-400`} aria-hidden="true" />
+              <span>{isFa ? 'ذخیره پروژه' : 'Save .psp'}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'save-as':
+        return (
+          <Tooltip label={labels.saveAs} side="bottom">
+            <button
+              type="button"
+              data-ribbon-action="save-as"
+              aria-label={labels.saveAs}
+              title={isFa ? 'ذخیره با نام و فرمت دلخواه (.pdf / .psp)' : 'Save As custom filename (.pdf / .psp)'}
+              onClick={() => setModalState('saveAs', true)}
+              className={btnCls(false)}
+            >
+              <SaveAll className={`${iconCls} text-indigo-600 dark:text-indigo-400`} aria-hidden="true" />
+              <span>{labels.saveAs}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'save-as-pdf':
+        return (
+          <Tooltip label={labels.saveAsPdf} shortcut="Ctrl+S" side="bottom">
+            <button
+              type="button"
+              data-ribbon-action="save-as-pdf"
+              title={`${labels.saveAsPdf} (Ctrl+S)`}
+              disabled={isExportingPdf}
+              onClick={() => void exportMergedOrImposedPdf(false)}
+              className={btnCls(false)}
+            >
+              <FileDown className={`${iconCls} text-rose-600 dark:text-rose-400`} aria-hidden="true" />
+              <span className="tabular-nums">
+                {isExportingPdf && !isGeneratingPdfPreview && exportProgress > 0
+                  ? `${exportProgress}%`
+                  : labels.saveAsPdf}
+              </span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'view-pdf':
+        return (
+          <Tooltip label={labels.viewPdf} side="bottom">
+            <button
+              type="button"
+              data-ribbon-action="view-pdf"
+              disabled={isGeneratingPdfPreview || isExportingPdf}
+              onClick={() => void openPdfPreviewModal()}
+              className={btnCls(false)}
+            >
+              <FileSearch className={`${iconCls} text-red-600 dark:text-red-400`} aria-hidden="true" />
+              <span className="tabular-nums">
+                {isGeneratingPdfPreview && exportProgress > 0 ? `${exportProgress}%` : labels.viewPdf}
+              </span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'pdf':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="pdf"
+            aria-label={labels.pdfTools}
+            aria-pressed={isToolActive('pdf')}
+            onClick={() => selectTool('pdf')}
+            className={btnCls(isToolActive('pdf'))}
+          >
+            <FileStack className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+            <span>{labels.pdfTools}</span>
+          </button>
+        );
+
+      case 'batch':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="batch"
+            aria-label={labels.batch}
+            aria-pressed={isToolActive('batch')}
+            onClick={() => selectTool('batch')}
+            className={btnCls(isToolActive('batch'))}
+          >
+            <Boxes className={`${iconCls} text-indigo-600 dark:text-indigo-400`} aria-hidden="true" />
+            <span>{labels.batch}</span>
+            {batchQueue.length > 0 && (
+              <span className="rounded-full bg-sky-600 px-1.5 text-[10px] font-bold text-white tabular-nums">
+                {batchQueue.length}
+              </span>
+            )}
+          </button>
+        );
+
+      case 'send-to-lithography':
+        return (
+          <Tooltip
+            label={isFa ? 'ارسال شیت‌های استودیو به بخش لیتوگرافی' : 'Send Studio Sheets to Lithography'}
+            side="bottom"
+          >
+            <button
+              type="button"
+              data-ribbon-action="send-to-lithography"
+              disabled={pages.every((p) => !p.selectedForPrint) || isExportingPdf}
+              onClick={() => void sendStudioSheetsToLithography('all')}
+              className={`flex ${isQuick ? 'h-6 px-1.5 text-[10px]' : 'h-8 px-2.5 text-[11px]'} items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-45 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-200 dark:hover:bg-amber-950/50 cursor-pointer whitespace-nowrap shrink-0`}
+            >
+              <Layers className={`${iconCls} text-amber-600 dark:text-amber-400`} aria-hidden="true" />
+              <span>{isFa ? 'ارسال به لیتوگرافی' : 'To Litho'}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'pdf-image-handling':
+        return (
+          <select
+            aria-label={isFa ? 'کیفیت تصاویر PDF' : 'PDF image resolution'}
+            data-pdf-image-handling
+            value={pdfExportOptions.imageHandling}
+            onChange={(e) =>
+              setPdfExportOptions({ imageHandling: e.target.value as PdfImageHandling })
+            }
+            className={`${isQuick ? 'h-6 text-[10px] px-1.5' : 'h-8 text-[11px] px-2'} rounded-md border border-slate-300 bg-white font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 cursor-pointer`}
+          >
+            <option value="preserve">{labels.imagePreserve}</option>
+            <option value="downsample-300">{labels.imageDownsample300}</option>
+            <option value="downsample-150">{labels.imageDownsample150}</option>
+          </select>
+        );
+
+      case 'pdf-compression':
+        return (
+          <select
+            aria-label={isFa ? 'میزان فشرده‌سازی PDF' : 'PDF compression level'}
+            data-pdf-compression
+            value={pdfExportOptions.compression}
+            onChange={(e) =>
+              setPdfExportOptions({ compression: e.target.value as PdfCompressionMode })
+            }
+            className={`${isQuick ? 'h-6 text-[10px] px-1.5' : 'h-8 text-[11px] px-2'} rounded-md border border-slate-300 bg-white font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 cursor-pointer`}
+          >
+            <option value="lossless">{labels.compLossless}</option>
+            <option value="balanced">{labels.compBalanced}</option>
+            <option value="compact">{labels.compCompact}</option>
+          </select>
+        );
+
+      case 'custom-layout':
+        return (
+          <button
+            type="button"
+            data-ribbon-pinned={isQuick ? 'custom-layout' : undefined}
+            data-ribbon-tool={isQuick ? undefined : 'custom-layout'}
+            aria-label={labels.customLayout}
+            aria-pressed={isToolActive('layout')}
+            onClick={() => selectTool('layout')}
+            title={labels.customLayout}
+            className={btnCls(isToolActive('layout'))}
+          >
+            <LayoutGrid
+              className={`${iconCls} ${
+                isQuick ? 'text-emerald-600 dark:text-emerald-400' : 'text-sky-600 dark:text-sky-400'
+              }`}
+              aria-hidden="true"
+            />
+            <span>{labels.customLayout}</span>
+          </button>
+        );
+
+      case 'auto-pack':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="auto-pack"
+            aria-label={labels.autoPack}
+            aria-pressed={isToolActive('layout')}
+            onClick={() => {
+              selectTool('layout');
+              requestAnimationFrame(() => {
+                document.querySelector<HTMLInputElement>('[data-auto-pack-width]')?.focus();
+              });
+            }}
+            className={btnCls(isToolActive('layout'))}
+          >
+            <PackagePlus className={`${iconCls} text-emerald-600 dark:text-emerald-400`} aria-hidden="true" />
+            <span>{shortAutoPackLabel}</span>
+          </button>
+        );
+
+      case 'margins':
+        return (
+          <button
+            type="button"
+            data-ribbon-pinned={isQuick ? 'margins' : undefined}
+            data-ribbon-tool={isQuick ? undefined : 'margins'}
+            aria-label={labels.margins}
+            aria-pressed={isToolActive('margins')}
+            onClick={() => selectTool('margins')}
+            title={labels.margins}
+            className={btnCls(isToolActive('margins'))}
+          >
+            <Columns2 className={`${smallIconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+            <span>{labels.margins}</span>
+          </button>
+        );
+
+      case 'margin-canvas':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="margin-canvas"
+            aria-label={labels.marginTool}
+            aria-pressed={canvasTool === 'layout'}
+            onClick={() => {
+              setCanvasTool('layout');
+              selectTool('margins');
+            }}
+            className={btnCls(canvasTool === 'layout')}
+          >
+            <PanelsTopLeft className={`${iconCls} text-indigo-600 dark:text-indigo-400`} aria-hidden="true" />
+            <span>{labels.marginTool}</span>
+          </button>
+        );
+
+      case 'page-setup':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="page-setup"
+            aria-label={isFa ? 'تنظیمات کامل صفحه' : 'Page Setup'}
+            onClick={() => openPageSetup('margins')}
+            className={btnCls(false)}
+          >
+            <SlidersHorizontal className={`${iconCls} text-slate-600 dark:text-slate-300`} aria-hidden="true" />
+            <span>{isFa ? 'تنظیمات صفحه' : 'Page Setup'}</span>
+          </button>
+        );
+
+      case 'booklet':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="booklet"
+            aria-pressed={isToolActive('booklet') || Boolean(layout.booklet?.enabled)}
+            onClick={() => selectTool('booklet')}
+            className={btnCls(isToolActive('booklet') || Boolean(layout.booklet?.enabled))}
+          >
+            <BookOpen className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+            <span>{labels.booklet}</span>
+          </button>
+        );
+
+      case 'poster':
+        return (
+          <Tooltip
+            label={
+              isFa
+                ? 'چاپ پوستر (تقسیم برگه بزرگ به چند برگه پازلی)'
+                : 'Poster tiling (split large pages across multiple sheets)'
+            }
+            side="bottom"
+          >
+            <button
+              type="button"
+              data-ribbon-tool="poster"
+              aria-pressed={
+                isToolActive('poster') ||
+                Boolean(layout.poster?.enabled && !layout.booklet?.enabled)
+              }
+              onClick={() => selectTool('poster')}
+              className={btnCls(
+                isToolActive('poster') ||
+                  Boolean(layout.poster?.enabled && !layout.booklet?.enabled)
+              )}
+            >
+              <Puzzle className={`${iconCls} text-amber-600 dark:text-amber-400`} aria-hidden="true" />
+              <span>{labels.poster}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'mirror-print':
+        return (
+          <Tooltip
+            label={
+              isFa
+                ? 'چاپ معکوس آینه‌ای (Mirror) — مناسب تی‌شرت، لیوان و ترانسفر حرارتی'
+                : 'Mirror Print — flip horizontally for T-shirt, mug & heat-transfer printing'
+            }
+            side="bottom"
+          >
+            <button
+              type="button"
+              data-ribbon-tool="mirror-print"
+              aria-pressed={Boolean(layout.mirrorPrint)}
+              title={
+                isFa
+                  ? 'چاپ معکوس آینه‌ای (Mirror) برای تی‌شرت، لیوان و ترانسفر'
+                  : 'Mirror Print (T-shirt, Mug & Transfer)'
+              }
+              onClick={() => toggleMirrorPrint()}
+              className={btnCls(Boolean(layout.mirrorPrint))}
+            >
+              <FlipHorizontal2 className={`${iconCls} text-fuchsia-600 dark:text-fuchsia-400`} aria-hidden="true" />
+              <span>{isFa ? 'آینه‌ای' : 'Mirror'}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'select-move': {
+        const button = (
+          <button
+            type="button"
+            data-ribbon-pinned={isQuick ? 'select-move' : undefined}
+            data-ribbon-tool={isQuick ? undefined : 'select-move'}
+            aria-label={labels.selectMoveResize}
+            aria-pressed={canvasTool === 'move' && eraseTool === 'off'}
+            onClick={handleSelectMoveClick}
+            title={labels.selectMoveResize}
+            className={btnCls(canvasTool === 'move' && eraseTool === 'off')}
+          >
+            <MousePointer2 className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+            <span>{shortSelectMoveLabel}</span>
+          </button>
+        );
+        return isQuick ? button : <Tooltip label={labels.selectMoveResize} side="bottom">{button}</Tooltip>;
+      }
+
+      case 'crop': {
+        const button = (
+          <button
+            type="button"
+            data-ribbon-pinned={isQuick ? 'crop' : undefined}
+            data-ribbon-tool={isQuick ? undefined : 'crop'}
+            aria-label={labels.crop}
+            aria-pressed={canvasTool === 'crop'}
+            onClick={handleCropClick}
+            title={labels.crop}
+            className={btnCls(canvasTool === 'crop')}
+          >
+            <Crop className={`${iconCls} text-amber-600 dark:text-amber-400`} aria-hidden="true" />
+            <span>{labels.crop}</span>
+          </button>
+        );
+        return isQuick ? button : <Tooltip label={labels.crop} side="bottom">{button}</Tooltip>;
+      }
+
+      case 'perspective-crop': {
+        const button = (
+          <button
+            type="button"
+            data-ribbon-pinned={isQuick ? 'perspective-crop' : undefined}
+            data-ribbon-tool={isQuick ? undefined : 'perspective-crop'}
+            aria-label={labels.perspectiveCrop}
+            aria-pressed={canvasTool === 'perspective-crop'}
+            onClick={handlePerspectiveCropClick}
+            title={labels.perspectiveCrop}
+            className={btnCls(canvasTool === 'perspective-crop')}
+          >
+            <PerspectiveCornersIcon className={`${iconCls} text-indigo-600 dark:text-indigo-400`} />
+            <span>{shortPerspectiveLabel}</span>
+          </button>
+        );
+        return isQuick ? button : <Tooltip label={labels.perspectiveCrop} side="bottom">{button}</Tooltip>;
+      }
+
+      case 'effects': {
+        const button = (
+          <button
+            type="button"
+            data-ribbon-pinned={isQuick ? 'effects' : undefined}
+            data-ribbon-tool={isQuick ? undefined : 'effects'}
+            aria-label={labels.effects}
+            aria-pressed={isToolActive('effects')}
+            onClick={() => selectTool('effects')}
+            title={labels.effects}
+            className={btnCls(isToolActive('effects'))}
+          >
+            <Wand2 className={`${iconCls} text-fuchsia-600 dark:text-fuchsia-400`} aria-hidden="true" />
+            <span>{labels.effects}</span>
+            {hasActiveEffects && (
+              <span
+                className={`h-2 w-2 rounded-full ${hasInvertEffect ? 'bg-fuchsia-500' : 'bg-amber-500'}`}
+                aria-hidden="true"
+              />
+            )}
+          </button>
+        );
+        return isQuick ? button : <Tooltip label={labels.effects} side="bottom">{button}</Tooltip>;
+      }
+
+      case 'text':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="text"
+            aria-label={labels.text}
+            aria-pressed={isToolActive('text')}
+            onClick={handleTextClick}
+            className={btnCls(isToolActive('text'))}
+          >
+            <Type className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+            <span>{labels.text}</span>
+          </button>
+        );
+
+      case 'page-number':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="page-number"
+            aria-pressed={isToolActive('numbering')}
+            onClick={handleNumberingClick}
+            className={btnCls(isToolActive('numbering'))}
+          >
+            <Hash className={`${iconCls} text-emerald-600 dark:text-emerald-400`} aria-hidden="true" />
+            <span>{labels.pageNumber}</span>
+          </button>
+        );
+
+      case 'shapes':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="shapes"
+            aria-label={labels.shapes}
+            aria-pressed={isToolActive('shape')}
+            onClick={handleShapesClick}
+            className={btnCls(isToolActive('shape'))}
+          >
+            <Square className={`${iconCls} text-indigo-600 dark:text-indigo-400`} aria-hidden="true" />
+            <span>{labels.shapes}</span>
+          </button>
+        );
+
+      case 'image':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="image"
+            aria-pressed={isToolActive('image')}
+            onClick={handleImageClick}
+            className={btnCls(isToolActive('image'))}
+          >
+            <ImagePlus className={`${iconCls} text-emerald-600 dark:text-emerald-400`} aria-hidden="true" />
+            <span>{labels.image}</span>
+          </button>
+        );
+
+      case 'watermark':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="watermark"
+            aria-pressed={isToolActive('watermark')}
+            onClick={() => selectTool('watermark')}
+            className={btnCls(isToolActive('watermark'))}
+          >
+            <Stamp className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+            <span>{labels.watermark}</span>
+          </button>
+        );
+
+      case 'eraser':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="eraser"
+            aria-label={labels.eraser}
+            aria-pressed={eraseTool !== 'off' || isToolActive('eraser')}
+            onClick={handleEraserClick}
+            className={btnCls(eraseTool !== 'off' || isToolActive('eraser'))}
+          >
+            <Eraser className={`${iconCls} text-rose-600 dark:text-rose-400`} aria-hidden="true" />
+            <span>{labels.eraser}</span>
+          </button>
+        );
+
+      case 'measure':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="measure"
+            aria-label={labels.measure}
+            aria-pressed={canvasTool === 'measure'}
+            onClick={() => {
+              setEraseTool('off');
+              setCanvasTool('measure');
+            }}
+            className={btnCls(canvasTool === 'measure')}
+          >
+            <Ruler className={`${iconCls} text-amber-600 dark:text-amber-400`} aria-hidden="true" />
+            <span>{labels.measure}</span>
+          </button>
+        );
+
+      case 'view':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="view"
+            aria-label={labels.view}
+            aria-pressed={isToolActive('view')}
+            onClick={() => selectTool('view')}
+            className={btnCls(isToolActive('view'))}
+          >
+            <Eye className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+            <span>{labels.view}</span>
+          </button>
+        );
+
+      case 'fit-page':
+        return (
+          <Tooltip label={labels.fitPage} shortcut="Ctrl+0" side="bottom">
+            <button
+              type="button"
+              data-ribbon-tool="fit-page"
+              aria-label={labels.fitPage}
+              title={`${labels.fitPage} (Ctrl+0)`}
+              onClick={() => triggerFitPage()}
+              className={btnCls(false)}
+            >
+              <Maximize2 className={`${iconCls} text-indigo-600 dark:text-indigo-400`} aria-hidden="true" />
+              <span>{labels.fitPage}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'loupe':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="loupe"
+            aria-label={labels.loupe}
+            aria-pressed={loupeEnabled}
+            onClick={() => setLoupeEnabled(!loupeEnabled)}
+            className={btnCls(loupeEnabled)}
+          >
+            <Search className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+            <span>{labels.loupe}</span>
+          </button>
+        );
+
+      case 'light-table':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="light-table"
+            aria-label={labels.lightTable}
+            aria-pressed={transparentMode}
+            onClick={() => setTransparentMode(!transparentMode)}
+            className={btnCls(transparentMode)}
+          >
+            <SunDim className={`${iconCls} text-amber-500`} aria-hidden="true" />
+            <span>{labels.lightTable}</span>
+          </button>
+        );
+
+      case 'snap':
+        return (
+          <Tooltip
+            label={isFa ? 'فعال/غیرفعال کردن حالت آهن‌ربایی' : 'Toggle magnetic snapping to guides and edges'}
+            shortcut="Ctrl+M"
+            side="bottom"
+          >
+            <button
+              type="button"
+              data-snap-toggle
+              aria-pressed={snapEnabled}
+              title={isFa ? 'فعال/غیرفعال کردن حالت آهن‌ربایی (Ctrl+M)' : 'Toggle magnetic snapping (Ctrl+M)'}
+              onClick={() => setSnapEnabled(!snapEnabled)}
+              className={btnCls(snapEnabled)}
+            >
+              <Magnet className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+              <span>{labels.snap}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'smart-guides':
+        return (
+          <Tooltip
+            label={isFa ? 'خطوط راهنمای بنفش (وسط، یک‌سوم و تقسیم فاصله)' : 'Toggle purple smart guides'}
+            side="bottom"
+          >
+            <button
+              type="button"
+              data-smart-guides-toggle
+              aria-pressed={smartGuidesEnabled}
+              title={isFa ? 'خطوط راهنمای بنفش (وسط، یک‌سوم و تقسیم فاصله)' : 'Toggle purple smart guides'}
+              onClick={() => setSmartGuidesEnabled(!smartGuidesEnabled)}
+              className={btnCls(smartGuidesEnabled)}
+            >
+              <Crosshair className={`${iconCls} text-purple-600 dark:text-purple-400`} aria-hidden="true" />
+              <span>{labels.smartGuides}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'rulers':
+        return (
+          <Tooltip label={labels.rulers} shortcut="Ctrl+G" side="bottom">
+            <button
+              type="button"
+              data-ribbon-tool="rulers"
+              aria-pressed={showRulers}
+              title={`${labels.rulers} (Ctrl+G)`}
+              onClick={() => setShowRulers(!showRulers)}
+              className={btnCls(showRulers)}
+            >
+              <Scaling className={`${iconCls} text-amber-600 dark:text-amber-400`} aria-hidden="true" />
+              <span>{labels.rulers}</span>
+            </button>
+          </Tooltip>
+        );
+
+      case 'grid-snap':
+        return (
+          <div className="flex items-center gap-1 shrink-0">
+            <Tooltip
+              label={isFa ? 'فعال/غیرفعال کردن چسبندگی به شبکه (Grid)' : 'Toggle Snap to Grid'}
+              shortcut="Ctrl+Shift+G"
+              side="bottom"
+            >
+              <button
+                type="button"
+                data-snap-grid-toggle
+                aria-pressed={snapToGridEnabled}
+                title={isFa ? 'چسبندگی به شبکه (Ctrl+Shift+G)' : 'Snap to Grid (Ctrl+Shift+G)'}
+                onClick={() => setSnapToGridEnabled(!snapToGridEnabled)}
+                className={btnCls(snapToGridEnabled)}
+              >
+                <Grid className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+                <span>{labels.snapToGrid}</span>
+              </button>
+            </Tooltip>
+
+            <select
+              data-grid-size-select
+              aria-label={isFa ? 'فاصله خطوط شبکه' : 'Grid spacing'}
+              title={isFa ? 'فاصله خطوط شبکه (میلی‌متر)' : 'Grid spacing (mm)'}
+              value={gridSizeMm}
+              onChange={(e) => setGridSizeMm(Number(e.target.value))}
+              className={`${isQuick ? 'h-6 text-[10px]' : 'h-8 text-[11px]'} rounded-md border border-slate-200 bg-slate-50 px-1.5 font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer tabular-nums`}
+            >
+              {[2, 5, 10, 20].map((size) => (
+                <option key={size} value={size}>
+                  {size}mm
+                </option>
+              ))}
+            </select>
+          </div>
+        );
+
+      case 'preflight':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="preflight"
+            aria-label={labels.preflight}
+            aria-pressed={showPreflight}
+            onClick={() => setShowPreflight(!showPreflight)}
+            className={btnCls(showPreflight)}
+          >
+            <ClipboardCheck className={`${iconCls} text-emerald-600 dark:text-emerald-400`} aria-hidden="true" />
+            <span>{labels.preflight}</span>
+            {preflightIssues.length > 0 && (
+              <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-white tabular-nums">
+                {preflightIssues.length}
+              </span>
+            )}
+          </button>
+        );
+
+      case 'printers':
+        return (
+          <button
+            type="button"
+            data-ribbon-tool="printers"
+            aria-label={labels.printers}
+            aria-pressed={isToolActive('printers')}
+            onClick={() => selectTool('printers')}
+            className={btnCls(isToolActive('printers'))}
+          >
+            <Printer className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+            <span>{labels.printers}</span>
+          </button>
+        );
+
+      case 'diagnostics':
+        return (
+          <button
+            type="button"
+            data-ribbon-quick="diagnostics"
+            aria-label={isFa ? 'پنل وضعیت و خطاها' : 'Status and diagnostics'}
+            onClick={() => setActiveInspectorTool('printers')}
+            className={btnCls(isToolActive('printers'))}
+          >
+            <Activity className={`${iconCls} text-amber-500 dark:text-amber-400`} aria-hidden="true" />
+            <span>{isFa ? 'تشخیص خطاها' : 'Diagnostics'}</span>
+          </button>
+        );
+
+      case 'grayscale':
+        return (
+          <button
+            type="button"
+            data-ribbon-quick={isQuick ? 'grayscale' : undefined}
+            data-ribbon-tool={isQuick ? undefined : 'grayscale'}
+            aria-label={isFa ? 'سیاه‌وسفید (Grayscale)' : 'Grayscale'}
+            aria-pressed={shownGrayscale}
+            title={isFa ? 'سیاه‌وسفید (Grayscale)' : 'Grayscale'}
+            onClick={() => commitVisualEffect({ grayscale: !shownGrayscale }, true)}
+            className={btnCls(shownGrayscale)}
+          >
+            <Blend className={`${smallIconCls} text-slate-600 dark:text-slate-300`} aria-hidden="true" />
+            <span>{isFa ? 'سیاه‌وسفید' : 'Grayscale'}</span>
+          </button>
+        );
+
+      case 'black-text':
+        return (
+          <button
+            type="button"
+            data-ribbon-quick={isQuick ? 'black-text' : undefined}
+            data-ribbon-tool={isQuick ? undefined : 'black-text'}
+            aria-label={isFa ? 'تثبیت متن مشکی (Black Text)' : 'Black Text'}
+            aria-pressed={shownBlackText}
+            title={isFa ? 'تثبیت متن مشکی (Black Text)' : 'Black Text'}
+            onClick={() => commitVisualEffect({ blackText: !shownBlackText }, true)}
+            className={btnCls(shownBlackText)}
+          >
+            <Bold className={`${smallIconCls} text-slate-800 dark:text-slate-100`} aria-hidden="true" />
+            <span>{isFa ? 'متن مشکی' : 'Black Text'}</span>
+          </button>
+        );
+
+      case 'bw-threshold':
+        return (
+          <div
+            className={`flex ${isQuick ? 'h-6' : 'h-8'} items-center gap-1 rounded-md border border-slate-200 bg-white px-0.5 dark:border-slate-700 dark:bg-slate-800/90 shrink-0`}
+          >
+            <button
+              type="button"
+              data-ribbon-quick={isQuick ? 'bw-threshold' : undefined}
+              data-ribbon-tool={isQuick ? undefined : 'bw-threshold'}
+              aria-label={isFa ? 'آستانه تک‌بیتی (B&W Threshold)' : 'B&W Threshold'}
+              aria-pressed={shownBlackAndWhite}
+              title={isFa ? 'آستانه تک‌بیتی (B&W Threshold)' : 'B&W Threshold'}
+              onClick={() => commitVisualEffect({ blackAndWhite: !shownBlackAndWhite }, true)}
+              className={`flex ${isQuick ? 'h-5 px-1.5 text-[10px]' : 'h-7 px-2 text-[11px]'} items-center gap-1 rounded font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                shownBlackAndWhite
+                  ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/25 dark:text-sky-200'
+                  : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700'
+              }`}
+            >
+              <Binary className={`${smallIconCls} text-indigo-600 dark:text-indigo-400`} aria-hidden="true" />
+              <span>{isFa ? 'آستانه B&W' : 'B&W Threshold'}</span>
+            </button>
+            {shownBlackAndWhite && (
+              <div className="flex items-center gap-1 pr-1">
+                <input
+                  data-ribbon-quick-slider="threshold"
+                  aria-label={isFa ? 'مقدار آستانه تک‌بیتی (سریع)' : 'Quick B&W Threshold value'}
+                  type="range"
+                  min={30}
+                  max={230}
+                  value={shownThreshold}
+                  onChange={(e) => commitVisualEffect({ threshold: Number(e.target.value) })}
+                  className="h-1 w-11 accent-sky-500 cursor-pointer"
+                />
+                <output className="w-5 text-end font-mono text-[9.5px] font-bold tabular-nums text-sky-700 dark:text-sky-300">
+                  {shownThreshold}
+                </output>
+              </div>
+            )}
+          </div>
+        );
+
+      case 'brightness':
+        return (
+          <label
+            title={
+              isFa
+                ? 'تنظیم روشنایی (دبل‌کلیک برای بازنشانی)'
+                : 'Brightness (double-click value to reset)'
+            }
+            className={`flex ${isQuick ? 'h-6 px-1.5 text-[10px]' : 'h-8 px-2 text-[11px]'} items-center gap-1 rounded-md border border-slate-200 bg-white font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-200 shrink-0`}
+          >
+            <SunMedium className={`${smallIconCls} text-amber-500`} aria-hidden="true" />
+            <span className="whitespace-nowrap">{isFa ? 'روشنایی' : 'Brightness'}</span>
+            <input
+              data-ribbon-quick-slider="brightness"
+              aria-label={isFa ? 'روشنایی (سریع)' : 'Quick Brightness'}
+              type="range"
+              min={-60}
+              max={60}
+              value={shownBrightness}
+              onChange={(e) => commitVisualEffect({ brightness: Number(e.target.value) })}
+              className="h-1 w-11 accent-sky-500 cursor-pointer"
+            />
+            <output
+              onDoubleClick={() => commitVisualEffect({ brightness: 0 }, true)}
+              className="w-5 text-end font-mono text-[9.5px] font-bold tabular-nums text-sky-700 dark:text-sky-300"
+            >
+              {shownBrightness}
+            </output>
+          </label>
+        );
+
+      case 'contrast':
+        return (
+          <label
+            title={
+              isFa
+                ? 'تنظیم کنتراست (دبل‌کلیک برای بازنشانی)'
+                : 'Contrast (double-click value to reset)'
+            }
+            className={`flex ${isQuick ? 'h-6 px-1.5 text-[10px]' : 'h-8 px-2 text-[11px]'} items-center gap-1 rounded-md border border-slate-200 bg-white font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-200 shrink-0`}
+          >
+            <Contrast className={`${smallIconCls} text-violet-500`} aria-hidden="true" />
+            <span className="whitespace-nowrap">{isFa ? 'کنتراست' : 'Contrast'}</span>
+            <input
+              data-ribbon-quick-slider="contrast"
+              aria-label={isFa ? 'کنتراست (سریع)' : 'Quick Contrast'}
+              type="range"
+              min={-60}
+              max={80}
+              value={shownContrast}
+              onChange={(e) => commitVisualEffect({ contrast: Number(e.target.value) })}
+              className="h-1 w-11 accent-sky-500 cursor-pointer"
+            />
+            <output
+              onDoubleClick={() => commitVisualEffect({ contrast: 0 }, true)}
+              className="w-5 text-end font-mono text-[9.5px] font-bold tabular-nums text-sky-700 dark:text-sky-300"
+            >
+              {shownContrast}
+            </output>
+          </label>
+        );
+
+      case 'gamma':
+        return (
+          <label
+            title={
+              isFa ? 'تنظیم گاما (دبل‌کلیک برای بازنشانی)' : 'Gamma (double-click value to reset)'
+            }
+            className={`flex ${isQuick ? 'h-6 px-1.5 text-[10px]' : 'h-8 px-2 text-[11px]'} items-center gap-1 rounded-md border border-slate-200 bg-white font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-200 shrink-0`}
+          >
+            <Droplets className={`${smallIconCls} text-cyan-600 dark:text-cyan-400`} aria-hidden="true" />
+            <span className="whitespace-nowrap">{isFa ? 'گاما' : 'Gamma'}</span>
+            <input
+              data-ribbon-quick-slider="gamma"
+              aria-label={isFa ? 'گاما (سریع)' : 'Quick Gamma'}
+              type="range"
+              min={0.4}
+              max={2.4}
+              step={0.1}
+              value={shownGamma}
+              onChange={(e) => commitVisualEffect({ gamma: Number(e.target.value) })}
+              className="h-1 w-11 accent-sky-500 cursor-pointer"
+            />
+            <output
+              onDoubleClick={() => commitVisualEffect({ gamma: 1 }, true)}
+              className="w-5 text-end font-mono text-[9.5px] font-bold tabular-nums text-sky-700 dark:text-sky-300"
+            >
+              {shownGamma.toFixed(1)}
+            </output>
+          </label>
+        );
+    }
+  };
+
+  const renderEditableRibbonItem = (
+    itemId: RibbonItemId,
+    menuId: RibbonMenuId,
+    index: number,
+    totalCount: number
+  ): React.ReactNode => {
+    const content = renderRibbonItemControl(itemId, menuId);
+    if (!inlineEditMode) {
+      return <React.Fragment key={itemId}>{content}</React.Fragment>;
+    }
+    const def = getRibbonItemDefinition(itemId);
+    const displayName = def ? (isFa ? def.labelFa : def.labelEn) : itemId;
+    return (
+      <div
+        key={itemId}
+        draggable
+        data-ribbon-editable-item={itemId}
+        data-ribbon-editable-menu={menuId}
+        onDragStart={(e) => {
+          e.stopPropagation();
+          setDraggedItem({ menuId, itemId });
+          try {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', `${menuId}:${itemId}`);
+          } catch {
+            // ignore in synthetic drag events
+          }
+        }}
+        onDragOver={(e) => {
+          if (draggedItem) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        onDrop={(e) => {
+          if (!draggedItem) return;
+          e.preventDefault();
+          e.stopPropagation();
+          transferRibbonMenuItem(draggedItem.menuId, menuId, draggedItem.itemId, index);
+          setDraggedItem(null);
+        }}
+        onDragEnd={() => setDraggedItem(null)}
+        className="flex items-center gap-0.5 rounded-lg border border-dashed border-sky-400 bg-sky-50/70 p-0.5 dark:border-sky-500/60 dark:bg-sky-950/30 cursor-grab"
+      >
+        <div
+          onClickCapture={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          className="pointer-events-auto opacity-95"
+        >
+          {content}
+        </div>
+        <div className="flex items-center gap-0.5 px-0.5 shrink-0">
+          <button
+            type="button"
+            data-ribbon-inline-prev={itemId}
+            disabled={index === 0}
+            aria-label={isFa ? `جابجایی ${displayName} به قبل` : `Move ${displayName} left`}
+            title={isFa ? 'جابجایی به قبل' : 'Move left'}
+            onClick={(e) => {
+              e.stopPropagation();
+              moveRibbonMenuItem(menuId, itemId, -1);
+            }}
+            className="flex h-5 w-4 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-30 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+          >
+            {isFa ? <ArrowRight className="h-2.5 w-2.5" /> : <ArrowLeft className="h-2.5 w-2.5" />}
+          </button>
+          <button
+            type="button"
+            data-ribbon-inline-next={itemId}
+            disabled={index === totalCount - 1}
+            aria-label={isFa ? `جابجایی ${displayName} به بعد` : `Move ${displayName} right`}
+            title={isFa ? 'جابجایی به بعد' : 'Move right'}
+            onClick={(e) => {
+              e.stopPropagation();
+              moveRibbonMenuItem(menuId, itemId, 1);
+            }}
+            className="flex h-5 w-4 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:opacity-30 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+          >
+            {isFa ? <ArrowLeft className="h-2.5 w-2.5" /> : <ArrowRight className="h-2.5 w-2.5" />}
+          </button>
+          <button
+            type="button"
+            data-ribbon-inline-remove={itemId}
+            aria-label={isFa ? `حذف ${displayName}` : `Remove ${displayName}`}
+            title={isFa ? 'حذف از این منو' : 'Remove from menu'}
+            onClick={(e) => {
+              e.stopPropagation();
+              removeRibbonMenuItem(menuId, itemId);
+            }}
+            className="flex h-5 w-4 items-center justify-center rounded border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-950/40 dark:text-rose-300 cursor-pointer"
+          >
+            <X className="h-2.5 w-2.5" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const quickItems = ribbonMenuConfig.menus.quick;
+
   return (
     <div
       data-top-tool-ribbon
+      data-ribbon-customize-mode={inlineEditMode ? 'true' : undefined}
       className="flex w-full flex-col border-b border-slate-200 bg-white text-slate-900 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
     >
-      {/* Hidden file inputs for Add Docs and Insert Image Overlay */}
+      {/* Hidden file inputs for Add Docs, Insert Image Overlay, and Open .psp */}
       <input
         ref={fileInputRef}
         type="file"
@@ -454,26 +1747,46 @@ export const TopToolRibbon: React.FC = () => {
         }}
       />
 
-      {/* TOP STRIP: 4 Category Tabs + Always-Visible Quick-Access High-Frequency Tools */}
+      {/* TOP STRIP: Category Tabs + Always-Visible Quick-Access Strip + Menu Customization Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-2.5 py-1 dark:border-slate-800 dark:bg-slate-950/50">
-        {/* 4 Category Tabs */}
+        {/* Category Tabs */}
         <div
           role="tablist"
           aria-label={isFa ? 'دسته‌بندی ابزارها' : 'Ribbon Categories'}
           data-ribbon-category-tabs
           className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900"
         >
-          {categories.map((cat) => {
+          {categories.map((cat, idx) => {
             const active = activeCategory === cat.id;
             return (
               <button
                 key={cat.id}
                 type="button"
                 role="tab"
+                draggable={inlineEditMode}
                 aria-selected={active}
                 data-ribbon-category={cat.id}
+                onDragStart={() => setDraggedCategoryIdx(idx)}
+                onDragOver={(e) => {
+                  if (inlineEditMode && draggedCategoryIdx !== null) {
+                    e.preventDefault();
+                  }
+                }}
+                onDrop={() => {
+                  if (
+                    inlineEditMode &&
+                    draggedCategoryIdx !== null &&
+                    draggedCategoryIdx !== idx
+                  ) {
+                    reorderRibbonCategoryTabs(draggedCategoryIdx, idx);
+                  }
+                  setDraggedCategoryIdx(null);
+                }}
+                onDragEnd={() => setDraggedCategoryIdx(null)}
                 onClick={() => setActiveCategory(cat.id)}
                 className={`rounded-md px-3 py-1 text-[11px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                  inlineEditMode ? 'border border-dashed border-sky-400/70' : ''
+                } ${
                   active
                     ? 'bg-sky-600 text-white shadow-xs dark:bg-sky-500'
                     : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
@@ -485,1077 +1798,212 @@ export const TopToolRibbon: React.FC = () => {
           })}
         </div>
 
-        {/* Always-Visible Quick-Access Strip for Frequently Used Tools */}
+        {/* Always-Visible Quick-Access Strip */}
         <div
           data-ribbon-quick-access
           aria-label={isFa ? 'دسترسی سریع ابزارهای پرکاربرد' : 'Quick Access Frequent Tools'}
-          className="flex flex-wrap items-center gap-1"
+          onDragOver={(e) => {
+            if (inlineEditMode && draggedItem) {
+              e.preventDefault();
+            }
+          }}
+          onDrop={(e) => {
+            if (!inlineEditMode || !draggedItem) return;
+            e.preventDefault();
+            transferRibbonMenuItem(draggedItem.menuId, 'quick', draggedItem.itemId);
+            setDraggedItem(null);
+          }}
+          className={`flex flex-1 flex-wrap items-center gap-1 ${
+            inlineEditMode ? 'rounded-md border border-dashed border-sky-300 bg-sky-50/30 p-0.5 dark:border-sky-700/50' : ''
+          }`}
         >
           <span className="hidden xl:inline px-1 text-[10px] font-semibold text-slate-400 dark:text-slate-500">
             {isFa ? 'دسترسی سریع:' : 'Quick:'}
           </span>
 
+          {quickItems.map((itemId, index) => {
+            const prevId = index > 0 ? quickItems[index - 1] : null;
+            const needsAdjDivider =
+              !inlineEditMode &&
+              index > 0 &&
+              ADJUSTMENT_ITEM_SET.has(itemId) &&
+              prevId !== null &&
+              !ADJUSTMENT_ITEM_SET.has(prevId);
+            return (
+              <React.Fragment key={itemId}>
+                {needsAdjDivider && (
+                  <div
+                    className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                {renderEditableRibbonItem(itemId, 'quick', index, quickItems.length)}
+              </React.Fragment>
+            );
+          })}
+
+          {inlineEditMode && (
+            <button
+              type="button"
+              data-ribbon-inline-add="quick"
+              onClick={() => openCustomizerFor('quick')}
+              title={isFa ? 'افزودن ابزار به دسترسی سریع' : 'Add command to Quick strip'}
+              className="flex h-6 items-center gap-1 rounded-md border border-dashed border-sky-500 bg-white px-2 text-[10px] font-bold text-sky-700 hover:bg-sky-50 dark:border-sky-400 dark:bg-slate-800 dark:text-sky-300 cursor-pointer shrink-0"
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              <span>{isFa ? 'افزودن' : 'Add'}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Non-removable Menu Customization Controls */}
+        <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            data-ribbon-quick="reset"
-            onClick={() => resetAllSettings()}
+            data-ribbon-inline-edit-toggle
+            aria-pressed={inlineEditMode}
+            onClick={() => setInlineEditMode((v) => !v)}
             title={
               isFa
-                ? 'بازگردانی تمام تنظیمات به پیش‌فرض (Alt+F6)'
-                : 'Reset all sheet settings to defaults (Alt+F6)'
+                ? 'حالت کشیدن، جابجایی و حذف مستقیم در منوها'
+                : 'Toggle direct drag-and-drop & remove controls on ribbon'
             }
-            aria-label={labels.reset}
-            className={quickPinBtnClass(false)}
+            className={`flex h-6 items-center gap-1 rounded-md border px-2 text-[10px] font-bold whitespace-nowrap transition-colors cursor-pointer ${
+              inlineEditMode
+                ? 'border-emerald-500 bg-emerald-600 text-white shadow-xs dark:bg-emerald-500'
+                : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+            }`}
           >
-            <RotateCcw className="h-3 w-3 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
-            <span>{labels.reset}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-pinned="select-move"
-            aria-pressed={canvasTool === 'move' && eraseTool === 'off'}
-            onClick={handleSelectMoveClick}
-            title={labels.selectMoveResize}
-            className={quickPinBtnClass(canvasTool === 'move' && eraseTool === 'off')}
-          >
-            <MousePointer2 className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{shortSelectMoveLabel}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-pinned="crop"
-            aria-pressed={canvasTool === 'crop'}
-            onClick={handleCropClick}
-            title={labels.crop}
-            className={quickPinBtnClass(canvasTool === 'crop')}
-          >
-            <Crop className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-            <span>{labels.crop}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-pinned="perspective-crop"
-            aria-pressed={canvasTool === 'perspective-crop'}
-            onClick={handlePerspectiveCropClick}
-            title={labels.perspectiveCrop}
-            className={quickPinBtnClass(canvasTool === 'perspective-crop')}
-          >
-            <PerspectiveCornersIcon className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <span>{shortPerspectiveLabel}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-pinned="effects"
-            aria-pressed={isToolActive('effects')}
-            onClick={() => selectTool('effects')}
-            title={labels.effects}
-            className={quickPinBtnClass(isToolActive('effects'))}
-          >
-            <Wand2 className="h-3.5 w-3.5 text-fuchsia-600 dark:text-fuchsia-400 shrink-0" aria-hidden="true" />
-            <span>{labels.effects}</span>
-            {hasActiveEffects && (
-              <span
-                className={`h-2 w-2 rounded-full ${hasInvertEffect ? 'bg-fuchsia-500' : 'bg-amber-500'}`}
-                aria-hidden="true"
-              />
+            {inlineEditMode ? (
+              <>
+                <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{isFa ? 'پایان ویرایش' : 'Done'}</span>
+              </>
+            ) : (
+              <>
+                <Move className="h-3 w-3 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                <span>{isFa ? 'جابجایی' : 'Arrange'}</span>
+              </>
             )}
           </button>
 
           <button
             type="button"
-            data-ribbon-pinned="custom-layout"
-            aria-pressed={isToolActive('layout')}
-            onClick={() => selectTool('layout')}
-            title={labels.customLayout}
-            className={quickPinBtnClass(isToolActive('layout'))}
+            data-ribbon-customize-toggle
+            onClick={() => openCustomizerFor(activeCategory)}
+            title={
+              isFa
+                ? 'شخصی‌سازی کامل منوها (افزودن، حذف و جابجایی)'
+                : 'Customize Menus (Add, Remove, Reorder)'
+            }
+            className="flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 text-[10px] font-bold text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap transition-colors cursor-pointer"
           >
-            <LayoutGrid className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-            <span>{labels.customLayout}</span>
+            <LayoutList className="h-3 w-3 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+            <span>{isFa ? 'شخصی‌سازی منوها' : 'Customize'}</span>
           </button>
+        </div>
+      </div>
 
-          <button
-            type="button"
-            data-ribbon-pinned="margins"
-            aria-pressed={isToolActive('margins')}
-            onClick={() => selectTool('margins')}
-            title={labels.margins}
-            className={quickPinBtnClass(isToolActive('margins'))}
-          >
-            <Columns2 className="h-3 w-3 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{labels.margins}</span>
-          </button>
-
-          <div className="h-4 w-px bg-slate-200 dark:bg-slate-700 mx-0.5 shrink-0" aria-hidden="true" />
-
-          {/* Compact Direct Visual Adjustments in Quick Section */}
-          <div
-            data-ribbon-quick-adjustments
-            className="flex flex-wrap items-center gap-1"
-          >
+      {/* Inline Edit Hint Banner */}
+      {inlineEditMode && (
+        <div
+          data-ribbon-inline-banner
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200 bg-sky-50/90 px-3 py-1 text-[11px] text-sky-900 dark:border-sky-500/30 dark:bg-sky-950/40 dark:text-sky-200"
+        >
+          <span className="font-semibold">
+            {isFa
+              ? 'حالت ویرایش منوها فعال است: ابزارها را بکشید و رها کنید (حتی بین دسترسی سریع و تب فعلی)، با فلش‌ها جابجا کنید، با × حذف کنید یا دکمه افزودن را بزنید.'
+              : 'Inline Menu Edit Mode: Drag & drop items to reorder or transfer between Quick and the active tab, nudge with arrows, remove with ×, or click + Add.'}
+          </span>
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              data-ribbon-quick="grayscale"
-              aria-label={isFa ? 'سیاه‌وسفید (Grayscale)' : 'Grayscale'}
-              aria-pressed={shownGrayscale}
-              title={isFa ? 'سیاه‌وسفید (Grayscale)' : 'Grayscale'}
-              onClick={() => commitVisualEffect({ grayscale: !shownGrayscale }, true)}
-              className={quickPinBtnClass(shownGrayscale)}
+              onClick={() => openCustomizerFor(activeCategory)}
+              className="rounded border border-sky-300 bg-white px-2 py-0.5 text-[10px] font-bold text-sky-700 hover:bg-sky-100 dark:border-sky-700 dark:bg-slate-900 dark:text-sky-300 cursor-pointer"
             >
-              <Blend className="h-3 w-3 text-slate-600 dark:text-slate-300 shrink-0" aria-hidden="true" />
-              <span>{isFa ? 'سیاه‌وسفید' : 'Grayscale'}</span>
+              {isFa ? 'پنجره کامل مدیریت منوها' : 'Open Full Menu Customizer'}
             </button>
+          </div>
+        </div>
+      )}
 
-            <button
-              type="button"
-              data-ribbon-quick="black-text"
-              aria-label={isFa ? 'تثبیت متن مشکی (Black Text)' : 'Black Text'}
-              aria-pressed={shownBlackText}
-              title={isFa ? 'تثبیت متن مشکی (Black Text)' : 'Black Text'}
-              onClick={() => commitVisualEffect({ blackText: !shownBlackText }, true)}
-              className={quickPinBtnClass(shownBlackText)}
+      {/* CATEGORY PANELS: Dynamically rendered in user order */}
+      <div className="px-2.5 py-1.5">
+        {ribbonMenuConfig.categoryOrder.map((catId) => {
+          const panelItems = ribbonMenuConfig.menus[catId] ?? [];
+          const isPanelActive = activeCategory === catId;
+          const dividerSet = DIVIDER_BEFORE_BY_CATEGORY[catId];
+          return (
+            <div
+              key={catId}
+              role="tabpanel"
+              data-ribbon-category-panel={catId}
+              aria-hidden={!isPanelActive}
+              onDragOver={(e) => {
+                if (inlineEditMode && isPanelActive && draggedItem) {
+                  e.preventDefault();
+                }
+              }}
+              onDrop={(e) => {
+                if (!inlineEditMode || !isPanelActive || !draggedItem) return;
+                e.preventDefault();
+                transferRibbonMenuItem(draggedItem.menuId, catId, draggedItem.itemId);
+                setDraggedItem(null);
+              }}
+              className={
+                isPanelActive ? 'flex flex-wrap items-center gap-1.5' : 'hidden'
+              }
             >
-              <Bold className="h-3 w-3 text-slate-800 dark:text-slate-100 shrink-0" aria-hidden="true" />
-              <span>{isFa ? 'متن مشکی' : 'Black Text'}</span>
-            </button>
+              {panelItems.map((itemId, idx) => {
+                const showDivider =
+                  !inlineEditMode &&
+                  idx > 0 &&
+                  dividerSet !== undefined &&
+                  dividerSet.has(itemId);
+                return (
+                  <React.Fragment key={itemId}>
+                    {showDivider && (
+                      <div
+                        className="h-6 w-px bg-slate-200 dark:bg-slate-700 mx-0.5"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {renderEditableRibbonItem(itemId, catId, idx, panelItems.length)}
+                  </React.Fragment>
+                );
+              })}
 
-            <div className="flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-0.5 dark:border-slate-700 dark:bg-slate-800/90 shrink-0">
-              <button
-                type="button"
-                data-ribbon-quick="bw-threshold"
-                aria-label={isFa ? 'آستانه تک‌بیتی (B&W Threshold)' : 'B&W Threshold'}
-                aria-pressed={shownBlackAndWhite}
-                title={isFa ? 'آستانه تک‌بیتی (B&W Threshold)' : 'B&W Threshold'}
-                onClick={() => commitVisualEffect({ blackAndWhite: !shownBlackAndWhite }, true)}
-                className={`flex h-5 items-center gap-1 rounded px-1.5 text-[10px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                  shownBlackAndWhite
-                    ? 'bg-sky-100 text-sky-800 dark:bg-sky-500/25 dark:text-sky-200'
-                    : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700'
-                }`}
-              >
-                <Binary className="h-3 w-3 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
-                <span>{isFa ? 'آستانه B&W' : 'B&W Threshold'}</span>
-              </button>
-              {shownBlackAndWhite && (
-                <div className="flex items-center gap-1 pr-1">
-                  <input
-                    data-ribbon-quick-slider="threshold"
-                    aria-label={isFa ? 'مقدار آستانه تک‌بیتی (سریع)' : 'Quick B&W Threshold value'}
-                    type="range"
-                    min={30}
-                    max={230}
-                    value={shownThreshold}
-                    onChange={(e) => commitVisualEffect({ threshold: Number(e.target.value) })}
-                    className="h-1 w-11 accent-sky-500 cursor-pointer"
-                  />
-                  <output className="w-5 text-end font-mono text-[9.5px] font-bold tabular-nums text-sky-700 dark:text-sky-300">
-                    {shownThreshold}
-                  </output>
-                </div>
+              {panelItems.length === 0 && (
+                <span className="px-2 py-1 text-[11px] italic text-slate-400 dark:text-slate-500">
+                  {isFa
+                    ? 'این منو خالی است — برای اضافه کردن ابزار روی «شخصی‌سازی منوها» کلیک کنید.'
+                    : 'This menu is empty — click Customize to add commands.'}
+                </span>
+              )}
+
+              {inlineEditMode && (
+                <button
+                  type="button"
+                  data-ribbon-inline-add={catId}
+                  onClick={() => openCustomizerFor(catId)}
+                  className="flex h-8 items-center gap-1.5 rounded-md border border-dashed border-sky-500 bg-sky-50/60 px-2.5 text-[11px] font-bold text-sky-700 hover:bg-sky-100 dark:border-sky-400 dark:bg-sky-950/30 dark:text-sky-300 cursor-pointer shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{isFa ? 'افزودن ابزار به این منو' : 'Add Command'}</span>
+                </button>
               )}
             </div>
-
-            <label
-              title={isFa ? 'تنظیم روشنایی (دبل‌کلیک برای بازنشانی)' : 'Brightness (double-click value to reset)'}
-              className="flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 text-[10px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-200 shrink-0"
-            >
-              <SunMedium className="h-3 w-3 text-amber-500 shrink-0" aria-hidden="true" />
-              <span className="whitespace-nowrap">{isFa ? 'روشنایی' : 'Brightness'}</span>
-              <input
-                data-ribbon-quick-slider="brightness"
-                aria-label={isFa ? 'روشنایی (سریع)' : 'Quick Brightness'}
-                type="range"
-                min={-60}
-                max={60}
-                value={shownBrightness}
-                onChange={(e) => commitVisualEffect({ brightness: Number(e.target.value) })}
-                className="h-1 w-11 accent-sky-500 cursor-pointer"
-              />
-              <output
-                onDoubleClick={() => commitVisualEffect({ brightness: 0 }, true)}
-                className="w-5 text-end font-mono text-[9.5px] font-bold tabular-nums text-sky-700 dark:text-sky-300"
-              >
-                {shownBrightness}
-              </output>
-            </label>
-
-            <label
-              title={isFa ? 'تنظیم کنتراست (دبل‌کلیک برای بازنشانی)' : 'Contrast (double-click value to reset)'}
-              className="flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 text-[10px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-200 shrink-0"
-            >
-              <Contrast className="h-3 w-3 text-violet-500 shrink-0" aria-hidden="true" />
-              <span className="whitespace-nowrap">{isFa ? 'کنتراست' : 'Contrast'}</span>
-              <input
-                data-ribbon-quick-slider="contrast"
-                aria-label={isFa ? 'کنتراست (سریع)' : 'Quick Contrast'}
-                type="range"
-                min={-60}
-                max={80}
-                value={shownContrast}
-                onChange={(e) => commitVisualEffect({ contrast: Number(e.target.value) })}
-                className="h-1 w-11 accent-sky-500 cursor-pointer"
-              />
-              <output
-                onDoubleClick={() => commitVisualEffect({ contrast: 0 }, true)}
-                className="w-5 text-end font-mono text-[9.5px] font-bold tabular-nums text-sky-700 dark:text-sky-300"
-              >
-                {shownContrast}
-              </output>
-            </label>
-
-            <label
-              title={isFa ? 'تنظیم گاما (دبل‌کلیک برای بازنشانی)' : 'Gamma (double-click value to reset)'}
-              className="flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 text-[10px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-200 shrink-0"
-            >
-              <Droplets className="h-3 w-3 text-cyan-600 dark:text-cyan-400 shrink-0" aria-hidden="true" />
-              <span className="whitespace-nowrap">{isFa ? 'گاما' : 'Gamma'}</span>
-              <input
-                data-ribbon-quick-slider="gamma"
-                aria-label={isFa ? 'گاما (سریع)' : 'Quick Gamma'}
-                type="range"
-                min={0.4}
-                max={2.4}
-                step={0.1}
-                value={shownGamma}
-                onChange={(e) => commitVisualEffect({ gamma: Number(e.target.value) })}
-                className="h-1 w-11 accent-sky-500 cursor-pointer"
-              />
-              <output
-                onDoubleClick={() => commitVisualEffect({ gamma: 1 }, true)}
-                className="w-5 text-end font-mono text-[9.5px] font-bold tabular-nums text-sky-700 dark:text-sky-300"
-              >
-                {shownGamma.toFixed(1)}
-              </output>
-            </label>
-          </div>
-        </div>
+          );
+        })}
       </div>
 
-      {/* CATEGORY PANELS: Only active tab is shown cleanly; every button has icon + label beside it */}
-      <div className="px-2.5 py-1.5">
-        {/* TAB 1: FILE */}
-        <div
-          role="tabpanel"
-          data-ribbon-category-panel="file"
-          aria-hidden={activeCategory !== 'file'}
-          className={activeCategory === 'file' ? 'flex flex-wrap items-center gap-1.5' : 'hidden'}
-        >
-          <Tooltip
-            label={isFa ? 'بازگردانی تمام تنظیمات به پیش‌فرض' : 'Reset all sheet settings to defaults'}
-            shortcut="Alt+F6"
-            side="bottom"
-          >
-            <button
-              type="button"
-              data-ribbon-action="reset"
-              onClick={() => resetAllSettings()}
-              className={ribbonBtnClass(false)}
-            >
-              <RotateCcw className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
-              <span>{labels.reset}</span>
-            </button>
-          </Tooltip>
-
-          <SettingsPresetMenu />
-
-          <div className="h-6 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" aria-hidden="true" />
-
-          <Tooltip label={labels.add} shortcut="Ctrl+O" side="bottom">
-            <button
-              type="button"
-              data-ribbon-action="add-files"
-              aria-label={labels.add}
-              title={`${labels.add} (Ctrl+O)`}
-              onClick={() => fileInputRef.current?.click()}
-              className={ribbonBtnClass(false)}
-            >
-              <FolderPlus className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-              <span>{shortAddLabel}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={labels.pasteClipboard} shortcut="Ctrl+V" side="bottom">
-            <button
-              type="button"
-              data-ribbon-action="paste-clipboard"
-              aria-label={labels.pasteClipboard}
-              title={`${labels.pasteClipboard} (Ctrl+V)`}
-              onClick={() => void importFromClipboard({ target: 'document' })}
-              className={ribbonBtnClass(false)}
-            >
-              <ClipboardPaste className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-              <span>{shortPasteLabel}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={labels.blankPage} shortcut="Shift+Insert" side="bottom">
-            <button
-              type="button"
-              data-ribbon-action="blank-page"
-              aria-label={labels.blankPage}
-              title={`${labels.blankPage} (Shift+Insert)`}
-              onClick={() => insertBlankPagesAfter(targetPageIds)}
-              className={ribbonBtnClass(false)}
-            >
-              <FilePlus2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-              <span>{labels.blankPage}</span>
-            </button>
-          </Tooltip>
-
-          {/* Duplicate Page + Array Dropdown */}
-          <div ref={arrayMenuRef} className="relative flex items-center shrink-0">
-            <Tooltip label={labels.duplicatePage} shortcut="Ctrl+D" side="bottom">
-              <button
-                type="button"
-                data-ribbon-action="duplicate-page"
-                title={`${labels.duplicatePage} (Ctrl+D)`}
-                disabled={targetPageIds.length === 0}
-                onClick={() => duplicatePages(targetPageIds)}
-                className="flex h-8 items-center gap-1.5 rounded-s-md border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-white disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
-              >
-                <CopyPlus className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-                <span>{labels.duplicatePage}</span>
-              </button>
-            </Tooltip>
-            <button
-              type="button"
-              data-ribbon-action="duplicate-array-menu"
-              aria-label={isFa ? 'تکرار آرایه‌ای و تعداد سفارشی' : 'Array copies & custom count'}
-              aria-expanded={arrayMenuOpen}
-              title={isFa ? 'انتخاب تعداد تکرار یا عدد سفارشی' : 'Choose repeat presets or custom count'}
-              disabled={targetPageIds.length === 0}
-              onClick={() => setArrayMenuOpen((v) => !v)}
-              className="flex h-8 items-center justify-center rounded-e-md border border-s-0 border-slate-200 bg-slate-50 px-1.5 text-slate-600 hover:bg-white disabled:opacity-45 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
-            >
-              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-            {arrayMenuOpen && (
-              <div
-                data-duplicate-array-menu
-                className="absolute top-full start-0 z-50 mt-1 w-48 rounded-lg border border-slate-200 bg-white p-1.5 text-xs shadow-xl dark:border-slate-700 dark:bg-slate-900"
-              >
-                {[2, 4, 8, 16].map((cnt) => (
-                  <button
-                    key={cnt}
-                    type="button"
-                    data-duplicate-preset={cnt}
-                    onClick={() => {
-                      makePagesArray(targetPageIds, cnt);
-                      setArrayMenuOpen(false);
-                    }}
-                    className="flex w-full items-center justify-between rounded px-2 py-1.5 text-start hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <Grid2x2Plus className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
-                      <span>{isFa ? `آرایه ×${cnt}` : `Array ×${cnt}`}</span>
-                    </span>
-                  </button>
-                ))}
-                <div className="my-1 h-px bg-slate-200 dark:bg-slate-800" />
-                <form
-                  className="flex flex-col gap-1.5 px-1 py-1"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const parsed = Number.parseInt(customArrayCount, 10);
-                    const clamped = Number.isFinite(parsed) ? Math.max(2, Math.min(100, parsed)) : 2;
-                    makePagesArray(targetPageIds, clamped);
-                    setArrayMenuOpen(false);
-                  }}
-                >
-                  <label className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
-                    {isFa ? 'تعداد سفارشی (۲ تا ۱۰۰):' : 'Custom count (2–100):'}
-                  </label>
-                  <div className="flex items-center gap-1">
-                    <input
-                      type="number"
-                      min={2}
-                      max={100}
-                      data-duplicate-custom-input
-                      aria-label={isFa ? 'تعداد سفارشی تکثیر' : 'Custom duplicate count'}
-                      value={customArrayCount}
-                      onChange={(e) => setCustomArrayCount(e.target.value)}
-                      className="h-7 min-w-0 flex-1 rounded border border-slate-300 bg-white px-2 text-xs font-mono text-slate-900 focus:outline-none focus:ring-1 focus:ring-sky-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                    />
-                    <button
-                      type="submit"
-                      data-duplicate-custom-apply
-                      className="h-7 shrink-0 rounded bg-sky-600 px-2.5 text-[11px] font-bold text-white hover:bg-sky-500 cursor-pointer"
-                    >
-                      {isFa ? 'اعمال' : 'Apply'}
-                    </button>
-                  </div>
-                </form>
-              </div>
-            )}
-          </div>
-
-          <Tooltip label={labels.deletePage} shortcut="Delete" side="bottom">
-            <button
-              type="button"
-              data-ribbon-action="delete-page"
-              aria-label={labels.deletePage}
-              title={`${labels.deletePage} (Delete)`}
-              disabled={targetPageIds.length === 0}
-              onClick={() => deletePages(targetPageIds)}
-              className={ribbonBtnClass(false)}
-            >
-              <Trash2 className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
-              <span>{labels.deletePage}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={labels.closeAll} shortcut="Ctrl+W" side="bottom">
-            <button
-              type="button"
-              data-ribbon-action="close-all"
-              aria-label={labels.closeAll}
-              title={`${labels.closeAll} (Ctrl+W)`}
-              disabled={documents.length === 0 && pages.length === 0 && overlays.length === 0}
-              onClick={() => clearWorkspace()}
-              className={ribbonBtnClass(false)}
-            >
-              <FolderX className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
-              <span>{labels.closeAll}</span>
-            </button>
-          </Tooltip>
-
-          <div className="h-6 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" aria-hidden="true" />
-
-          <Tooltip label={isFa ? 'باز کردن فایل پروژه (.psp)' : 'Open .psp project'} shortcut="Ctrl+Shift+O" side="bottom">
-            <button
-              type="button"
-              data-ribbon-action="open-project"
-              aria-label={isFa ? 'باز کردن پروژه (.psp)' : 'Open project (.psp)'}
-              title={isFa ? 'باز کردن فایل پروژه (.psp) — Ctrl+Shift+O' : 'Open project (.psp) — Ctrl+Shift+O'}
-              onClick={() => pspInputRef.current?.click()}
-              className={ribbonBtnClass(false)}
-            >
-              <FolderOpen className="h-4 w-4 text-amber-500 shrink-0" aria-hidden="true" />
-              <span>{isFa ? 'باز کردن پروژه' : 'Open .psp'}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={isFa ? 'ذخیره پروژه' : 'Save project'} shortcut="Ctrl+Shift+S" side="bottom">
-            <button
-              type="button"
-              data-ribbon-quick="save-project"
-              aria-label={isFa ? 'ذخیره پروژه (.psp)' : 'Save project (.psp)'}
-              title={isFa ? 'ذخیره پروژه (.psp) — Ctrl+Shift+S' : 'Save project (.psp) — Ctrl+Shift+S'}
-              onClick={() => savePspProject()}
-              className={ribbonBtnClass(false)}
-            >
-              <Save className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-              <span>{isFa ? 'ذخیره پروژه' : 'Save .psp'}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={labels.saveAs} side="bottom">
-            <button
-              type="button"
-              data-ribbon-action="save-as"
-              aria-label={labels.saveAs}
-              title={isFa ? 'ذخیره با نام و فرمت دلخواه (.pdf / .psp)' : 'Save As custom filename (.pdf / .psp)'}
-              onClick={() => setModalState('saveAs', true)}
-              className={ribbonBtnClass(false)}
-            >
-              <SaveAll className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
-              <span>{labels.saveAs}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={labels.saveAsPdf} shortcut="Ctrl+S" side="bottom">
-            <button
-              type="button"
-              data-ribbon-action="save-as-pdf"
-              title={`${labels.saveAsPdf} (Ctrl+S)`}
-              disabled={isExportingPdf}
-              onClick={() => void exportMergedOrImposedPdf(false)}
-              className={ribbonBtnClass(false)}
-            >
-              <FileDown className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
-              <span className="tabular-nums">
-                {isExportingPdf && !isGeneratingPdfPreview && exportProgress > 0
-                  ? `${exportProgress}%`
-                  : labels.saveAsPdf}
-              </span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={labels.viewPdf} side="bottom">
-            <button
-              type="button"
-              data-ribbon-action="view-pdf"
-              disabled={isGeneratingPdfPreview || isExportingPdf}
-              onClick={() => void openPdfPreviewModal()}
-              className={ribbonBtnClass(false)}
-            >
-              <FileSearch className="h-4 w-4 text-red-600 dark:text-red-400 shrink-0" aria-hidden="true" />
-              <span className="tabular-nums">
-                {isGeneratingPdfPreview && exportProgress > 0 ? `${exportProgress}%` : labels.viewPdf}
-              </span>
-            </button>
-          </Tooltip>
-
-          <div className="h-6 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" aria-hidden="true" />
-
-          <button
-            type="button"
-            data-ribbon-tool="pdf"
-            aria-label={labels.pdfTools}
-            aria-pressed={isToolActive('pdf')}
-            onClick={() => selectTool('pdf')}
-            className={ribbonBtnClass(isToolActive('pdf'))}
-          >
-            <FileStack className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{labels.pdfTools}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="batch"
-            aria-label={labels.batch}
-            aria-pressed={isToolActive('batch')}
-            onClick={() => selectTool('batch')}
-            className={ribbonBtnClass(isToolActive('batch'))}
-          >
-            <Boxes className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
-            <span>{labels.batch}</span>
-            {batchQueue.length > 0 && (
-              <span className="rounded-full bg-sky-600 px-1.5 text-[10px] font-bold text-white tabular-nums">
-                {batchQueue.length}
-              </span>
-            )}
-          </button>
-
-          <Tooltip
-            label={isFa ? 'ارسال شیت‌های استودیو به بخش لیتوگرافی' : 'Send Studio Sheets to Lithography'}
-            side="bottom"
-          >
-            <button
-              type="button"
-              data-ribbon-action="send-to-lithography"
-              disabled={pages.every((p) => !p.selectedForPrint) || isExportingPdf}
-              onClick={() => void sendStudioSheetsToLithography('all')}
-              className="flex h-8 items-center gap-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-45 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-200 dark:hover:bg-amber-950/50 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Layers className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-              <span>{isFa ? 'ارسال به لیتوگرافی' : 'To Litho'}</span>
-            </button>
-          </Tooltip>
-
-          <select
-            aria-label={isFa ? 'کیفیت تصاویر PDF' : 'PDF image resolution'}
-            data-pdf-image-handling
-            value={pdfExportOptions.imageHandling}
-            onChange={(e) =>
-              setPdfExportOptions({ imageHandling: e.target.value as PdfImageHandling })
-            }
-            className="h-8 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 cursor-pointer"
-          >
-            <option value="preserve">{labels.imagePreserve}</option>
-            <option value="downsample-300">{labels.imageDownsample300}</option>
-            <option value="downsample-150">{labels.imageDownsample150}</option>
-          </select>
-
-          <select
-            aria-label={isFa ? 'میزان فشرده‌سازی PDF' : 'PDF compression level'}
-            data-pdf-compression
-            value={pdfExportOptions.compression}
-            onChange={(e) =>
-              setPdfExportOptions({ compression: e.target.value as PdfCompressionMode })
-            }
-            className="h-8 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 cursor-pointer"
-          >
-            <option value="lossless">{labels.compLossless}</option>
-            <option value="balanced">{labels.compBalanced}</option>
-            <option value="compact">{labels.compCompact}</option>
-          </select>
-        </div>
-
-        {/* TAB 2: LAYOUT */}
-        <div
-          role="tabpanel"
-          data-ribbon-category-panel="layout"
-          aria-hidden={activeCategory !== 'layout'}
-          className={activeCategory === 'layout' ? 'flex flex-wrap items-center gap-1.5' : 'hidden'}
-        >
-          <button
-            type="button"
-            data-ribbon-tool="custom-layout"
-            aria-label={labels.customLayout}
-            aria-pressed={isToolActive('layout')}
-            onClick={() => selectTool('layout')}
-            className={ribbonBtnClass(isToolActive('layout'))}
-          >
-            <LayoutGrid className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{labels.customLayout}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="auto-pack"
-            aria-label={labels.autoPack}
-            aria-pressed={isToolActive('layout')}
-            onClick={() => {
-              selectTool('layout');
-              requestAnimationFrame(() => {
-                document.querySelector<HTMLInputElement>('[data-auto-pack-width]')?.focus();
-              });
-            }}
-            className={ribbonBtnClass(isToolActive('layout'))}
-          >
-            <PackagePlus className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-            <span>{shortAutoPackLabel}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="margins"
-            aria-label={labels.margins}
-            aria-pressed={isToolActive('margins')}
-            onClick={() => selectTool('margins')}
-            className={ribbonBtnClass(isToolActive('margins'))}
-          >
-            <Columns2 className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{labels.margins}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="margin-canvas"
-            aria-label={labels.marginTool}
-            aria-pressed={canvasTool === 'layout'}
-            onClick={() => {
-              setCanvasTool('layout');
-              selectTool('margins');
-            }}
-            className={ribbonBtnClass(canvasTool === 'layout')}
-          >
-            <PanelsTopLeft className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
-            <span>{labels.marginTool}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="page-setup"
-            aria-label={isFa ? 'تنظیمات کامل صفحه' : 'Page Setup'}
-            onClick={() => openPageSetup('margins')}
-            className={ribbonBtnClass(false)}
-          >
-            <SlidersHorizontal className="h-4 w-4 text-slate-600 dark:text-slate-300 shrink-0" aria-hidden="true" />
-            <span>{isFa ? 'تنظیمات صفحه' : 'Page Setup'}</span>
-          </button>
-
-          <div className="h-6 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" aria-hidden="true" />
-
-          <button
-            type="button"
-            data-ribbon-tool="booklet"
-            aria-pressed={isToolActive('booklet') || Boolean(layout.booklet?.enabled)}
-            onClick={() => selectTool('booklet')}
-            className={ribbonBtnClass(isToolActive('booklet') || Boolean(layout.booklet?.enabled))}
-          >
-            <BookOpen className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{labels.booklet}</span>
-          </button>
-
-          <Tooltip
-            label={
-              isFa
-                ? 'چاپ پوستر (تقسیم برگه بزرگ به چند برگه پازلی)'
-                : 'Poster tiling (split large pages across multiple sheets)'
-            }
-            side="bottom"
-          >
-            <button
-              type="button"
-              data-ribbon-tool="poster"
-              aria-pressed={
-                isToolActive('poster') ||
-                Boolean(layout.poster?.enabled && !layout.booklet?.enabled)
-              }
-              onClick={() => selectTool('poster')}
-              className={ribbonBtnClass(
-                isToolActive('poster') ||
-                  Boolean(layout.poster?.enabled && !layout.booklet?.enabled)
-              )}
-            >
-              <Puzzle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-              <span>{labels.poster}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip
-            label={
-              isFa
-                ? 'چاپ معکوس آینه‌ای (Mirror) — مناسب تی‌شرت، لیوان و ترانسفر حرارتی'
-                : 'Mirror Print — flip horizontally for T-shirt, mug & heat-transfer printing'
-            }
-            side="bottom"
-          >
-            <button
-              type="button"
-              data-ribbon-tool="mirror-print"
-              aria-pressed={Boolean(layout.mirrorPrint)}
-              title={
-                isFa
-                  ? 'چاپ معکوس آینه‌ای (Mirror) برای تی‌شرت، لیوان و ترانسفر'
-                  : 'Mirror Print (T-shirt, Mug & Transfer)'
-              }
-              onClick={() => toggleMirrorPrint()}
-              className={ribbonBtnClass(Boolean(layout.mirrorPrint))}
-            >
-              <FlipHorizontal2 className="h-4 w-4 text-fuchsia-600 dark:text-fuchsia-400 shrink-0" aria-hidden="true" />
-              <span>{isFa ? 'آینه‌ای' : 'Mirror'}</span>
-            </button>
-          </Tooltip>
-        </div>
-
-        {/* TAB 3: TOOLS */}
-        <div
-          role="tabpanel"
-          data-ribbon-category-panel="tools"
-          aria-hidden={activeCategory !== 'tools'}
-          className={activeCategory === 'tools' ? 'flex flex-wrap items-center gap-1.5' : 'hidden'}
-        >
-          <Tooltip label={labels.selectMoveResize} side="bottom">
-            <button
-              type="button"
-              data-ribbon-tool="select-move"
-              aria-label={labels.selectMoveResize}
-              aria-pressed={canvasTool === 'move' && eraseTool === 'off'}
-              onClick={handleSelectMoveClick}
-              className={ribbonBtnClass(canvasTool === 'move' && eraseTool === 'off')}
-            >
-              <MousePointer2 className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-              <span>{shortSelectMoveLabel}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={labels.crop} side="bottom">
-            <button
-              type="button"
-              data-ribbon-tool="crop"
-              aria-label={labels.crop}
-              aria-pressed={canvasTool === 'crop'}
-              onClick={handleCropClick}
-              className={ribbonBtnClass(canvasTool === 'crop')}
-            >
-              <Crop className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-              <span>{labels.crop}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={labels.perspectiveCrop} side="bottom">
-            <button
-              type="button"
-              data-ribbon-tool="perspective-crop"
-              aria-label={labels.perspectiveCrop}
-              aria-pressed={canvasTool === 'perspective-crop'}
-              onClick={handlePerspectiveCropClick}
-              className={ribbonBtnClass(canvasTool === 'perspective-crop')}
-            >
-              <PerspectiveCornersIcon className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <span>{shortPerspectiveLabel}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={labels.effects} side="bottom">
-            <button
-              type="button"
-              data-ribbon-tool="effects"
-              aria-label={labels.effects}
-              aria-pressed={isToolActive('effects')}
-              onClick={() => selectTool('effects')}
-              className={ribbonBtnClass(isToolActive('effects'))}
-            >
-              <Wand2 className="h-4 w-4 text-fuchsia-600 dark:text-fuchsia-400 shrink-0" aria-hidden="true" />
-              <span>{labels.effects}</span>
-              {hasActiveEffects && (
-                <span
-                  className={`h-2 w-2 rounded-full ${hasInvertEffect ? 'bg-fuchsia-500' : 'bg-amber-500'}`}
-                  aria-hidden="true"
-                />
-              )}
-            </button>
-          </Tooltip>
-
-          <div className="h-6 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" aria-hidden="true" />
-
-          <button
-            type="button"
-            data-ribbon-tool="text"
-            aria-label={labels.text}
-            aria-pressed={isToolActive('text')}
-            onClick={handleTextClick}
-            className={ribbonBtnClass(isToolActive('text'))}
-          >
-            <Type className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{labels.text}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="page-number"
-            aria-pressed={isToolActive('numbering')}
-            onClick={handleNumberingClick}
-            className={ribbonBtnClass(isToolActive('numbering'))}
-          >
-            <Hash className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-            <span>{labels.pageNumber}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="shapes"
-            aria-label={labels.shapes}
-            aria-pressed={isToolActive('shape')}
-            onClick={handleShapesClick}
-            className={ribbonBtnClass(isToolActive('shape'))}
-          >
-            <Square className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
-            <span>{labels.shapes}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="image"
-            aria-pressed={isToolActive('image')}
-            onClick={handleImageClick}
-            className={ribbonBtnClass(isToolActive('image'))}
-          >
-            <ImagePlus className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-            <span>{labels.image}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="watermark"
-            aria-pressed={isToolActive('watermark')}
-            onClick={() => selectTool('watermark')}
-            className={ribbonBtnClass(isToolActive('watermark'))}
-          >
-            <Stamp className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{labels.watermark}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="eraser"
-            aria-label={labels.eraser}
-            aria-pressed={eraseTool !== 'off' || isToolActive('eraser')}
-            onClick={handleEraserClick}
-            className={ribbonBtnClass(eraseTool !== 'off' || isToolActive('eraser'))}
-          >
-            <Eraser className="h-4 w-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
-            <span>{labels.eraser}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="measure"
-            aria-label={labels.measure}
-            aria-pressed={canvasTool === 'measure'}
-            onClick={() => {
-              setEraseTool('off');
-              setCanvasTool('measure');
-            }}
-            className={ribbonBtnClass(canvasTool === 'measure')}
-          >
-            <Ruler className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-            <span>{labels.measure}</span>
-          </button>
-        </div>
-
-        {/* TAB 4: VIEW */}
-        <div
-          role="tabpanel"
-          data-ribbon-category-panel="view"
-          aria-hidden={activeCategory !== 'view'}
-          className={activeCategory === 'view' ? 'flex flex-wrap items-center gap-1.5' : 'hidden'}
-        >
-          <button
-            type="button"
-            data-ribbon-tool="view"
-            aria-label={labels.view}
-            aria-pressed={isToolActive('view')}
-            onClick={() => selectTool('view')}
-            className={ribbonBtnClass(isToolActive('view'))}
-          >
-            <Eye className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{labels.view}</span>
-          </button>
-
-          <Tooltip label={labels.fitPage} shortcut="Ctrl+0" side="bottom">
-            <button
-              type="button"
-              data-ribbon-tool="fit-page"
-              aria-label={labels.fitPage}
-              title={`${labels.fitPage} (Ctrl+0)`}
-              onClick={() => triggerFitPage()}
-              className={ribbonBtnClass(false)}
-            >
-              <Maximize2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
-              <span>{labels.fitPage}</span>
-            </button>
-          </Tooltip>
-
-          <button
-            type="button"
-            data-ribbon-tool="loupe"
-            aria-label={labels.loupe}
-            aria-pressed={loupeEnabled}
-            onClick={() => setLoupeEnabled(!loupeEnabled)}
-            className={ribbonBtnClass(loupeEnabled)}
-          >
-            <Search className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{labels.loupe}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="light-table"
-            aria-label={labels.lightTable}
-            aria-pressed={transparentMode}
-            onClick={() => setTransparentMode(!transparentMode)}
-            className={ribbonBtnClass(transparentMode)}
-          >
-            <SunDim className="h-4 w-4 text-amber-500 shrink-0" aria-hidden="true" />
-            <span>{labels.lightTable}</span>
-          </button>
-
-          <div className="h-6 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" aria-hidden="true" />
-
-          <Tooltip
-            label={isFa ? 'فعال/غیرفعال کردن حالت آهن‌ربایی' : 'Toggle magnetic snapping to guides and edges'}
-            shortcut="Ctrl+M"
-            side="bottom"
-          >
-            <button
-              type="button"
-              data-snap-toggle
-              aria-pressed={snapEnabled}
-              title={isFa ? 'فعال/غیرفعال کردن حالت آهن‌ربایی (Ctrl+M)' : 'Toggle magnetic snapping (Ctrl+M)'}
-              onClick={() => setSnapEnabled(!snapEnabled)}
-              className={ribbonBtnClass(snapEnabled)}
-            >
-              <Magnet className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-              <span>{labels.snap}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip
-            label={isFa ? 'خطوط راهنمای بنفش (وسط، یک‌سوم و تقسیم فاصله)' : 'Toggle purple smart guides'}
-            side="bottom"
-          >
-            <button
-              type="button"
-              data-smart-guides-toggle
-              aria-pressed={smartGuidesEnabled}
-              title={isFa ? 'خطوط راهنمای بنفش (وسط، یک‌سوم و تقسیم فاصله)' : 'Toggle purple smart guides'}
-              onClick={() => setSmartGuidesEnabled(!smartGuidesEnabled)}
-              className={ribbonBtnClass(smartGuidesEnabled)}
-            >
-              <Crosshair className="h-4 w-4 text-purple-600 dark:text-purple-400 shrink-0" aria-hidden="true" />
-              <span>{labels.smartGuides}</span>
-            </button>
-          </Tooltip>
-
-          <Tooltip label={labels.rulers} shortcut="Ctrl+G" side="bottom">
-            <button
-              type="button"
-              data-ribbon-tool="rulers"
-              aria-pressed={showRulers}
-              title={`${labels.rulers} (Ctrl+G)`}
-              onClick={() => setShowRulers(!showRulers)}
-              className={ribbonBtnClass(showRulers)}
-            >
-              <Scaling className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-              <span>{labels.rulers}</span>
-            </button>
-          </Tooltip>
-
-          <div className="flex items-center gap-1 shrink-0">
-            <Tooltip
-              label={isFa ? 'فعال/غیرفعال کردن چسبندگی به شبکه (Grid)' : 'Toggle Snap to Grid'}
-              shortcut="Ctrl+Shift+G"
-              side="bottom"
-            >
-              <button
-                type="button"
-                data-snap-grid-toggle
-                aria-pressed={snapToGridEnabled}
-                title={isFa ? 'چسبندگی به شبکه (Ctrl+Shift+G)' : 'Snap to Grid (Ctrl+Shift+G)'}
-                onClick={() => setSnapToGridEnabled(!snapToGridEnabled)}
-                className={ribbonBtnClass(snapToGridEnabled)}
-              >
-                <Grid className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-                <span>{labels.snapToGrid}</span>
-              </button>
-            </Tooltip>
-
-            <select
-              data-grid-size-select
-              aria-label={isFa ? 'فاصله خطوط شبکه' : 'Grid spacing'}
-              title={isFa ? 'فاصله خطوط شبکه (میلی‌متر)' : 'Grid spacing (mm)'}
-              value={gridSizeMm}
-              onChange={(e) => setGridSizeMm(Number(e.target.value))}
-              className="h-8 rounded-md border border-slate-200 bg-slate-50 px-1.5 text-[11px] font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-white focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer tabular-nums"
-            >
-              {[2, 5, 10, 20].map((size) => (
-                <option key={size} value={size}>
-                  {size}mm
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="h-6 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" aria-hidden="true" />
-
-          <button
-            type="button"
-            data-ribbon-tool="preflight"
-            aria-label={labels.preflight}
-            aria-pressed={showPreflight}
-            onClick={() => setShowPreflight(!showPreflight)}
-            className={ribbonBtnClass(showPreflight)}
-          >
-            <ClipboardCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-            <span>{labels.preflight}</span>
-            {preflightIssues.length > 0 && (
-              <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-white tabular-nums">
-                {preflightIssues.length}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-tool="printers"
-            aria-label={labels.printers}
-            aria-pressed={isToolActive('printers')}
-            onClick={() => selectTool('printers')}
-            className={ribbonBtnClass(isToolActive('printers'))}
-          >
-            <Printer className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-            <span>{labels.printers}</span>
-          </button>
-
-          <button
-            type="button"
-            data-ribbon-quick="diagnostics"
-            aria-label={isFa ? 'پنل وضعیت و خطاها' : 'Status and diagnostics'}
-            onClick={() => setActiveInspectorTool('printers')}
-            className={ribbonBtnClass(isToolActive('printers'))}
-          >
-            <Activity className="h-4 w-4 text-amber-500 dark:text-amber-400 shrink-0" aria-hidden="true" />
-            <span>{isFa ? 'تشخیص خطاها' : 'Diagnostics'}</span>
-          </button>
-        </div>
-      </div>
+      {/* Full Customize Menus Modal */}
+      <RibbonCustomizeModal
+        open={showCustomizeMenusModal}
+        initialMenuId={customizeInitialMenu}
+        onClose={() => setModalState('customizeMenus', false)}
+        onStartInlineEdit={() => setInlineEditMode(true)}
+      />
     </div>
   );
 };

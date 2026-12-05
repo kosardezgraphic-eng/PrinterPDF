@@ -118,7 +118,7 @@ export function ShortcutRecorder({ presetId, shortcut, isFa, onNotice }: {
 }
 
 /** Quick access, from the ribbon: the defaults entry, then one click per profile. */
-export function SettingsPresetMenu() {
+export function SettingsPresetMenu({ compact = false }: { compact?: boolean } = {}) {
   const presets = useAppStore(state => state.settingsPresets);
   const language = useAppStore(state => state.settings.language);
   const applySettingsPreset = useAppStore(state => state.applySettingsPreset);
@@ -152,9 +152,20 @@ export function SettingsPresetMenu() {
         aria-expanded={open}
         onClick={() => setOpen(value => !value)}
         title={isFa ? 'پروفایل‌های تنظیمات شیت' : 'Saved sheet profiles'}
-        className="flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 transition hover:border-violet-400 hover:bg-violet-50 hover:text-violet-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap shrink-0"
+        className={
+          compact
+            ? 'flex h-6 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 text-[10px] font-semibold text-slate-700 transition hover:border-violet-400 hover:bg-violet-50 hover:text-violet-700 dark:border-slate-700 dark:bg-slate-800/90 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap shrink-0'
+            : 'flex h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 transition hover:border-violet-400 hover:bg-violet-50 hover:text-violet-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap shrink-0'
+        }
       >
-        <Layers className="h-4 w-4 text-violet-600 dark:text-violet-400 shrink-0" aria-hidden="true" />
+        <Layers
+          className={
+            compact
+              ? 'h-3 w-3 text-violet-600 dark:text-violet-400 shrink-0'
+              : 'h-4 w-4 text-violet-600 dark:text-violet-400 shrink-0'
+          }
+          aria-hidden="true"
+        />
         <span>{isFa ? 'پروفایل شیت' : 'Profiles'}</span>
         <ChevronDown className="h-3 w-3 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
       </button>

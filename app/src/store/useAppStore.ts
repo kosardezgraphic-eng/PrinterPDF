@@ -151,6 +151,23 @@ import {
 import { runLithographyPreflight } from '../engine/lithographyRules';
 import { globalThumbnailCache } from '../engine/pageCache';
 import type { LithoExportResult } from '../engine/lithographyExport';
+import {
+  addRibbonItemToMenu,
+  createDefaultRibbonMenuConfig,
+  loadStoredRibbonMenuConfig,
+  moveRibbonCategory,
+  moveRibbonItem,
+  normalizeRibbonMenuConfig,
+  removeRibbonItemFromMenu,
+  reorderRibbonCategories,
+  reorderRibbonItem,
+  saveStoredRibbonMenuConfig,
+  transferRibbonItemBetweenMenus,
+  type RibbonCategoryId,
+  type RibbonItemId,
+  type RibbonMenuConfig,
+  type RibbonMenuId,
+} from '../engine/ribbonCustomization';
 
 export interface AutoPackRequest {
   pageId?: string;
@@ -631,6 +648,8 @@ interface AppState {
   showOnboardingTour: boolean;
   showShortcutsModal: boolean;
   showSaveAsModal: boolean;
+  showCustomizeMenusModal: boolean;
+  ribbonMenuConfig: RibbonMenuConfig;
   lastCustomMarginsMm: MarginsMm | null;
   quickPrintCopies: number;
   quickPrintCollate: boolean;
@@ -959,9 +978,24 @@ interface AppState {
       | 'pageSetup'
       | 'tour'
       | 'shortcuts'
-      | 'saveAs',
+      | 'saveAs'
+      | 'customizeMenus',
     open: boolean
   ) => void;
+  setRibbonMenuConfig: (next: RibbonMenuConfig) => void;
+  addRibbonMenuItem: (menuId: RibbonMenuId, itemId: RibbonItemId, targetIndex?: number) => void;
+  removeRibbonMenuItem: (menuId: RibbonMenuId, itemId: RibbonItemId) => void;
+  moveRibbonMenuItem: (menuId: RibbonMenuId, itemId: RibbonItemId, delta: -1 | 1) => void;
+  reorderRibbonMenuItem: (menuId: RibbonMenuId, fromIndex: number, toIndex: number) => void;
+  transferRibbonMenuItem: (
+    fromMenu: RibbonMenuId,
+    toMenu: RibbonMenuId,
+    itemId: RibbonItemId,
+    targetIndex?: number
+  ) => void;
+  moveRibbonCategoryTab: (categoryId: RibbonCategoryId, delta: -1 | 1) => void;
+  reorderRibbonCategoryTabs: (fromIndex: number, toIndex: number) => void;
+  resetRibbonMenuConfig: () => void;
   openPageSetup: (tab?: 'margins' | 'paper') => void;
   addToast: (toast: Omit<ToastNotification, 'id'>) => void;
   dismissToast: (id: string) => void;
@@ -1405,6 +1439,8 @@ export const useAppStore = create<AppState>((set, get) => {
     showOnboardingTour: false,
     showShortcutsModal: false,
     showSaveAsModal: false,
+    showCustomizeMenusModal: false,
+    ribbonMenuConfig: loadStoredRibbonMenuConfig(),
     lastCustomMarginsMm: null,
     quickPrintCopies: 1,
     quickPrintCollate: true,
@@ -8451,6 +8487,58 @@ export const useAppStore = create<AppState>((set, get) => {
       if (modal === 'tour') set({ showOnboardingTour: open });
       if (modal === 'shortcuts') set({ showShortcutsModal: open });
       if (modal === 'saveAs') set({ showSaveAsModal: open });
+      if (modal === 'customizeMenus') set({ showCustomizeMenusModal: open });
+    },
+    setRibbonMenuConfig: (next) => {
+      const normalized = normalizeRibbonMenuConfig(next);
+      saveStoredRibbonMenuConfig(normalized);
+      set({ ribbonMenuConfig: normalized });
+    },
+    addRibbonMenuItem: (menuId, itemId, targetIndex) => {
+      const next = addRibbonItemToMenu(get().ribbonMenuConfig, menuId, itemId, targetIndex);
+      saveStoredRibbonMenuConfig(next);
+      set({ ribbonMenuConfig: next });
+    },
+    removeRibbonMenuItem: (menuId, itemId) => {
+      const next = removeRibbonItemFromMenu(get().ribbonMenuConfig, menuId, itemId);
+      saveStoredRibbonMenuConfig(next);
+      set({ ribbonMenuConfig: next });
+    },
+    moveRibbonMenuItem: (menuId, itemId, delta) => {
+      const next = moveRibbonItem(get().ribbonMenuConfig, menuId, itemId, delta);
+      saveStoredRibbonMenuConfig(next);
+      set({ ribbonMenuConfig: next });
+    },
+    reorderRibbonMenuItem: (menuId, fromIndex, toIndex) => {
+      const next = reorderRibbonItem(get().ribbonMenuConfig, menuId, fromIndex, toIndex);
+      saveStoredRibbonMenuConfig(next);
+      set({ ribbonMenuConfig: next });
+    },
+    transferRibbonMenuItem: (fromMenu, toMenu, itemId, targetIndex) => {
+      const next = transferRibbonItemBetweenMenus(
+        get().ribbonMenuConfig,
+        fromMenu,
+        toMenu,
+        itemId,
+        targetIndex
+      );
+      saveStoredRibbonMenuConfig(next);
+      set({ ribbonMenuConfig: next });
+    },
+    moveRibbonCategoryTab: (categoryId, delta) => {
+      const next = moveRibbonCategory(get().ribbonMenuConfig, categoryId, delta);
+      saveStoredRibbonMenuConfig(next);
+      set({ ribbonMenuConfig: next });
+    },
+    reorderRibbonCategoryTabs: (fromIndex, toIndex) => {
+      const next = reorderRibbonCategories(get().ribbonMenuConfig, fromIndex, toIndex);
+      saveStoredRibbonMenuConfig(next);
+      set({ ribbonMenuConfig: next });
+    },
+    resetRibbonMenuConfig: () => {
+      const def = createDefaultRibbonMenuConfig();
+      saveStoredRibbonMenuConfig(def);
+      set({ ribbonMenuConfig: def });
     },
     openPageSetup: (tab = 'margins') => {
       set({ pageSetupInitialTab: tab, showPageSetupModal: true });
