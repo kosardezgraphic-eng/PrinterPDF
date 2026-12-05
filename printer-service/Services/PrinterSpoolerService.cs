@@ -2018,7 +2018,10 @@ public sealed class PrinterSpoolerService
             writer.Write(fixedDoc, validated);
 
             queue.Refresh();
-            var latestJob = queue.GetPrintJobInfoCollection()
+            // GetPrintJobInfoCollection() yields System.Printing.PrintSystemJobInfo. There is no
+            // "PrintJobInfo" type in .NET (only PrintJobInfoCollection), so naming it here fails
+            // with CS0246 and cascades into CS0019/CS1061 on JobStatus/Priority.
+            PrintSystemJobInfo? latestJob = queue.GetPrintJobInfoCollection()
                 .OrderByDescending(j => j.JobIdentifier)
                 .FirstOrDefault();
 
@@ -2026,13 +2029,13 @@ public sealed class PrinterSpoolerService
                 JobId: latestJob?.JobIdentifier ?? Environment.TickCount,
                 PrinterName: queue.FullName,
                 DocumentTitle: string.IsNullOrWhiteSpace(request.JobTitle) ? "PrintStudio Document" : request.JobTitle,
-                UserName: latestJob?.Submitter ?? Environment.UserName,
-                Status: latestJob != null ? MapJobStatus(latestJob.JobStatus) : "Spooling",
+                UserName: ResolveJobSubmitter(latestJob),
+                Status: latestJob is null ? "Spooling" : MapJobStatus(SafeJobValue(latestJob, j => j.JobStatus, PrintJobStatus.Spooling)),
                 TotalPages: imagePaths.Count,
-                PagesPrinted: latestJob?.NumberOfPagesPrinted ?? 0,
-                SizeBytes: latestJob?.JobSize ?? 0,
-                Priority: latestJob != null ? (int)latestJob.Priority : 1,
-                SubmittedAt: DateTime.UtcNow.ToString("O")
+                PagesPrinted: latestJob is null ? 0 : Math.Max(0, SafeJobValue(latestJob, j => j.NumberOfPagesPrinted, 0)),
+                SizeBytes: latestJob is null ? 0 : SafeJobValue(latestJob, j => j.JobSize, 0),
+                Priority: ResolveJobPriority(latestJob),
+                SubmittedAt: ResolveSubmittedAt(latestJob)
             );
         }
     }
@@ -2063,19 +2066,19 @@ public sealed class PrinterSpoolerService
                         }
 
                         queue.Refresh();
-                        foreach (var job in queue.GetPrintJobInfoCollection())
+                        foreach (PrintSystemJobInfo job in queue.GetPrintJobInfoCollection())
                         {
                             jobs.Add(new SpoolerJobDto(
                                 JobId: job.JobIdentifier,
                                 PrinterName: queueName,
                                 DocumentTitle: job.Name ?? "PrintStudio Document",
-                                UserName: job.Submitter ?? Environment.UserName,
-                                Status: MapJobStatus(job.JobStatus),
-                                TotalPages: Math.Max(1, job.NumberOfPages),
-                                PagesPrinted: Math.Max(0, job.NumberOfPagesPrinted),
-                                SizeBytes: job.JobSize,
-                                Priority: (int)job.Priority,
-                                SubmittedAt: job.TimeJobSubmitted.ToString("O")
+                                UserName: ResolveJobSubmitter(job),
+                                Status: MapJobStatus(SafeJobValue(job, j => j.JobStatus, PrintJobStatus.Spooling)),
+                                TotalPages: Math.Max(1, SafeJobValue(job, j => j.NumberOfPages, 0)),
+                                PagesPrinted: Math.Max(0, SafeJobValue(job, j => j.NumberOfPagesPrinted, 0)),
+                                SizeBytes: SafeJobValue(job, j => j.JobSize, 0),
+                                Priority: ResolveJobPriority(job),
+                                SubmittedAt: ResolveSubmittedAt(job)
                             ));
                         }
                     }
@@ -2169,5 +2172,49 @@ public sealed class PrinterSpoolerService
         if (status.HasFlag(PrintJobStatus.Completed) || status.HasFlag(PrintJobStatus.Printed)) return "Completed";
         if (status.HasFlag(PrintJobStatus.Deleted) || status.HasFlag(PrintJobStatus.Deleting)) return "Canceled";
         return "Spooling";
+    }
+
+    /// <summary>
+    /// Reads a job property through the spooler. A job can vanish (or be purged by the driver)
+    /// between enumeration and the property read, and System.Printing then throws
+    /// PrintSystemException instead of returning a default, which would otherwise drop the whole
+    /// queue's job list over one stale job.
+    /// </summary>
+    private static T SafeJobValue<T>(PrintSystemJobInfo job, Func<PrintSystemJobInfo, T> read, T fallback)
+    {
+        try { return read(job); }
+        catch (PrintSystemException) { return fallback; }
+        catch (InvalidOperationException) { return fallback; }
+    }
+
+    private static string ResolveJobSubmitter(PrintSystemJobInfo? job) =>
+        job is null ? Environment.UserName : SafeJobValue<string?>(job, j => j.Submitter, null) ?? Environment.UserName;
+
+    /// <summary>
+    /// PrintSystemJobInfo.Priority is typed as the PrintJobPriority enum, but System.Printing
+    /// fills it by casting the spooler's raw 1..99 priority (JOB_INFO_1) straight into that
+    /// enum, so (int) is the real number the UI expects. Clamp so a job that has already left
+    /// the queue (reported as None/0) does not show as "priority 0".
+    /// </summary>
+    private static int ResolveJobPriority(PrintSystemJobInfo? job)
+    {
+        if (job is null) return 1;
+
+        var priority = (int)SafeJobValue(job, j => j.Priority, PrintJobPriority.Default);
+        return Math.Clamp(priority, 1, 99);
+    }
+
+    private static DateTime ResolveJobSubmittedAt(PrintSystemJobInfo? job) =>
+        job is null ? DateTime.UtcNow : SafeJobValue(job, j => j.TimeJobSubmitted, DateTime.UtcNow);
+
+    /// <summary>
+    /// System.Printing exposes the submitted time as local time. Normalise it to UTC so the
+    /// ISO-8601 string the UI parses carries the correct offset.
+    /// </summary>
+    private static string ResolveSubmittedAt(PrintSystemJobInfo? job)
+    {
+        var submitted = ResolveJobSubmittedAt(job);
+        if (submitted.Kind == DateTimeKind.Unspecified) submitted = DateTime.SpecifyKind(submitted, DateTimeKind.Local);
+        return submitted.ToUniversalTime().ToString("O");
     }
 }
