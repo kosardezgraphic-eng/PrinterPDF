@@ -75,6 +75,7 @@ export const IPC_CHANNELS = {
   SETTINGS_PRESETS_SAVE: 'settings:presets-save',
   SYSTEM_LIST_FONTS: 'system:list-fonts',
   CACHE_CLEAR: 'cache:clear',
+  APP_TASK_PROGRESS: 'app:task-progress',
 
   // Lithography & Offset Prepress
   LITHO_SELECT_FOLDER: 'litho:select-folder',
@@ -165,6 +166,7 @@ export interface PrintStudioElectronAPI {
   loadSettingsPresets(): Promise<SettingsPreset[] | null>;
   listSystemFonts(forceRefresh?: boolean): Promise<string[]>;
   clearCache(): Promise<boolean>;
+  reportTaskProgress?: (payload: { active: boolean; percent: number; mode?: 'normal' | 'error' | 'paused' }) => void;
   selectLithoFolder?: () => Promise<string | null>;
   writeLithoFiles?: (folderPath: string, files: LithoWriteFileEntry[]) => Promise<LithoWriteFilesResult>;
   saveLithoPresets?: (presets: LithoJobPreset[]) => Promise<boolean>;

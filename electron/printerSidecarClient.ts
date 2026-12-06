@@ -20,8 +20,8 @@ const PIPE_PATH = '\\\\.\\pipe\\PrintStudioPrinterService';
 const STDERR_TAIL_LINES = 40;
 /** Default timeout for metadata/spooler queries over the named pipe. */
 const RPC_TIMEOUT_MS = 8000;
-/** Print jobs render/spool high-DPI pages through Windows drivers and may take longer. */
-const RPC_PRINT_TIMEOUT_MS = 120000;
+/** Print jobs render/spool high-DPI pages through Windows drivers (including waking network MFPs) and may take longer. */
+const RPC_PRINT_TIMEOUT_MS = 240000;
 /** Gap between named-pipe connect attempts while the service is still starting. */
 const CONNECT_RETRY_DELAY_MS = 150;
 

@@ -169,6 +169,26 @@ import {
   type RibbonMenuId,
 } from '../engine/ribbonCustomization';
 
+function yieldBackgroundTurn(): Promise<void> {
+  if (typeof MessageChannel !== 'undefined') {
+    return new Promise((resolve) => {
+      try {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          channel.port1.onmessage = null;
+          channel.port1.close();
+          channel.port2.close();
+          resolve();
+        };
+        channel.port2.postMessage(undefined);
+      } catch {
+        setTimeout(resolve, 0);
+      }
+    });
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 export interface AutoPackRequest {
   pageId?: string;
   widthMm: number;
@@ -508,6 +528,7 @@ export interface PrintProgressState {
   totalSheets: number;
   spoolerJobId?: number;
   errorMessage?: string;
+  retryRequest?: PrintJobRequest;
 }
 
 interface AppState {
@@ -866,6 +887,7 @@ interface AppState {
   confirmDuplexPrint: (override?: Partial<PrintJobRequest>) => Promise<void>;
   dismissDuplexPrint: () => void;
   cancelActivePrintJob: () => Promise<void>;
+  retryLastPrintJob: () => Promise<void>;
   closePrintProgress: () => void;
   controlSpoolerJob: (
     printerName: string,
@@ -5552,7 +5574,8 @@ export const useAppStore = create<AppState>((set, get) => {
       }
 
       set({ isExportingPdf: true, exportProgress: 5 });
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      ipcBridge.reportTaskProgress({ active: true, percent: 5, mode: 'normal' });
+      await yieldBackgroundTurn();
       try {
         const exportPages = onlyHighlighted
           ? targetPages.map((p) => (p.selectedForPrint ? p : { ...p, selectedForPrint: true }))
@@ -5569,7 +5592,10 @@ export const useAppStore = create<AppState>((set, get) => {
           allPages: state.pages,
           userName: state.settings.userName,
           exportOptions: state.pdfExportOptions,
-          onProgress: (percent) => set({ exportProgress: percent }),
+          onProgress: (percent) => {
+            set({ exportProgress: percent });
+            ipcBridge.reportTaskProgress({ active: true, percent, mode: 'normal' });
+          },
         });
 
         const cleanCustom = customFileName
@@ -5596,6 +5622,7 @@ export const useAppStore = create<AppState>((set, get) => {
         state.addToast({type:'error',title:state.settings.language==='fa'?'ساخت PDF ناموفق بود':'PDF export failed',
           message:error instanceof Error?error.message:String(error)});
       } finally {
+        ipcBridge.reportTaskProgress({ active: false, percent: 0 });
         set({ isExportingPdf: false, exportProgress: 0 });
       }
     },
@@ -5616,7 +5643,8 @@ export const useAppStore = create<AppState>((set, get) => {
       }
       const prevUrl = state.pdfPreviewModal?.url;
       set({ isGeneratingPdfPreview: true, isExportingPdf: true, exportProgress: 5 });
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      ipcBridge.reportTaskProgress({ active: true, percent: 5, mode: 'normal' });
+      await yieldBackgroundTurn();
       try {
         let previewPageCount: number | null = null;
         const { exportImposedPdf } = await import('../engine/pdfService');
@@ -5631,7 +5659,10 @@ export const useAppStore = create<AppState>((set, get) => {
           allPages: state.pages,
           userName: state.settings.userName,
           exportOptions: state.pdfExportOptions,
-          onProgress: (percent) => set({ exportProgress: percent }),
+          onProgress: (percent) => {
+            set({ exportProgress: percent });
+            ipcBridge.reportTaskProgress({ active: true, percent, mode: 'normal' });
+          },
           onMeta: ({ sheetCount }) => {
             previewPageCount = sheetCount;
           },
@@ -5666,6 +5697,7 @@ export const useAppStore = create<AppState>((set, get) => {
           message: error instanceof Error ? error.message : String(error),
         });
       } finally {
+        ipcBridge.reportTaskProgress({ active: false, percent: 0 });
         set({ isGeneratingPdfPreview: false, isExportingPdf: false, exportProgress: 0 });
       }
     },
@@ -6189,8 +6221,10 @@ export const useAppStore = create<AppState>((set, get) => {
           percent: 8,
           currentSheet: 0,
           totalSheets: estimatedSheets,
+          retryRequest: finalRequest,
         },
       });
+      ipcBridge.reportTaskProgress({ active: true, percent: 8, mode: 'normal' });
 
       const ensureNotCanceled = () => {
         if (canceledPrintRuns.has(runId)) {
@@ -6214,6 +6248,7 @@ export const useAppStore = create<AppState>((set, get) => {
           onProgress: (percent) => {
             if (canceledPrintRuns.has(runId)) return;
             const nextPct = Math.max(10, Math.round(percent * 0.5));
+            ipcBridge.reportTaskProgress({ active: true, percent: nextPct, mode: 'normal' });
             set((s) => ({
               exportProgress: nextPct,
               printProgress:
@@ -6252,6 +6287,7 @@ export const useAppStore = create<AppState>((set, get) => {
         }
         ensureNotCanceled();
 
+        ipcBridge.reportTaskProgress({ active: true, percent: 55, mode: 'normal' });
         set((s) => ({
           exportProgress: 55,
           printProgress:
@@ -6266,6 +6302,7 @@ export const useAppStore = create<AppState>((set, get) => {
           (rendered, total) => {
             if (activePrintRunId !== runId || canceledPrintRuns.has(runId)) return;
             const nextPct = 55 + Math.round((rendered / Math.max(1, total)) * 32);
+            ipcBridge.reportTaskProgress({ active: true, percent: nextPct, mode: 'normal' });
             set((s) => ({
               exportProgress: nextPct,
               printProgress: s.printProgress
@@ -6287,6 +6324,7 @@ export const useAppStore = create<AppState>((set, get) => {
           1,
           sheetPngs.length || estimatedSheets
         );
+        ipcBridge.reportTaskProgress({ active: true, percent: 92, mode: 'normal' });
         set((s) => ({
           exportProgress: 92,
           printProgress:
@@ -6321,6 +6359,7 @@ export const useAppStore = create<AppState>((set, get) => {
           ? refreshedJobs
           : [job, ...refreshedJobs];
 
+        ipcBridge.reportTaskProgress({ active: true, percent: 100, mode: 'normal' });
         set((s) => ({
           spoolerJobs: mergedJobs,
           showPrintModal: false,
@@ -6350,6 +6389,7 @@ export const useAppStore = create<AppState>((set, get) => {
         setTimeout(() => {
           const cur = get().printProgress;
           if (activePrintRunId === runId && cur?.stage === 'completed') {
+            ipcBridge.reportTaskProgress({ active: false, percent: 0 });
             set({ printProgress: null });
           }
         }, 1800);
@@ -6358,11 +6398,17 @@ export const useAppStore = create<AppState>((set, get) => {
           canceledPrintRuns.has(runId) ||
           (error instanceof Error && error.message === 'PRINT_CANCELED');
         if (wasCanceled) {
+          ipcBridge.reportTaskProgress({ active: false, percent: 0 });
           if (activePrintRunId === runId) {
             set({ printProgress: null });
           }
         } else {
           const message = error instanceof Error ? error.message : String(error);
+          ipcBridge.reportTaskProgress({
+            active: true,
+            percent: get().printProgress?.percent || 92,
+            mode: 'error',
+          });
           set((s) => ({
             printProgress:
               activePrintRunId === runId && s.printProgress
@@ -6370,6 +6416,7 @@ export const useAppStore = create<AppState>((set, get) => {
                     ...s.printProgress,
                     stage: 'error',
                     errorMessage: message,
+                    retryRequest: finalRequest,
                   }
                 : s.printProgress,
           }));
@@ -6536,6 +6583,7 @@ export const useAppStore = create<AppState>((set, get) => {
         }
         activeSpoolerJob = null;
       }
+      ipcBridge.reportTaskProgress({ active: false, percent: 0 });
       set({
         printProgress: null,
         isExportingPdf: false,
@@ -6554,7 +6602,15 @@ export const useAppStore = create<AppState>((set, get) => {
       });
     },
 
+    retryLastPrintJob: async () => {
+      const retryReq = get().printProgress?.retryRequest;
+      if (!retryReq) return;
+      ipcBridge.reportTaskProgress({ active: false, percent: 0 });
+      await get().submitPrintJob(retryReq);
+    },
+
     closePrintProgress: () => {
+      ipcBridge.reportTaskProgress({ active: false, percent: 0 });
       set({ printProgress: null });
     },
 
@@ -6778,7 +6834,8 @@ export const useAppStore = create<AppState>((set, get) => {
       }
 
       set({ isExportingPdf: true, exportProgress: 5 });
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      ipcBridge.reportTaskProgress({ active: true, percent: 5, mode: 'normal' });
+      await yieldBackgroundTurn();
 
       try {
         const generatedPages = generateTicketPages(sourcePage, metrics.totalTickets, config);
@@ -6797,7 +6854,10 @@ export const useAppStore = create<AppState>((set, get) => {
           allPages: generatedPages,
           userName: state.settings.userName,
           exportOptions: state.pdfExportOptions,
-          onProgress: (percent) => set({ exportProgress: percent }),
+          onProgress: (percent) => {
+            set({ exportProgress: percent });
+            ipcBridge.reportTaskProgress({ active: true, percent, mode: 'normal' });
+          },
         });
 
         const fileName = `PrintStudio-Tickets-${metrics.rows}x${metrics.cols}-${metrics.totalTickets}pcs-${Date.now()}.pdf`;
@@ -6819,6 +6879,7 @@ export const useAppStore = create<AppState>((set, get) => {
         });
         return null;
       } finally {
+        ipcBridge.reportTaskProgress({ active: false, percent: 0 });
         set({ isExportingPdf: false, exportProgress: 0 });
       }
     },
@@ -7924,181 +7985,31 @@ export const useAppStore = create<AppState>((set, get) => {
       batchRunPaused = false;
       canceledBatchJobIds.clear();
       set({ isBatchRunning: true });
+      ipcBridge.reportTaskProgress({ active: true, percent: 4, mode: 'normal' });
 
       let completedCount = 0;
       let failedCount = 0;
       let lastFailureMessage = '';
 
-      for (const jobId of queuedIds) {
-        if (batchRunPaused) break;
-        const currentJob = get().batchQueue.find((b) => b.id === jobId);
-        if (!currentJob || currentJob.status === 'canceled') continue;
+      try {
+        for (let qIdx = 0; qIdx < queuedIds.length; qIdx++) {
+          const jobId = queuedIds[qIdx];
+          if (batchRunPaused) break;
+          const reportBatchPercent = (itemPct: number) => {
+            const overall = Math.round(((qIdx + itemPct / 100) / Math.max(1, queuedIds.length)) * 100);
+            ipcBridge.reportTaskProgress({ active: true, percent: Math.max(4, overall), mode: 'normal' });
+          };
+          const currentJob = get().batchQueue.find((b) => b.id === jobId);
+          if (!currentJob || currentJob.status === 'canceled') continue;
 
-        const isFa = get().settings.language === 'fa';
+          const isFa = get().settings.language === 'fa';
 
-        // Fail cleanly (and never falsely report completion) if a stub job has no document bytes/pages.
-        if (!currentJob.snapshotDocuments?.length || !currentJob.snapshotPages?.length) {
-          failedCount++;
-          lastFailureMessage = isFa
-            ? 'چاپ دسته‌ای برای این آیتم فاقد داده سند و فایل منبع است؛ امکان چاپ وجود ندارد.'
-            : 'Batch item has no source document snapshot to print.';
-          set((s) => ({
-            batchQueue: s.batchQueue.map((item) =>
-              item.id === jobId
-                ? {
-                    ...item,
-                    status: 'failed',
-                    progressPercent: 0,
-                    errorMessage: lastFailureMessage,
-                  }
-                : item
-            ),
-          }));
-          continue;
-        }
-
-        try {
-          set((s) => ({
-            batchQueue: s.batchQueue.map((item) =>
-              item.id === jobId
-                ? {
-                    ...item,
-                    status: 'processing',
-                    progressPercent: 12,
-                    errorMessage: undefined,
-                  }
-                : item
-            ),
-          }));
-
-          const liveState = get();
-          const targetPrinterName =
-            currentJob.printerName ||
-            liveState.selectedPrinterName ||
-            liveState.printers.find((p) => p.isDefault)?.name ||
-            liveState.printers[0]?.name ||
-            '';
-          const matchedPrinter = liveState.printers.find(
-            (p) => p.name.toLowerCase() === targetPrinterName.toLowerCase()
-          );
-
-          const plan = buildBatchExecutionPlan(
-            { ...currentJob, printerName: targetPrinterName },
-            matchedPrinter,
-            liveState.layout,
-            isFa
-          );
-
-          if (!plan.request.printerName) {
-            throw new Error(
-              isFa
-                ? 'هیچ پرینتری برای ارسال کار انتخاب نشده است.'
-                : 'No target printer is selected.'
-            );
-          }
-
-          if (canceledBatchJobIds.has(jobId) || batchRunPaused) continue;
-
-          const { exportImposedPdf, renderPdfToSheetPngs } = await import('../engine/pdfService');
-          const imposedPdfBytes = await exportImposedPdf({
-            documents: currentJob.snapshotDocuments,
-            pages: plan.targetPages,
-            layout: plan.layout,
-            effects: plan.effects,
-            watermark: plan.watermark,
-            pageNumbering: plan.pageNumbering,
-            overlays: plan.overlays,
-            allPages: plan.allPages,
-            userName: liveState.settings.userName,
-            onProgress: (pct) => {
-              if (canceledBatchJobIds.has(jobId) || batchRunPaused) return;
-              const mapped = 15 + Math.round(pct * 0.45);
-              set((s) => ({
-                batchQueue: s.batchQueue.map((item) =>
-                  item.id === jobId ? { ...item, progressPercent: mapped } : item
-                ),
-              }));
-            },
-          });
-
-          if (canceledBatchJobIds.has(jobId) || batchRunPaused) continue;
-
-          set((s) => ({
-            batchQueue: s.batchQueue.map((item) =>
-              item.id === jobId ? { ...item, progressPercent: 65 } : item
-            ),
-          }));
-
-          const sheetPngs = await renderPdfToSheetPngs(
-            imposedPdfBytes,
-            plan.request.dpi,
-            (rendered, total) => {
-              if (canceledBatchJobIds.has(jobId) || batchRunPaused) return;
-              const mapped = 65 + Math.round((rendered / Math.max(1, total)) * 25);
-              set((s) => ({
-                batchQueue: s.batchQueue.map((item) =>
-                  item.id === jobId ? { ...item, progressPercent: mapped } : item
-                ),
-              }));
-            },
-            () => canceledBatchJobIds.has(jobId) || batchRunPaused
-          );
-
-          if (canceledBatchJobIds.has(jobId) || batchRunPaused) continue;
-
-          const totalSheetSides = Math.max(
-            1,
-            sheetPngs.length || plan.estimatedSheetSides
-          );
-
-          set((s) => ({
-            batchQueue: s.batchQueue.map((item) =>
-              item.id === jobId ? { ...item, progressPercent: 92 } : item
-            ),
-          }));
-
-          const spoolJob = await ipcBridge.submitPrintJob(
-            plan.request,
-            totalSheetSides,
-            imposedPdfBytes,
-            sheetPngs
-          );
-
-          completedCount++;
-          set((s) => ({
-            batchQueue: s.batchQueue.map((item) =>
-              item.id === jobId
-                ? {
-                    ...item,
-                    status: 'completed',
-                    progressPercent: 100,
-                    spoolerJobId: spoolJob.jobId,
-                    completedAt: new Date().toISOString(),
-                    errorMessage: undefined,
-                  }
-                : item
-            ),
-          }));
-        } catch (err) {
-          if (canceledBatchJobIds.has(jobId)) {
-            set((s) => ({
-              batchQueue: s.batchQueue.map((item) =>
-                item.id === jobId
-                  ? { ...item, status: 'canceled', progressPercent: 0 }
-                  : item
-              ),
-            }));
-          } else if (batchRunPaused) {
-            set((s) => ({
-              batchQueue: s.batchQueue.map((item) =>
-                item.id === jobId
-                  ? { ...item, status: 'paused', progressPercent: 0 }
-                  : item
-              ),
-            }));
-          } else {
+          // Fail cleanly (and never falsely report completion) if a stub job has no document bytes/pages.
+          if (!currentJob.snapshotDocuments?.length || !currentJob.snapshotPages?.length) {
             failedCount++;
-            lastFailureMessage = err instanceof Error ? err.message : String(err);
+            lastFailureMessage = isFa
+              ? 'چاپ دسته‌ای برای این آیتم فاقد داده سند و فایل منبع است؛ امکان چاپ وجود ندارد.'
+              : 'Batch item has no source document snapshot to print.';
             set((s) => ({
               batchQueue: s.batchQueue.map((item) =>
                 item.id === jobId
@@ -8111,20 +8022,185 @@ export const useAppStore = create<AppState>((set, get) => {
                   : item
               ),
             }));
+            continue;
+          }
+
+          try {
+            reportBatchPercent(12);
+            set((s) => ({
+              batchQueue: s.batchQueue.map((item) =>
+                item.id === jobId
+                  ? {
+                      ...item,
+                      status: 'processing',
+                      progressPercent: 12,
+                      errorMessage: undefined,
+                    }
+                  : item
+              ),
+            }));
+
+            const liveState = get();
+            const targetPrinterName =
+              currentJob.printerName ||
+              liveState.selectedPrinterName ||
+              liveState.printers.find((p) => p.isDefault)?.name ||
+              liveState.printers[0]?.name ||
+              '';
+            const matchedPrinter = liveState.printers.find(
+              (p) => p.name.toLowerCase() === targetPrinterName.toLowerCase()
+            );
+
+            const plan = buildBatchExecutionPlan(
+              { ...currentJob, printerName: targetPrinterName },
+              matchedPrinter,
+              liveState.layout,
+              isFa
+            );
+
+            if (!plan.request.printerName) {
+              throw new Error(
+                isFa
+                  ? 'هیچ پرینتری برای ارسال کار انتخاب نشده است.'
+                  : 'No target printer is selected.'
+              );
+            }
+
+            if (canceledBatchJobIds.has(jobId) || batchRunPaused) continue;
+
+            const { exportImposedPdf, renderPdfToSheetPngs } = await import('../engine/pdfService');
+            const imposedPdfBytes = await exportImposedPdf({
+              documents: currentJob.snapshotDocuments,
+              pages: plan.targetPages,
+              layout: plan.layout,
+              effects: plan.effects,
+              watermark: plan.watermark,
+              pageNumbering: plan.pageNumbering,
+              overlays: plan.overlays,
+              allPages: plan.allPages,
+              userName: liveState.settings.userName,
+              onProgress: (pct) => {
+                if (canceledBatchJobIds.has(jobId) || batchRunPaused) return;
+                const mapped = 15 + Math.round(pct * 0.45);
+                reportBatchPercent(mapped);
+                set((s) => ({
+                  batchQueue: s.batchQueue.map((item) =>
+                    item.id === jobId ? { ...item, progressPercent: mapped } : item
+                  ),
+                }));
+              },
+            });
+
+            if (canceledBatchJobIds.has(jobId) || batchRunPaused) continue;
+
+            reportBatchPercent(65);
+            set((s) => ({
+              batchQueue: s.batchQueue.map((item) =>
+                item.id === jobId ? { ...item, progressPercent: 65 } : item
+              ),
+            }));
+
+            const sheetPngs = await renderPdfToSheetPngs(
+              imposedPdfBytes,
+              plan.request.dpi,
+              (rendered, total) => {
+                if (canceledBatchJobIds.has(jobId) || batchRunPaused) return;
+                const mapped = 65 + Math.round((rendered / Math.max(1, total)) * 25);
+                reportBatchPercent(mapped);
+                set((s) => ({
+                  batchQueue: s.batchQueue.map((item) =>
+                    item.id === jobId ? { ...item, progressPercent: mapped } : item
+                  ),
+                }));
+              },
+              () => canceledBatchJobIds.has(jobId) || batchRunPaused
+            );
+
+            if (canceledBatchJobIds.has(jobId) || batchRunPaused) continue;
+
+            const totalSheetSides = Math.max(
+              1,
+              sheetPngs.length || plan.estimatedSheetSides
+            );
+
+            reportBatchPercent(92);
+            set((s) => ({
+              batchQueue: s.batchQueue.map((item) =>
+                item.id === jobId ? { ...item, progressPercent: 92 } : item
+              ),
+            }));
+
+            const spoolJob = await ipcBridge.submitPrintJob(
+              plan.request,
+              totalSheetSides,
+              imposedPdfBytes,
+              sheetPngs
+            );
+
+            completedCount++;
+            reportBatchPercent(100);
+            set((s) => ({
+              batchQueue: s.batchQueue.map((item) =>
+                item.id === jobId
+                  ? {
+                      ...item,
+                      status: 'completed',
+                      progressPercent: 100,
+                      spoolerJobId: spoolJob.jobId,
+                      completedAt: new Date().toISOString(),
+                      errorMessage: undefined,
+                    }
+                  : item
+              ),
+            }));
+          } catch (err) {
+            if (canceledBatchJobIds.has(jobId)) {
+              set((s) => ({
+                batchQueue: s.batchQueue.map((item) =>
+                  item.id === jobId
+                    ? { ...item, status: 'canceled', progressPercent: 0 }
+                    : item
+                ),
+              }));
+            } else if (batchRunPaused) {
+              set((s) => ({
+                batchQueue: s.batchQueue.map((item) =>
+                  item.id === jobId
+                    ? { ...item, status: 'paused', progressPercent: 0 }
+                    : item
+                ),
+              }));
+            } else {
+              failedCount++;
+              lastFailureMessage = err instanceof Error ? err.message : String(err);
+              set((s) => ({
+                batchQueue: s.batchQueue.map((item) =>
+                  item.id === jobId
+                    ? {
+                        ...item,
+                        status: 'failed',
+                        progressPercent: 0,
+                        errorMessage: lastFailureMessage,
+                      }
+                    : item
+                ),
+              }));
+            }
           }
         }
-      }
 
-      if (completedCount > 0) {
-        const refreshed = await ipcBridge
-          .listSpoolerJobs(get().selectedPrinterName || undefined)
-          .catch(() => null);
-        if (refreshed) {
-          set({ spoolerJobs: refreshed });
+        if (completedCount > 0) {
+          const refreshed = await ipcBridge
+            .listSpoolerJobs(get().selectedPrinterName || undefined)
+            .catch(() => null);
+          if (refreshed) {
+            set({ spoolerJobs: refreshed });
+          }
         }
+      } finally {
+        ipcBridge.reportTaskProgress({ active: false, percent: 0 });
+        set({ isBatchRunning: false });
       }
-
-      set({ isBatchRunning: false });
 
       const isFa = get().settings.language === 'fa';
       if (failedCount > 0) {

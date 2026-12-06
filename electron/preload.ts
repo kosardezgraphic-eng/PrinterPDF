@@ -106,6 +106,9 @@ const api: PrintStudioElectronAPI = {
 
   clearCache: () => ipcRenderer.invoke(IPC_CHANNELS.CACHE_CLEAR),
 
+  reportTaskProgress: (payload: { active: boolean; percent: number; mode?: 'normal' | 'error' | 'paused' }) =>
+    ipcRenderer.send(IPC_CHANNELS.APP_TASK_PROGRESS, payload),
+
   readLocalFile: (path: string) => ipcRenderer.invoke(IPC_CHANNELS.FILE_READ_LOCAL, path),
 
   readClipboardImage: () => ipcRenderer.invoke(IPC_CHANNELS.CLIPBOARD_READ_IMAGE),

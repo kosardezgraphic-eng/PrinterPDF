@@ -162,6 +162,72 @@ public sealed class PrinterSpoolerService
         catch { return "<inaccessible queue>"; }
     }
 
+    private static string EscapeXPathLiteral(string value)
+    {
+        if (!value.Contains('\'')) return $"'{value}'";
+        var parts = value.Split('\'');
+        return "concat(" + string.Join(", \"'\", ", parts.Select(p => $"'{p}'")) + ")";
+    }
+
+    private static PrintQueue? FindPrintQueue(LocalPrintServer localServer, string printerName, out PrintServer? ownedRemoteServer)
+    {
+        ownedRemoteServer = null;
+        if (string.IsNullOrWhiteSpace(printerName)) return null;
+
+        // Direct construction avoids enumerating every offline/sleeping network queue on Windows.
+        try
+        {
+            if (printerName.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                int sep = printerName.IndexOf('\\', 2);
+                if (sep > 2 && sep + 1 < printerName.Length)
+                {
+                    string serverUnc = printerName[..sep];
+                    string queueShort = printerName[(sep + 1)..];
+                    ownedRemoteServer = new PrintServer(serverUnc);
+                    var directRemote = new PrintQueue(ownedRemoteServer, queueShort);
+                    directRemote.Refresh();
+                    return directRemote;
+                }
+            }
+            else
+            {
+                var directLocal = new PrintQueue(localServer, printerName);
+                directLocal.Refresh();
+                return directLocal;
+            }
+        }
+        catch
+        {
+            try { ownedRemoteServer?.Dispose(); } catch { }
+            ownedRemoteServer = null;
+        }
+
+        PrintQueue? matched = null;
+        var flags = new[]
+        {
+            EnumeratedPrintQueueTypes.Local,
+            EnumeratedPrintQueueTypes.Connections
+        };
+        foreach (var q in localServer.GetPrintQueues(flags))
+        {
+            try
+            {
+                if (matched == null && string.Equals(q.FullName, printerName, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = q;
+                    continue;
+                }
+            }
+            catch
+            {
+                // Dispose inaccessible queue below
+            }
+            try { q.Dispose(); } catch { }
+        }
+        return matched;
+    }
+
     private IReadOnlyList<PrinterInfoDto> ListPrintersWithWin32()
     {
         var flags = WinSpoolInterop.PRINTER_ENUM_LOCAL | WinSpoolInterop.PRINTER_ENUM_CONNECTIONS;
@@ -309,11 +375,11 @@ public sealed class PrinterSpoolerService
             (request.Orientation != "portrait" && request.Orientation != "landscape"))
             return Unavailable("Invalid printer or paper dimensions");
 
+        PrintServer? remoteServer = null;
         try
         {
             using var server = new LocalPrintServer();
-            var queue = server.GetPrintQueues(new[] { EnumeratedPrintQueueTypes.Local, EnumeratedPrintQueueTypes.Connections })
-                .FirstOrDefault(q => string.Equals(q.FullName, request.PrinterName, StringComparison.OrdinalIgnoreCase));
+            var queue = FindPrintQueue(server, request.PrinterName, out remoteServer);
             if (queue == null) return Unavailable("Printer is not available");
             using (queue)
             {
@@ -354,6 +420,10 @@ public sealed class PrinterSpoolerService
         catch (Exception ex)
         {
             return Unavailable($"Cannot query printer imageable area: {ex.Message}");
+        }
+        finally
+        {
+            try { remoteServer?.Dispose(); } catch { }
         }
     }
 
@@ -601,7 +671,7 @@ public sealed class PrinterSpoolerService
     private static List<string> ExtractCapabilityOptions(XmlDocument doc, string featureContains)
     {
         var list = new List<string>();
-        var nodes = doc.SelectNodes($"//*[local-name()='Feature' and contains(@name, '{featureContains}')]/*[local-name()='Option']");
+        var nodes = doc.SelectNodes($"//*[local-name()='Feature' and contains(@name, {EscapeXPathLiteral(featureContains)})]/*[local-name()='Option']");
         if (nodes == null) return list;
         foreach (XmlNode opt in nodes)
         {
@@ -894,11 +964,11 @@ public sealed class PrinterSpoolerService
 
     private static string? ReadTicketFeatureDisplayName(XmlDocument ticketDoc, XmlDocument capsDoc, string featureContains)
     {
-        var optNode = ticketDoc.SelectSingleNode($"//*[local-name()='Feature' and contains(@name, '{featureContains}')]/*[local-name()='Option']") as XmlElement;
+        var optNode = ticketDoc.SelectSingleNode($"//*[local-name()='Feature' and contains(@name, {EscapeXPathLiteral(featureContains)})]/*[local-name()='Option']") as XmlElement;
         var optName = optNode?.GetAttribute("name");
         if (string.IsNullOrWhiteSpace(optName)) return null;
 
-        var capOpt = capsDoc.SelectSingleNode($"//*[local-name()='Feature' and contains(@name, '{featureContains}')]/*[local-name()='Option' and @name='{optName}']");
+        var capOpt = capsDoc.SelectSingleNode($"//*[local-name()='Feature' and contains(@name, {EscapeXPathLiteral(featureContains)})]/*[local-name()='Option' and @name={EscapeXPathLiteral(optName)}]");
         var dn = capOpt?.SelectSingleNode("./*[local-name()='Property' and contains(@name,'DisplayName')]/*[local-name()='Value']")?.InnerText;
         var colonIdx = optName.IndexOf(':');
         var cleanRaw = colonIdx >= 0 ? optName[(colonIdx + 1)..] : optName;
@@ -1300,6 +1370,10 @@ public sealed class PrinterSpoolerService
             int collateOffset = Marshal.OffsetOf<WinSpoolInterop.DEVMODEW>(nameof(WinSpoolInterop.DEVMODEW.dmCollate)).ToInt32();
             int mediaTypeOffset = Marshal.OffsetOf<WinSpoolInterop.DEVMODEW>(nameof(WinSpoolInterop.DEVMODEW.dmMediaType)).ToInt32();
 
+            // Save baseline DEVMODE bytes so driver rejections on optional passes can roll back cleanly.
+            var lastGoodBytes = new byte[dmBytes];
+            Marshal.Copy(pDevMode, lastGoodBytes, 0, dmBytes);
+
             // PASS 1: Apply paper size and orientation first so driver paper-change resets do not wipe duplex/tray/media.
             var (matchedRawKind, _, shortMm, longMm) = ResolveDriverPaperMatch(
                 printerName, portName, paperSize, paperName, paperWidthMm, paperHeightMm);
@@ -1328,9 +1402,12 @@ public sealed class PrinterSpoolerService
                 Marshal.WriteInt16(pDevMode, paperLengthOffset, (short)Math.Clamp((int)Math.Round(longMm * 10.0), 100, 20000));
             }
             Marshal.WriteInt32(pDevMode, fieldsOffset, dmFields);
-            WinSpoolInterop.DocumentProperties(IntPtr.Zero, hPrinter, printerName, pDevMode, pDevMode, WinSpoolInterop.DM_IN_BUFFER | WinSpoolInterop.DM_OUT_BUFFER);
+            if (WinSpoolInterop.DocumentProperties(IntPtr.Zero, hPrinter, printerName, pDevMode, pDevMode, WinSpoolInterop.DM_IN_BUFFER | WinSpoolInterop.DM_OUT_BUFFER) >= 0)
+                Marshal.Copy(pDevMode, lastGoodBytes, 0, dmBytes);
+            else
+                Marshal.Copy(lastGoodBytes, 0, pDevMode, dmBytes);
 
-            // PASS 2: Apply duplex, tray, media type, color, copies, collate, and resolution on top of resolved paper.
+            // PASS 2: Apply duplex, tray, media type, color, copies, and collate on top of resolved paper.
             dmFields = Marshal.ReadInt32(pDevMode, fieldsOffset);
             dmFields |= WinSpoolInterop.DM_DUPLEX;
             short dmDuplex = duplexMode switch
@@ -1372,19 +1449,27 @@ public sealed class PrinterSpoolerService
                 Marshal.WriteInt16(pDevMode, collateOffset, collate.Value ? WinSpoolInterop.DMCOLLATE_TRUE : WinSpoolInterop.DMCOLLATE_FALSE);
             }
 
+            Marshal.WriteInt32(pDevMode, fieldsOffset, dmFields);
+            if (WinSpoolInterop.DocumentProperties(IntPtr.Zero, hPrinter, printerName, pDevMode, pDevMode, WinSpoolInterop.DM_IN_BUFFER | WinSpoolInterop.DM_OUT_BUFFER) >= 0)
+                Marshal.Copy(pDevMode, lastGoodBytes, 0, dmBytes);
+            else
+                Marshal.Copy(lastGoodBytes, 0, pDevMode, dmBytes);
+
+            // PASS 3: Apply DPI separately so network drivers using negative DMRES_* constants never invalidate Pass 1/2.
             if (dpi >= 72)
             {
+                dmFields = Marshal.ReadInt32(pDevMode, fieldsOffset);
                 dmFields |= WinSpoolInterop.DM_PRINTQUALITY | WinSpoolInterop.DM_YRESOLUTION;
                 Marshal.WriteInt16(pDevMode, qualityOffset, (short)Math.Clamp(dpi, 72, 9600));
                 Marshal.WriteInt16(pDevMode, yResOffset, (short)Math.Clamp(dpi, 72, 9600));
+                Marshal.WriteInt32(pDevMode, fieldsOffset, dmFields);
+                if (WinSpoolInterop.DocumentProperties(IntPtr.Zero, hPrinter, printerName, pDevMode, pDevMode, WinSpoolInterop.DM_IN_BUFFER | WinSpoolInterop.DM_OUT_BUFFER) >= 0)
+                    Marshal.Copy(pDevMode, lastGoodBytes, 0, dmBytes);
+                else
+                    Marshal.Copy(lastGoodBytes, 0, pDevMode, dmBytes);
             }
 
-            Marshal.WriteInt32(pDevMode, fieldsOffset, dmFields);
-            WinSpoolInterop.DocumentProperties(IntPtr.Zero, hPrinter, printerName, pDevMode, pDevMode, WinSpoolInterop.DM_IN_BUFFER | WinSpoolInterop.DM_OUT_BUFFER);
-
-            var bytes = new byte[dmBytes];
-            Marshal.Copy(pDevMode, bytes, 0, dmBytes);
-            return bytes;
+            return lastGoodBytes;
         }
         catch (Exception ex)
         {
@@ -1429,15 +1514,12 @@ public sealed class PrinterSpoolerService
 
     private static void TryApplyProfileToWindowsPrinter(PrinterProfileDto profile)
     {
+        PrintServer? remoteServer = null;
         try
         {
             string portName = string.Empty;
             using var server = new LocalPrintServer();
-            var queue = server.GetPrintQueues(new[]
-            {
-                EnumeratedPrintQueueTypes.Local,
-                EnumeratedPrintQueueTypes.Connections
-            }).FirstOrDefault(q => string.Equals(q.FullName, profile.PrinterName, StringComparison.OrdinalIgnoreCase));
+            var queue = FindPrintQueue(server, profile.PrinterName, out remoteServer);
 
             if (queue != null)
             {
@@ -1521,6 +1603,10 @@ public sealed class PrinterSpoolerService
         catch (Exception ex)
         {
             Program.Log($"TryApplyProfileToWindowsPrinter('{profile.PrinterName}') failed: {ex.Message}");
+        }
+        finally
+        {
+            try { remoteServer?.Dispose(); } catch { }
         }
     }
 
@@ -1689,7 +1775,15 @@ public sealed class PrinterSpoolerService
         }
 
         // Validate our configured ticket against driver capabilities using an empty delta PrintTicket so DefaultPrintTicket cannot override Duplex/Media/PaperSize.
-        return queue.MergeAndValidatePrintTicket(ticket, new PrintTicket()).ValidatedPrintTicket;
+        try
+        {
+            return queue.MergeAndValidatePrintTicket(ticket, new PrintTicket()).ValidatedPrintTicket;
+        }
+        catch (Exception ex)
+        {
+            Program.Log($"MergeAndValidatePrintTicket('{queue.FullName}') skipped after error, using constructed ticket: {ex.Message}");
+            return ticket;
+        }
     }
 
     private static void TrySetPaperMediaSizeOptionInXml(
@@ -1774,7 +1868,7 @@ public sealed class PrinterSpoolerService
         string target = targetValue.Trim();
         foreach (var keyword in featureKeywords)
         {
-            var featNodes = capsDoc.SelectNodes($"//*[local-name()='Feature' and contains(@name, '{keyword}')]");
+            var featNodes = capsDoc.SelectNodes($"//*[local-name()='Feature' and contains(@name, {EscapeXPathLiteral(keyword)})]");
             if (featNodes == null || featNodes.Count == 0) continue;
 
             foreach (XmlNode featNode in featNodes)
@@ -1830,7 +1924,7 @@ public sealed class PrinterSpoolerService
             psfNs = "http://schemas.microsoft.com/windows/2003/08/printing/printschemaframework";
         string psfPrefix = string.IsNullOrWhiteSpace(root.Prefix) ? "psf" : root.Prefix;
 
-        var existingFeatures = ticketDoc.SelectNodes($"//*[local-name()='Feature' and @name='{featureName}']");
+        var existingFeatures = ticketDoc.SelectNodes($"//*[local-name()='Feature' and @name={EscapeXPathLiteral(featureName)}]");
         if (existingFeatures != null)
         {
             foreach (XmlNode old in existingFeatures)
@@ -1906,137 +2000,228 @@ public sealed class PrinterSpoolerService
         return jobResult ?? throw new InvalidOperationException("Print submission completed without job metadata.");
     }
 
+    private static FixedDocument BuildFixedDocumentForPrint(
+        List<string> imagePaths,
+        double pageWidthDip,
+        double pageHeightDip,
+        PrintTicket ticket)
+    {
+        var fixedDoc = new FixedDocument
+        {
+            PrintTicket = ticket
+        };
+        fixedDoc.DocumentPaginator.PageSize = new Size(pageWidthDip, pageHeightDip);
+
+        foreach (var imgPath in imagePaths)
+        {
+            var bitmap = new BitmapImage();
+            using (var fs = File.OpenRead(imgPath))
+            {
+                bitmap.BeginInit();
+                bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                bitmap.StreamSource = fs;
+                bitmap.EndInit();
+            }
+            bitmap.Freeze();
+
+            var page = new FixedPage
+            {
+                Width = pageWidthDip,
+                Height = pageHeightDip,
+                Background = Brushes.White
+            };
+            var imageControl = new Image
+            {
+                Source = bitmap,
+                Width = pageWidthDip,
+                Height = pageHeightDip,
+                Stretch = Stretch.Uniform
+            };
+            FixedPage.SetLeft(imageControl, 0);
+            FixedPage.SetTop(imageControl, 0);
+            page.Children.Add(imageControl);
+            page.Measure(new Size(pageWidthDip, pageHeightDip));
+            page.Arrange(new Rect(new Size(pageWidthDip, pageHeightDip)));
+            page.UpdateLayout();
+
+            var content = new PageContent();
+            ((IAddChild)content).AddChild(page);
+            fixedDoc.Pages.Add(content);
+        }
+
+        return fixedDoc;
+    }
+
+    private static PrintTicket BuildMinimalSafePrintTicket(PrintQueue queue, PrintJobRpcParams request, double widthMm, double heightMm, bool isLandscape)
+    {
+        const double dipPerMm = 96.0 / 25.4;
+        PrintTicket ticket;
+        try
+        {
+            ticket = (queue.UserPrintTicket ?? queue.DefaultPrintTicket ?? new PrintTicket()).Clone();
+        }
+        catch
+        {
+            ticket = new PrintTicket();
+        }
+
+        try
+        {
+            ticket.PageOrientation = isLandscape ? PageOrientation.Landscape : PageOrientation.Portrait;
+            ticket.CopyCount = Math.Max(1, Math.Min(999, request.Copies));
+            ticket.Collation = request.Collate ? Collation.Collated : Collation.Uncollated;
+            ticket.OutputColor = string.Equals(request.ColorMode, "bw", StringComparison.OrdinalIgnoreCase) ||
+                                 string.Equals(request.ColorMode, "monochrome", StringComparison.OrdinalIgnoreCase)
+                ? OutputColor.Monochrome
+                : OutputColor.Color;
+            ticket.Duplexing = request.DuplexMode switch
+            {
+                "long-edge" => Duplexing.TwoSidedLongEdge,
+                "short-edge" => Duplexing.TwoSidedShortEdge,
+                _ => Duplexing.OneSided
+            };
+            double shortMm = Math.Min(widthMm, heightMm);
+            double longMm = Math.Max(widthMm, heightMm);
+            ticket.PageMediaSize = new PageMediaSize(shortMm * dipPerMm, longMm * dipPerMm);
+        }
+        catch
+        {
+            // Keep baseline ticket fields if driver rejects any individual setter
+        }
+
+        try
+        {
+            return queue.MergeAndValidatePrintTicket(ticket, new PrintTicket()).ValidatedPrintTicket;
+        }
+        catch
+        {
+            return ticket;
+        }
+    }
+
     private static SpoolerJobDto SubmitFixedDocumentOnSta(PrintJobRpcParams request, List<string> imagePaths)
     {
         const double dipPerMm = 96.0 / 25.4;
         using var server = new LocalPrintServer();
-        var queue = server.GetPrintQueues(new[]
-        {
-            EnumeratedPrintQueueTypes.Local,
-            EnumeratedPrintQueueTypes.Connections
-        }).FirstOrDefault(q => string.Equals(q.FullName, request.PrinterName, StringComparison.OrdinalIgnoreCase));
+        PrintServer? remoteServer = null;
+        var queue = FindPrintQueue(server, request.PrinterName, out remoteServer);
 
         if (queue == null)
-            throw new InvalidOperationException($"Windows printer \"{request.PrinterName}\" was not found.");
-
-        using (queue)
         {
-            queue.Refresh();
-            var portName = SanitizeDriverText(queue.QueuePort?.Name);
-            double widthMm = request.PaperWidthMm is > 10 ? request.PaperWidthMm.Value : 210;
-            double heightMm = request.PaperHeightMm is > 10 ? request.PaperHeightMm.Value : 297;
-            bool isLandscape = string.Equals(request.Orientation, "landscape", StringComparison.OrdinalIgnoreCase);
+            try { remoteServer?.Dispose(); } catch { }
+            throw new InvalidOperationException($"Windows printer \"{request.PrinterName}\" was not found.");
+        }
 
-            var devModeBytes = TryBuildConfiguredDevModeBytes(
-                printerName: queue.FullName,
-                portName: portName,
-                paperSize: request.PaperSize,
-                paperName: request.PaperName,
-                paperWidthMm: widthMm,
-                paperHeightMm: heightMm,
-                orientation: request.Orientation,
-                tray: request.Tray,
-                mediaType: request.MediaType,
-                duplexMode: request.DuplexMode,
-                colorMode: request.ColorMode,
-                dpi: request.Dpi,
-                copies: request.Copies,
-                collate: request.Collate
-            );
-
-            var validated = BuildValidatedPrintTicket(
-                queue,
-                portName,
-                devModeBytes,
-                paperSize: request.PaperSize,
-                paperName: request.PaperName,
-                paperWidthMm: widthMm,
-                paperHeightMm: heightMm,
-                orientation: request.Orientation,
-                tray: request.Tray,
-                mediaType: request.MediaType,
-                duplexMode: request.DuplexMode,
-                colorMode: request.ColorMode,
-                dpi: request.Dpi,
-                quality: request.Quality,
-                copies: request.Copies,
-                collate: request.Collate,
-                staple: request.Staple,
-                holePunch: request.HolePunch,
-                fold: request.Fold,
-                outputBin: request.OutputBin,
-                borderless: request.Borderless == true
-            );
-
-            double pageWidthDip = (isLandscape ? Math.Max(widthMm, heightMm) : Math.Min(widthMm, heightMm)) * dipPerMm;
-            double pageHeightDip = (isLandscape ? Math.Min(widthMm, heightMm) : Math.Max(widthMm, heightMm)) * dipPerMm;
-
-            var fixedDoc = new FixedDocument
+        try
+        {
+            using (queue)
             {
-                PrintTicket = validated
-            };
-            fixedDoc.DocumentPaginator.PageSize = new Size(pageWidthDip, pageHeightDip);
+                try { queue.Refresh(); } catch { }
+                var portName = SanitizeDriverText(queue.QueuePort?.Name);
+                double widthMm = request.PaperWidthMm is > 10 ? request.PaperWidthMm.Value : 210;
+                double heightMm = request.PaperHeightMm is > 10 ? request.PaperHeightMm.Value : 297;
+                bool isLandscape = string.Equals(request.Orientation, "landscape", StringComparison.OrdinalIgnoreCase);
 
-            foreach (var imgPath in imagePaths)
-            {
-                var bitmap = new BitmapImage();
-                using (var fs = File.OpenRead(imgPath))
+                var devModeBytes = TryBuildConfiguredDevModeBytes(
+                    printerName: queue.FullName,
+                    portName: portName,
+                    paperSize: request.PaperSize,
+                    paperName: request.PaperName,
+                    paperWidthMm: widthMm,
+                    paperHeightMm: heightMm,
+                    orientation: request.Orientation,
+                    tray: request.Tray,
+                    mediaType: request.MediaType,
+                    duplexMode: request.DuplexMode,
+                    colorMode: request.ColorMode,
+                    dpi: request.Dpi,
+                    copies: request.Copies,
+                    collate: request.Collate
+                );
+
+                PrintTicket validated;
+                try
                 {
-                    bitmap.BeginInit();
-                    bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                    bitmap.StreamSource = fs;
-                    bitmap.EndInit();
+                    validated = BuildValidatedPrintTicket(
+                        queue,
+                        portName,
+                        devModeBytes,
+                        paperSize: request.PaperSize,
+                        paperName: request.PaperName,
+                        paperWidthMm: widthMm,
+                        paperHeightMm: heightMm,
+                        orientation: request.Orientation,
+                        tray: request.Tray,
+                        mediaType: request.MediaType,
+                        duplexMode: request.DuplexMode,
+                        colorMode: request.ColorMode,
+                        dpi: request.Dpi,
+                        quality: request.Quality,
+                        copies: request.Copies,
+                        collate: request.Collate,
+                        staple: request.Staple,
+                        holePunch: request.HolePunch,
+                        fold: request.Fold,
+                        outputBin: request.OutputBin,
+                        borderless: request.Borderless == true
+                    );
                 }
-                bitmap.Freeze();
-
-                var page = new FixedPage
+                catch (Exception ex)
                 {
-                    Width = pageWidthDip,
-                    Height = pageHeightDip,
-                    Background = Brushes.White
-                };
-                var imageControl = new Image
-                {
-                    Source = bitmap,
-                    Width = pageWidthDip,
-                    Height = pageHeightDip,
-                    Stretch = Stretch.Uniform
-                };
-                FixedPage.SetLeft(imageControl, 0);
-                FixedPage.SetTop(imageControl, 0);
-                page.Children.Add(imageControl);
-                page.Measure(new Size(pageWidthDip, pageHeightDip));
-                page.Arrange(new Rect(new Size(pageWidthDip, pageHeightDip)));
-                page.UpdateLayout();
+                    Program.Log($"BuildValidatedPrintTicket('{queue.FullName}') fell back to minimal ticket: {ex.Message}");
+                    validated = BuildMinimalSafePrintTicket(queue, request, widthMm, heightMm, isLandscape);
+                }
 
-                var content = new PageContent();
-                ((IAddChild)content).AddChild(page);
-                fixedDoc.Pages.Add(content);
+                double pageWidthDip = (isLandscape ? Math.Max(widthMm, heightMm) : Math.Min(widthMm, heightMm)) * dipPerMm;
+                double pageHeightDip = (isLandscape ? Math.Min(widthMm, heightMm) : Math.Max(widthMm, heightMm)) * dipPerMm;
+
+                try
+                {
+                    var fixedDoc = BuildFixedDocumentForPrint(imagePaths, pageWidthDip, pageHeightDip, validated);
+                    var writer = PrintQueue.CreateXpsDocumentWriter(queue);
+                    writer.Write(fixedDoc, validated);
+                }
+                catch (Exception primaryEx)
+                {
+                    Program.Log($"Primary XPS print write failed on '{queue.FullName}', retrying with safe minimal ticket: {primaryEx.Message}");
+                    Thread.Sleep(350);
+                    try { queue.Refresh(); } catch { }
+                    var safeTicket = BuildMinimalSafePrintTicket(queue, request, widthMm, heightMm, isLandscape);
+                    var retryDoc = BuildFixedDocumentForPrint(imagePaths, pageWidthDip, pageHeightDip, safeTicket);
+                    var retryWriter = PrintQueue.CreateXpsDocumentWriter(queue);
+                    retryWriter.Write(retryDoc, safeTicket);
+                }
+
+                PrintSystemJobInfo? latestJob = null;
+                try
+                {
+                    queue.Refresh();
+                    latestJob = queue.GetPrintJobInfoCollection()
+                        .OrderByDescending(j => j.JobIdentifier)
+                        .FirstOrDefault();
+                }
+                catch (Exception ex)
+                {
+                    Program.Log($"Post-submit queue refresh non-fatal error on '{queue.FullName}': {ex.Message}");
+                }
+
+                return new SpoolerJobDto(
+                    JobId: latestJob?.JobIdentifier ?? Math.Abs(Environment.TickCount),
+                    PrinterName: queue.FullName,
+                    DocumentTitle: string.IsNullOrWhiteSpace(request.JobTitle) ? "PrintStudio Document" : request.JobTitle,
+                    UserName: ResolveJobSubmitter(latestJob),
+                    Status: latestJob is null ? "Spooling" : MapJobStatus(SafeJobValue(latestJob, j => j.JobStatus, PrintJobStatus.Spooling)),
+                    TotalPages: imagePaths.Count,
+                    PagesPrinted: latestJob is null ? 0 : Math.Max(0, SafeJobValue(latestJob, j => j.NumberOfPagesPrinted, 0)),
+                    SizeBytes: latestJob is null ? 0 : SafeJobValue(latestJob, j => j.JobSize, 0),
+                    Priority: ResolveJobPriority(latestJob),
+                    SubmittedAt: ResolveSubmittedAt(latestJob)
+                );
             }
-
-            var writer = PrintQueue.CreateXpsDocumentWriter(queue);
-            writer.Write(fixedDoc, validated);
-
-            queue.Refresh();
-            // GetPrintJobInfoCollection() yields System.Printing.PrintSystemJobInfo. There is no
-            // "PrintJobInfo" type in .NET (only PrintJobInfoCollection), so naming it here fails
-            // with CS0246 and cascades into CS0019/CS1061 on JobStatus/Priority.
-            PrintSystemJobInfo? latestJob = queue.GetPrintJobInfoCollection()
-                .OrderByDescending(j => j.JobIdentifier)
-                .FirstOrDefault();
-
-            return new SpoolerJobDto(
-                JobId: latestJob?.JobIdentifier ?? Environment.TickCount,
-                PrinterName: queue.FullName,
-                DocumentTitle: string.IsNullOrWhiteSpace(request.JobTitle) ? "PrintStudio Document" : request.JobTitle,
-                UserName: ResolveJobSubmitter(latestJob),
-                Status: latestJob is null ? "Spooling" : MapJobStatus(SafeJobValue(latestJob, j => j.JobStatus, PrintJobStatus.Spooling)),
-                TotalPages: imagePaths.Count,
-                PagesPrinted: latestJob is null ? 0 : Math.Max(0, SafeJobValue(latestJob, j => j.NumberOfPagesPrinted, 0)),
-                SizeBytes: latestJob is null ? 0 : SafeJobValue(latestJob, j => j.JobSize, 0),
-                Priority: ResolveJobPriority(latestJob),
-                SubmittedAt: ResolveSubmittedAt(latestJob)
-            );
+        }
+        finally
+        {
+            try { remoteServer?.Dispose(); } catch { }
         }
     }
 

@@ -77,6 +77,7 @@ export const ModalsAndToasts: React.FC = () => {
     confirmDuplexPrint,
     dismissDuplexPrint,
     cancelActivePrintJob,
+    retryLastPrintJob,
     closePrintProgress,
     closePdfPreviewModal,
     splitEveryNPages,
@@ -2119,13 +2120,25 @@ export const ModalsAndToasts: React.FC = () => {
                     <span>{isFa ? 'لغو چاپ (Cancel)' : 'Cancel Print'}</span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={closePrintProgress}
-                    className="rounded-xl border border-slate-300 bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
-                  >
-                    {isFa ? 'بستن' : 'Close'}
-                  </button>
+                  <>
+                    {printProgress.stage === 'error' && printProgress.retryRequest && (
+                      <button
+                        type="button"
+                        onClick={() => void retryLastPrintJob()}
+                        className="flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-500 whitespace-nowrap cursor-pointer"
+                      >
+                        <Printer className="h-4 w-4 shrink-0" />
+                        <span>{isFa ? 'تلاش مجدد چاپ' : 'Retry Print'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={closePrintProgress}
+                      className="rounded-xl border border-slate-300 bg-slate-100 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
+                    >
+                      {isFa ? 'بستن' : 'Close'}
+                    </button>
+                  </>
                 )}
               </div>
             </div>

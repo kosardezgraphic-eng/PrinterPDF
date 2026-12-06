@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerSaveBlocker, session } from 'electron';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
@@ -139,6 +139,13 @@ let pendingOpenFiles: string[] = [];
 /** Jobs captured by the Windows Virtual Printer before renderer finished loading. */
 let pendingVirtualJobs: VirtualPrinterIncomingPayload[] = [];
 
+// Keep renderer timers, PDF rasterization, and print dispatch running at full speed when minimized.
+if (app.commandLine) {
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
+  app.commandLine.appendSwitch('disable-background-timer-throttling');
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+}
+
 // Enforce Single-Instance Lock (K3)
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -240,7 +247,17 @@ async function createMainWindow(): Promise<void> {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      backgroundThrottling: false,
     },
+  });
+  mainWindow.webContents.setBackgroundThrottling(false);
+  mainWindow.on('minimize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.setBackgroundThrottling(false);
+    }
+  });
+  mainWindow.on('closed', () => {
+    updateBackgroundTaskProgress({ active: false, percent: 0 });
   });
   mainWindow.setMenuBarVisibility(false);
 
@@ -404,7 +421,46 @@ async function listRealWindowsPrinters(): Promise<PrinterInfo[]> {
   }
 }
 
+let backgroundPowerSaveBlockerId: number | null = null;
+
+function updateBackgroundTaskProgress(payload?: {
+  active?: boolean;
+  percent?: number;
+  mode?: 'normal' | 'error' | 'paused';
+}): void {
+  const active = Boolean(payload?.active);
+  const mode = payload?.mode ?? 'normal';
+  const rawPercent = Number(payload?.percent);
+  const normalized = Number.isFinite(rawPercent)
+    ? Math.max(0.02, Math.min(1, rawPercent / 100))
+    : 0.02;
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (active) {
+      mainWindow.setProgressBar(normalized, { mode });
+    } else {
+      mainWindow.setProgressBar(-1);
+    }
+  }
+
+  const keepAwake = active && mode !== 'error';
+  if (keepAwake) {
+    if (backgroundPowerSaveBlockerId === null || !powerSaveBlocker.isStarted(backgroundPowerSaveBlockerId)) {
+      backgroundPowerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    }
+  } else if (backgroundPowerSaveBlockerId !== null) {
+    if (powerSaveBlocker.isStarted(backgroundPowerSaveBlockerId)) {
+      powerSaveBlocker.stop(backgroundPowerSaveBlockerId);
+    }
+    backgroundPowerSaveBlockerId = null;
+  }
+}
+
 function registerIpcHandlers(): void {
+  ipcMain.on(IPC_CHANNELS.APP_TASK_PROGRESS, (_e, payload) => {
+    updateBackgroundTaskProgress(payload ?? { active: false, percent: 0 });
+  });
+
   ipcMain.handle(IPC_CHANNELS.PRINTER_LIST, async () => {
     return listRealWindowsPrinters();
   });
@@ -559,17 +615,22 @@ function registerIpcHandlers(): void {
           try {
             return await sidecar.submitPrintJob(payload.request, tempPdfPath, tempImagePaths);
           } catch (sidecarError) {
-            const msg = sidecarError instanceof Error ? sidecarError.message : String(sidecarError);
-            const pipeOrCrash =
-              !sidecar.isRunning ||
-              /Named pipe|Sidecar:|PrinterService\.exe|cannot reach|no process is listening/i.test(msg);
-            if (!pipeOrCrash || process.platform !== 'win32') {
-              throw sidecarError;
-            }
+            const sidecarMessage = sidecarError instanceof Error ? sidecarError.message : String(sidecarError);
             if (!sidecar.isRunning) {
               sidecar.restartIfStopped();
             }
-            return await printToWindowsPrinterViaPowerShell(payload.request, tempImagePaths);
+            if (process.platform === 'win32' && tempImagePaths.length > 0) {
+              try {
+                return await printToWindowsPrinterViaPowerShell(payload.request, tempImagePaths);
+              } catch (fallbackError) {
+                const fallbackMessage =
+                  fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
+                throw new Error(
+                  `${sidecarMessage} | Windows GDI fallback also failed: ${fallbackMessage}`
+                );
+              }
+            }
+            throw sidecarError;
           }
         }
         if (process.platform === 'win32') {
@@ -838,6 +899,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
+  updateBackgroundTaskProgress({ active: false, percent: 0 });
   stopLithoHotFolderWatcher();
   virtualPrinterManager?.stopWatching();
   sidecar.stopSidecar();

@@ -200,7 +200,23 @@ async function surfaceToPngBytes(canvas: HTMLCanvasElement | OffscreenCanvas): P
   throw new Error('Canvas PNG export is unavailable');
 }
 
-function yieldPdfExportTurn(): Promise<void> {
+export function yieldPdfExportTurn(): Promise<void> {
+  if (typeof MessageChannel !== 'undefined') {
+    return new Promise((resolve) => {
+      try {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          channel.port1.onmessage = null;
+          channel.port1.close();
+          channel.port2.close();
+          resolve();
+        };
+        channel.port2.postMessage(undefined);
+      } catch {
+        setTimeout(resolve, 0);
+      }
+    });
+  }
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
@@ -2299,6 +2315,9 @@ export async function renderPdfToSheetPngs(
           canvas.height = 0;
         }
         onProgress?.(pageNo, pdf.numPages);
+        if (pageNo < pdf.numPages) {
+          await yieldPdfExportTurn();
+        }
       } finally {
         page.cleanup();
       }

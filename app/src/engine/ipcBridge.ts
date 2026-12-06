@@ -621,4 +621,19 @@ export const ipcBridge = {
     }
     return () => undefined;
   },
+
+  reportTaskProgress(payload: {
+    active: boolean;
+    percent: number;
+    mode?: 'normal' | 'error' | 'paused';
+  }): void {
+    try {
+      const api = typeof window !== 'undefined' ? window.printStudioAPI : undefined;
+      if (api?.isElectron && typeof api.reportTaskProgress === 'function') {
+        api.reportTaskProgress(payload);
+      }
+    } catch {
+      // Ignore bridge errors during teardown
+    }
+  },
 };

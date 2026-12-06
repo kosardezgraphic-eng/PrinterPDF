@@ -10,7 +10,7 @@ import {
   buildWindowsPrintPowerShellScript,
   matchStandardPaperId,
 } from '../../../electron/windowsPrinterFallback';
-import { parsePageRangeText } from './pdfService';
+import { exportImposedPdf, parsePageRangeText, yieldPdfExportTurn } from './pdfService';
 import { computeImpositionSheets, getSheetDimensionsMm } from './layoutEngine';
 import { ipcBridge } from './ipcBridge';
 import { DEFAULT_LAYOUT, DEFAULT_SETTINGS, useAppStore } from '../store/useAppStore';
@@ -678,6 +678,152 @@ describe('direct print & printer hardware integration', () => {
     expect(prof.holePunch).toBe('2Hole');
     expect(prof.outputBin).toBe('Finisher Bin');
     expect(profileSpy).toHaveBeenCalled();
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('isolates DPI Pass 3 with DEVMODE rollback, XPath quote sanitization, and safe GDI retry for Sharp MX-3140N', () => {
+    const printScript = buildWindowsPrintPowerShellScript('C:\\Temp\\sharp-job.json');
+
+    expect(printScript).toContain('Marshal.Copy(new byte[dmBytes], 0, pDev, dmBytes);');
+    expect(printScript).toContain('byte[] lastGood = new byte[dmBytes];');
+    expect(printScript).toContain('// Pass 3: DPI (isolated so negative DMRES_* drivers cannot invalidate Pass 1/2)');
+    expect(printScript).toContain('Marshal.Copy(lastGood, 0, pDev, dmBytes);');
+    expect(printScript).toContain("$safeFn = [string]$fn -replace \"'\", \"\"");
+    expect(printScript).toContain("$safeFullFn = $fullFn -replace \"'\", \"\"");
+    expect(printScript).toContain('function Invoke-PrintDocumentDispatch');
+    expect(printScript).toContain('Invoke-PrintDocumentDispatch $false');
+    expect(printScript).toContain('Invoke-PrintDocumentDispatch $true');
+
+    const pass2Idx = printScript.indexOf('// Pass 2: Duplex, Tray, MediaType');
+    const pass3Idx = printScript.indexOf('// Pass 3: DPI');
+    expect(pass2Idx).toBeGreaterThan(-1);
+    expect(pass3Idx).toBeGreaterThan(pass2Idx);
+  });
+
+  it('continues yielding and reporting print/export progress via MessageChannel even while window is hidden/minimized', async () => {
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      await yieldPdfExportTurn();
+      // MessageChannel-backed yield must NOT depend on throttled setTimeout timers
+      expect(timeoutSpy).not.toHaveBeenCalled();
+
+      timeoutSpy.mockRestore();
+
+      const progressSpy = vi.spyOn(ipcBridge, 'reportTaskProgress');
+      const simplexPrinter = makePrinter({
+        name: 'SHARP MX-3140N PCL6',
+        activeProfile: { ...makePrinter().activeProfile, printerName: 'SHARP MX-3140N PCL6', duplexMode: 'none' },
+      });
+      useAppStore.setState({ printers: [simplexPrinter], selectedPrinterName: 'SHARP MX-3140N PCL6' });
+
+      const pdfProgress: number[] = [];
+      const pdfBytes = await exportImposedPdf({
+        documents: useAppStore.getState().documents,
+        pages: useAppStore.getState().pages,
+        layout: useAppStore.getState().layout,
+        effects: useAppStore.getState().effects,
+        watermark: useAppStore.getState().watermark,
+        pageNumbering: useAppStore.getState().pageNumbering,
+        overlays: [],
+        allPages: useAppStore.getState().pages,
+        userName: 'operator',
+        onProgress: (p) => pdfProgress.push(p),
+      });
+      expect(pdfBytes.byteLength).toBeGreaterThan(100);
+      expect(pdfProgress.at(-1)).toBe(100);
+
+      vi.spyOn(ipcBridge, 'submitPrintJob').mockResolvedValue({
+        jobId: 3140,
+        printerName: 'SHARP MX-3140N PCL6',
+        documentTitle: 'TestBook.pdf',
+        userName: 'operator',
+        status: 'Spooling',
+        totalPages: 3,
+        pagesPrinted: 0,
+        sizeBytes: 8192,
+        priority: 1,
+        submittedAt: new Date().toISOString(),
+      });
+
+      await useAppStore.getState().silentPrintNow();
+
+      expect(useAppStore.getState().printProgress?.stage).toBe('completed');
+      expect(useAppStore.getState().printProgress?.spoolerJobId).toBe(3140);
+      expect(progressSpy).toHaveBeenCalledWith(expect.objectContaining({ active: true, mode: 'normal' }));
+      expect(progressSpy).toHaveBeenCalledWith({ active: true, percent: 100, mode: 'normal' });
+    } finally {
+      if (originalVisibility) {
+        Object.defineProperty(document, 'visibilityState', originalVisibility);
+      } else {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+    }
+  });
+
+  it('preserves retryRequest on intermittent printer errors and completes cleanly when clicking Retry Print', async () => {
+    const simplexPrinter = makePrinter({
+      name: 'SHARP MX-3140N PCL6',
+      activeProfile: { ...makePrinter().activeProfile, printerName: 'SHARP MX-3140N PCL6', duplexMode: 'none' },
+    });
+    useAppStore.setState({ printers: [simplexPrinter], selectedPrinterName: 'SHARP MX-3140N PCL6' });
+
+    const progressSpy = vi.spyOn(ipcBridge, 'reportTaskProgress');
+    const submitSpy = vi
+      .spyOn(ipcBridge, 'submitPrintJob')
+      .mockRejectedValueOnce(new Error('Sharp MX-3140N spooler busy'))
+      .mockResolvedValueOnce({
+        jobId: 777,
+        printerName: 'SHARP MX-3140N PCL6',
+        documentTitle: 'TestBook.pdf',
+        userName: 'operator',
+        status: 'Spooling',
+        totalPages: 3,
+        pagesPrinted: 0,
+        sizeBytes: 4096,
+        priority: 1,
+        submittedAt: new Date().toISOString(),
+      });
+
+    await useAppStore.getState().silentPrintNow();
+
+    const failedState = useAppStore.getState().printProgress;
+    expect(failedState?.stage).toBe('error');
+    expect(failedState?.errorMessage).toContain('Sharp MX-3140N spooler busy');
+    expect(failedState?.retryRequest?.printerName).toBe('SHARP MX-3140N PCL6');
+    expect(progressSpy).toHaveBeenCalledWith(expect.objectContaining({ active: true, mode: 'error' }));
+
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    act(() => {
+      root.render(React.createElement(ModalsAndToasts));
+    });
+
+    const retryBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('تلاش مجدد چاپ')
+    );
+    expect(retryBtn).toBeTruthy();
+
+    await act(async () => {
+      retryBtn!.click();
+    });
+
+    await vi.waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledTimes(2);
+      expect(useAppStore.getState().printProgress?.stage).toBe('completed');
+    });
+
+    expect(useAppStore.getState().printProgress?.spoolerJobId).toBe(777);
 
     act(() => root.unmount());
     container.remove();
