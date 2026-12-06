@@ -1,5 +1,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignCenter,
+  AlignJustify,
+  AlignLeft,
+  AlignRight,
   ArrowLeft,
   ArrowRight,
   ChevronLeft,
@@ -1248,20 +1252,34 @@ export const TicketNumberingWorkspace: React.FC = () => {
                     >
                       B
                     </button>
-                    {(['right', 'center', 'left', 'justify'] as const).map((al) => (
-                      <button
-                        key={al}
-                        type="button"
-                        onClick={() => updateSlot(selectedSlot.id, { align: al })}
-                        className={`rounded px-1.5 py-1 text-[10px] cursor-pointer ${
-                          selectedSlot.align === al
-                            ? 'bg-sky-600 text-white'
-                            : 'border border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                        }`}
-                      >
-                        {isFa ? { right: 'راست', center: 'وسط', left: 'چپ', justify: 'جاستیفای' }[al] : al[0].toUpperCase()}
-                      </button>
-                    ))}
+                    {([
+                      ['right', AlignRight],
+                      ['center', AlignCenter],
+                      ['left', AlignLeft],
+                      ['justify', AlignJustify],
+                    ] as const).map(([al, Icon]) => {
+                      const label = isFa
+                        ? { right: 'راست', center: 'وسط', left: 'چپ', justify: 'جاستیفای' }[al]
+                        : { right: 'Right', center: 'Center', left: 'Left', justify: 'Justify' }[al];
+                      return (
+                        <button
+                          key={al}
+                          type="button"
+                          data-align-btn={al}
+                          title={label}
+                          aria-label={`${isFa ? 'چینش' : 'Align'} ${label}`}
+                          aria-pressed={selectedSlot.align === al}
+                          onClick={() => updateSlot(selectedSlot.id, { align: al })}
+                          className={`inline-flex items-center justify-center rounded px-1.5 py-1 cursor-pointer ${
+                            selectedSlot.align === al
+                              ? 'bg-sky-600 text-white'
+                              : 'border border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                          }`}
+                        >
+                          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {ticketConfig.numberSlots.length > 1 && (

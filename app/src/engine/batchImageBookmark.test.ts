@@ -190,11 +190,95 @@ describe('Batch image bookmark grouping & independent text box size/justify UI',
     expect(updated.fontSize).toBe(18);
 
     const justifyBtn = host.querySelector<HTMLButtonElement>('[aria-label="Align Justify"]')!;
+    const alignBtns = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-align-btn]'));
+    expect(alignBtns).toHaveLength(4);
+    for (const btn of alignBtns) {
+      expect(btn.querySelector('svg')).not.toBeNull();
+      expect((btn.textContent ?? '').trim()).toBe('');
+    }
     act(() => justifyBtn.click());
     expect((useAppStore.getState().overlays[0] as PageOverlayText).align).toBe('justify');
 
     act(() => root.unmount());
     host.remove();
     vi.restoreAllMocks();
+  });
+
+  it('embeds image & document bytes inside .psp project saves and restores them cleanly on another machine', async () => {
+    const imgFile = await makePngFile('embedded-photo.png', 25, 130, 210);
+    const batch = await importFilesBatch([imgFile]);
+    expect(batch.documents[0].rawBytes?.byteLength).toBeGreaterThan(20);
+    const originalBytes = new Uint8Array(batch.documents[0].rawBytes!);
+
+    // Simulate Chromium runtime where imported images use ephemeral blob: URLs
+    const pagesWithBlob = batch.pages.map((p) => ({
+      ...p,
+      thumbnailDataUrl: 'blob:http://localhost:3000/ephemeral-thumb',
+    }));
+    const docsWithPreDeskew = batch.documents.map((d) => ({
+      ...d,
+      preDeskewRawBytes: new Uint8Array([9, 8, 7, 6]),
+      preDeskewMimeType: 'image/png',
+    }));
+
+    let capturedJson = '';
+    vi.stubGlobal('Blob', class MockBlob {
+      constructor(parts: unknown[]) {
+        capturedJson = String(parts[0] ?? '');
+      }
+    } as unknown as typeof Blob);
+    vi.stubGlobal(
+      'URL',
+      Object.assign({}, globalThis.URL, {
+        createObjectURL: vi.fn(() => 'blob:mock-download'),
+        revokeObjectURL: vi.fn(),
+      })
+    );
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+    useAppStore.setState({
+      documents: docsWithPreDeskew,
+      pages: pagesWithBlob,
+      bookmarks: batch.bookmarks,
+      overlays: [],
+      layout: { ...DEFAULT_LAYOUT, marginsMm: { top: 10, right: 10, bottom: 10, left: 10 }, rulerGuides: [] },
+    });
+
+    useAppStore.getState().savePspProject('PortableProject');
+    expect(capturedJson.length).toBeGreaterThan(50);
+
+    // Saved project must embed rawBytesBase64 + data URLs (zero ephemeral blob: links)
+    const parsedSaved = JSON.parse(capturedJson) as {
+      documents: Array<{ rawBytesBase64?: string; preDeskewRawBytesBase64?: string; rawBytes?: unknown }>;
+      pages: Array<{ thumbnailDataUrl?: string }>;
+    };
+    expect(parsedSaved.documents[0].rawBytes).toBeUndefined();
+    expect(typeof parsedSaved.documents[0].rawBytesBase64).toBe('string');
+    expect(typeof parsedSaved.documents[0].preDeskewRawBytesBase64).toBe('string');
+    expect(parsedSaved.pages[0].thumbnailDataUrl?.startsWith('data:image/')).toBe(true);
+    expect(parsedSaved.pages[0].thumbnailDataUrl?.startsWith('blob:')).toBe(false);
+
+    // Wipe store completely (simulates fresh open on another computer)
+    useAppStore.setState({
+      documents: [],
+      pages: [],
+      bookmarks: [],
+      overlays: [],
+    });
+
+    await useAppStore.getState().openPspProjectFile({
+      text: async () => capturedJson,
+    } as unknown as File);
+
+    const reopened = useAppStore.getState();
+    expect(reopened.documents).toHaveLength(1);
+    expect(reopened.documents[0].rawBytes).toBeInstanceOf(Uint8Array);
+    expect(Array.from(reopened.documents[0].rawBytes!)).toEqual(Array.from(originalBytes));
+    expect(Array.from(reopened.documents[0].preDeskewRawBytes!)).toEqual([9, 8, 7, 6]);
+    expect(reopened.pages).toHaveLength(1);
+    expect(reopened.pages[0].thumbnailDataUrl?.startsWith('data:image/')).toBe(true);
+
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 });

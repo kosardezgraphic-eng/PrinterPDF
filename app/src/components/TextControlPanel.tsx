@@ -1,4 +1,5 @@
 import React, {useMemo, useState} from 'react';
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight } from 'lucide-react';
 import type {OverlayScope,OverlayTarget,PageOverlayText} from '@shared/models';
 import {computeImpositionSheets} from '../engine/layoutEngine';
 import {useSystemFonts} from '../engine/systemFonts';
@@ -91,7 +92,12 @@ export function TextControlPanel(){
       <label className="block">{fa?'ارتفاع باکس (mm)':'Box height (mm)'}<input aria-label={fa?'ارتفاع باکس متن (mm)':'Text box height (mm)'} type="number" dir="ltr" min="5" step="0.5" value={boxHeightMm} onChange={e=>updateBoxSizeMm('h',+e.target.value)} className={input}/></label>
     </div>
     <div className="flex flex-wrap gap-1">{(['bold','italic','underline'] as const).map((key,i)=><button type="button" key={key} aria-label={(fa?['درشت','کج','زیرخط']:['Bold','Italic','Underline'])[i]} aria-pressed={selected[key]} onClick={()=>patch({[key]:!selected[key]})} className={`rounded px-2 py-1 cursor-pointer ${selected[key]?'bg-sky-600 text-white':'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}>{['B','I','U'][i]}</button>)}
-    {(['left','center','right','justify'] as const).map(a=>{const label=fa?{left:'چپ',center:'وسط',right:'راست',justify:'جاستیفای'}[a]:{left:'Left',center:'Center',right:'Right',justify:'Justify'}[a];return <button type="button" key={a} title={label} aria-label={`${fa?'چینش':'Align'} ${label}`} aria-pressed={selected.align===a} onClick={()=>patch({align:a})} className={`rounded px-2 py-1 cursor-pointer ${selected.align===a?'bg-sky-600 text-white':'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}>{fa?label:label[0]}</button>;})}</div>
+    {([
+      ['left', AlignLeft],
+      ['center', AlignCenter],
+      ['right', AlignRight],
+      ['justify', AlignJustify],
+    ] as const).map(([a, Icon])=>{const label=fa?{left:'چپ',center:'وسط',right:'راست',justify:'جاستیفای'}[a]:{left:'Left',center:'Center',right:'Right',justify:'Justify'}[a];return <button type="button" key={a} data-align-btn={a} title={label} aria-label={`${fa?'چینش':'Align'} ${label}`} aria-pressed={selected.align===a} onClick={()=>patch({align:a})} className={`inline-flex items-center justify-center rounded px-2 py-1 cursor-pointer ${selected.align===a?'bg-sky-600 text-white':'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}><Icon className="h-3.5 w-3.5" aria-hidden="true" /></button>;})}</div>
     {(typeof CanvasRenderingContext2D !== 'undefined' && !('wordSpacing' in CanvasRenderingContext2D.prototype) && (selected.wordSpacingPt??0)!==0 || typeof CanvasRenderingContext2D !== 'undefined' && !('letterSpacing' in CanvasRenderingContext2D.prototype) && (selected.letterSpacingPt??0)!==0) && <p role="alert" className="text-amber-600 dark:text-amber-300">{fa?'این محیط فاصله حروف یا کلمات را در خروجی پشتیبانی نمی‌کند.':'This environment cannot export the requested text spacing.'}</p>}
     <label className="block">{fa?'فاصله خطوط':'Line spacing'} {selected.lineHeight??1.25}<input aria-label={fa?'فاصله خطوط':'Line spacing'} type="range" min="0.8" max="3" step="0.05" value={selected.lineHeight??1.25} onChange={e=>patch({lineHeight:+e.target.value})} className="w-full"/></label>
     <label className="block">{fa?'فاصله کلمات':'Word spacing'} {selected.wordSpacingPt??0} pt<input aria-label={fa?'فاصله کلمات':'Word spacing'} type="range" min="0" max="20" step="0.5" value={selected.wordSpacingPt??0} onChange={e=>patch({wordSpacingPt:+e.target.value})} className="w-full"/></label>

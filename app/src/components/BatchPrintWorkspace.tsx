@@ -69,6 +69,7 @@ export const BatchPrintWorkspace: React.FC = () => {
     openPrinterPreferences,
     controlSpoolerJob,
     purgePrinterQueue,
+    setModalState,
   } = useAppStore();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -954,6 +955,13 @@ export const BatchPrintWorkspace: React.FC = () => {
               </div>
               <div className="flex items-center gap-1.5">
                 <PrinterRetryButton compact />
+                <button
+                  type="button"
+                  onClick={() => setModalState('printerSettings', true)}
+                  className="rounded border border-indigo-300 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/20 dark:text-indigo-200 cursor-pointer"
+                >
+                  {isFa ? 'تنظیمات پرینترها' : 'Printer Settings'}
+                </button>
                 <button
                   type="button"
                   onClick={autoSelectBestPrinter}

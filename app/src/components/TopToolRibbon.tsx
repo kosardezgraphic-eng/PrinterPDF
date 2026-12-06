@@ -110,6 +110,74 @@ const ADJUSTMENT_ITEM_SET = new Set<RibbonItemId>([
   'gamma',
 ]);
 
+const PDF_EXPORT_GROUP_SET = new Set<RibbonItemId>([
+  'save-as-pdf',
+  'view-pdf',
+  'pdf-image-handling',
+  'pdf-compression',
+]);
+
+interface RibbonCategoryTheme {
+  tabActive: string;
+  tabIdle: string;
+  dotIdle: string;
+  panelContainer: string;
+  btnActive: string;
+  divider: string;
+  subGroupBox: string;
+}
+
+const RIBBON_CATEGORY_THEMES: Record<RibbonCategoryId, RibbonCategoryTheme> = {
+  file: {
+    tabActive: 'bg-sky-600 text-white shadow-xs ring-1 ring-sky-500/40 dark:bg-sky-500',
+    tabIdle: 'text-sky-700 hover:bg-sky-50 dark:text-sky-300 dark:hover:bg-sky-950/40',
+    dotIdle: 'bg-sky-500',
+    panelContainer:
+      'border-t-2 border-t-sky-500 bg-sky-50/45 dark:border-t-sky-400 dark:bg-sky-950/20',
+    btnActive:
+      'border-sky-500 bg-sky-50 text-sky-700 shadow-xs dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200',
+    divider: 'bg-sky-300/80 dark:bg-sky-700/70',
+    subGroupBox:
+      'border-sky-200 bg-white/95 dark:border-sky-500/35 dark:bg-slate-900/85',
+  },
+  layout: {
+    tabActive: 'bg-indigo-600 text-white shadow-xs ring-1 ring-indigo-500/40 dark:bg-indigo-500',
+    tabIdle: 'text-indigo-700 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-950/40',
+    dotIdle: 'bg-indigo-500',
+    panelContainer:
+      'border-t-2 border-t-indigo-500 bg-indigo-50/45 dark:border-t-indigo-400 dark:bg-indigo-950/20',
+    btnActive:
+      'border-indigo-500 bg-indigo-50 text-indigo-700 shadow-xs dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-200',
+    divider: 'bg-indigo-300/80 dark:bg-indigo-700/70',
+    subGroupBox:
+      'border-indigo-200 bg-white/95 dark:border-indigo-500/35 dark:bg-slate-900/85',
+  },
+  tools: {
+    tabActive: 'bg-amber-600 text-white shadow-xs ring-1 ring-amber-500/40 dark:bg-amber-500',
+    tabIdle: 'text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40',
+    dotIdle: 'bg-amber-500',
+    panelContainer:
+      'border-t-2 border-t-amber-500 bg-amber-50/45 dark:border-t-amber-400 dark:bg-amber-950/20',
+    btnActive:
+      'border-amber-500 bg-amber-50 text-amber-800 shadow-xs dark:border-amber-400 dark:bg-amber-500/20 dark:text-amber-200',
+    divider: 'bg-amber-300/80 dark:bg-amber-700/70',
+    subGroupBox:
+      'border-amber-200 bg-white/95 dark:border-amber-500/35 dark:bg-slate-900/85',
+  },
+  view: {
+    tabActive: 'bg-emerald-600 text-white shadow-xs ring-1 ring-emerald-500/40 dark:bg-emerald-500',
+    tabIdle: 'text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950/40',
+    dotIdle: 'bg-emerald-500',
+    panelContainer:
+      'border-t-2 border-t-emerald-500 bg-emerald-50/45 dark:border-t-emerald-400 dark:bg-emerald-950/20',
+    btnActive:
+      'border-emerald-500 bg-emerald-50 text-emerald-700 shadow-xs dark:border-emerald-400 dark:bg-emerald-500/20 dark:text-emerald-200',
+    divider: 'bg-emerald-300/80 dark:bg-emerald-700/70',
+    subGroupBox:
+      'border-emerald-200 bg-white/95 dark:border-emerald-500/35 dark:bg-slate-900/85',
+  },
+};
+
 const DIVIDER_BEFORE_BY_CATEGORY: Partial<Record<RibbonCategoryId, Set<RibbonItemId>>> = {
   file: new Set<RibbonItemId>(['add-files', 'open-project', 'pdf']),
   layout: new Set<RibbonItemId>(['booklet']),
@@ -431,12 +499,17 @@ export const TopToolRibbon: React.FC = () => {
     setModalState('customizeMenus', true);
   };
 
-  const ribbonBtnClass = (active: boolean) =>
-    `relative flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+  const activeCategoryTheme = RIBBON_CATEGORY_THEMES[activeCategory];
+
+  const ribbonBtnClass = (active: boolean, surface: RibbonMenuId = activeCategory) => {
+    const theme = surface !== 'quick' ? RIBBON_CATEGORY_THEMES[surface] : undefined;
+    return `relative flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
       active
-        ? 'border-sky-500 bg-sky-50 text-sky-700 shadow-xs dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
-        : 'border-slate-200 bg-slate-50 text-slate-700 hover:border-slate-300 hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+        ? theme?.btnActive ??
+          'border-sky-500 bg-sky-50 text-sky-700 shadow-xs dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
+        : 'border-slate-200/90 bg-white/95 text-slate-700 hover:border-slate-300 hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
     }`;
+  };
 
   const quickPinBtnClass = (active: boolean) =>
     `relative flex h-6 items-center gap-1 rounded-md border px-1.5 text-[10px] font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
@@ -469,7 +542,8 @@ export const TopToolRibbon: React.FC = () => {
     surface: RibbonMenuId
   ): React.ReactNode => {
     const isQuick = surface === 'quick';
-    const btnCls = (active: boolean) => (isQuick ? quickPinBtnClass(active) : ribbonBtnClass(active));
+    const btnCls = (active: boolean) =>
+      isQuick ? quickPinBtnClass(active) : ribbonBtnClass(active, surface);
     const iconCls = isQuick ? 'h-3.5 w-3.5 shrink-0' : 'h-4 w-4 shrink-0';
     const smallIconCls = isQuick ? 'h-3 w-3 shrink-0' : 'h-4 w-4 shrink-0';
 
@@ -1758,6 +1832,7 @@ export const TopToolRibbon: React.FC = () => {
         >
           {categories.map((cat, idx) => {
             const active = activeCategory === cat.id;
+            const theme = RIBBON_CATEGORY_THEMES[cat.id];
             return (
               <button
                 key={cat.id}
@@ -1766,6 +1841,7 @@ export const TopToolRibbon: React.FC = () => {
                 draggable={inlineEditMode}
                 aria-selected={active}
                 data-ribbon-category={cat.id}
+                data-ribbon-tab-theme={cat.id}
                 onDragStart={() => setDraggedCategoryIdx(idx)}
                 onDragOver={(e) => {
                   if (inlineEditMode && draggedCategoryIdx !== null) {
@@ -1784,15 +1860,15 @@ export const TopToolRibbon: React.FC = () => {
                 }}
                 onDragEnd={() => setDraggedCategoryIdx(null)}
                 onClick={() => setActiveCategory(cat.id)}
-                className={`rounded-md px-3 py-1 text-[11px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-[11px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
                   inlineEditMode ? 'border border-dashed border-sky-400/70' : ''
-                } ${
-                  active
-                    ? 'bg-sky-600 text-white shadow-xs dark:bg-sky-500'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'
-                }`}
+                } ${active ? theme.tabActive : theme.tabIdle}`}
               >
-                {cat.label}
+                <span
+                  aria-hidden="true"
+                  className={`h-2 w-2 rounded-full shrink-0 ${active ? 'bg-white' : theme.dotIdle}`}
+                />
+                <span>{cat.label}</span>
               </button>
             );
           })}
@@ -1927,17 +2003,91 @@ export const TopToolRibbon: React.FC = () => {
         </div>
       )}
 
-      {/* CATEGORY PANELS: Dynamically rendered in user order */}
-      <div className="px-2.5 py-1.5">
+      {/* CATEGORY PANELS: Color-coordinated with the active category tab */}
+      <div
+        data-ribbon-panel-shell
+        data-ribbon-active-theme={activeCategory}
+        className={`px-2.5 py-1.5 transition-colors ${activeCategoryTheme.panelContainer}`}
+      >
         {ribbonMenuConfig.categoryOrder.map((catId) => {
           const panelItems = ribbonMenuConfig.menus[catId] ?? [];
           const isPanelActive = activeCategory === catId;
           const dividerSet = DIVIDER_BEFORE_BY_CATEGORY[catId];
+          const theme = RIBBON_CATEGORY_THEMES[catId];
+
+          const renderCategoryNodes = () => {
+            if (inlineEditMode) {
+              return panelItems.map((itemId, idx) => (
+                <React.Fragment key={itemId}>
+                  {renderEditableRibbonItem(itemId, catId, idx, panelItems.length)}
+                </React.Fragment>
+              ));
+            }
+
+            const nodes: React.ReactNode[] = [];
+            let i = 0;
+            while (i < panelItems.length) {
+              const itemId = panelItems[i];
+              if (PDF_EXPORT_GROUP_SET.has(itemId)) {
+                const startIdx = i;
+                const groupIds: RibbonItemId[] = [];
+                while (i < panelItems.length && PDF_EXPORT_GROUP_SET.has(panelItems[i])) {
+                  groupIds.push(panelItems[i]);
+                  i++;
+                }
+                const needsGroupDivider =
+                  startIdx > 0 &&
+                  dividerSet !== undefined &&
+                  groupIds.some((gid) => dividerSet.has(gid));
+                nodes.push(
+                  <React.Fragment key={`pdf-group-${startIdx}`}>
+                    {needsGroupDivider && (
+                      <div
+                        className={`h-6 w-px mx-0.5 ${theme.divider}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <div
+                      data-ribbon-pdf-export-group
+                      className={`flex flex-wrap items-center gap-1 rounded-lg border px-1.5 py-0.5 shadow-2xs ${theme.subGroupBox}`}
+                    >
+                      {groupIds.map((gid, gOffset) => (
+                        <React.Fragment key={gid}>
+                          {renderEditableRibbonItem(gid, catId, startIdx + gOffset, panelItems.length)}
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  </React.Fragment>
+                );
+                continue;
+              }
+
+              const showDivider =
+                i > 0 &&
+                dividerSet !== undefined &&
+                dividerSet.has(itemId);
+              nodes.push(
+                <React.Fragment key={itemId}>
+                  {showDivider && (
+                    <div
+                      className={`h-6 w-px mx-0.5 ${theme.divider}`}
+                      aria-hidden="true"
+                    />
+                  )}
+                  {renderEditableRibbonItem(itemId, catId, i, panelItems.length)}
+                </React.Fragment>
+              );
+              i++;
+            }
+            return nodes;
+          };
+
           return (
             <div
               key={catId}
               role="tabpanel"
               data-ribbon-category-panel={catId}
+              data-ribbon-panel-theme={catId}
               aria-hidden={!isPanelActive}
               onDragOver={(e) => {
                 if (inlineEditMode && isPanelActive && draggedItem) {
@@ -1954,24 +2104,7 @@ export const TopToolRibbon: React.FC = () => {
                 isPanelActive ? 'flex flex-wrap items-center gap-1.5' : 'hidden'
               }
             >
-              {panelItems.map((itemId, idx) => {
-                const showDivider =
-                  !inlineEditMode &&
-                  idx > 0 &&
-                  dividerSet !== undefined &&
-                  dividerSet.has(itemId);
-                return (
-                  <React.Fragment key={itemId}>
-                    {showDivider && (
-                      <div
-                        className="h-6 w-px bg-slate-200 dark:bg-slate-700 mx-0.5"
-                        aria-hidden="true"
-                      />
-                    )}
-                    {renderEditableRibbonItem(itemId, catId, idx, panelItems.length)}
-                  </React.Fragment>
-                );
-              })}
+              {renderCategoryNodes()}
 
               {panelItems.length === 0 && (
                 <span className="px-2 py-1 text-[11px] italic text-slate-400 dark:text-slate-500">

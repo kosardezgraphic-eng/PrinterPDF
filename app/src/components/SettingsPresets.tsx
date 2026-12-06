@@ -295,8 +295,8 @@ export function SettingsPresetPanel() {
 
       <p className="mb-3 text-[11px] leading-5 text-slate-600 dark:text-slate-400">
         {isFa
-          ? 'هر پروفایل تنظیمات اعمال‌شده روی شیت را نگه می‌دارد: افکت‌ها، اندازه مارجین، اندازه میانه‌ها، چیدمان سفارشی، شماره صفحه و شماره بخش‌ها، جهت صفحه، پشت و رو بودن و واترمارک. تنظیمات محیطی نرم‌افزار (زبان، تم، واحد، تقویم، تعرفه و پیش‌نمایش) جزو پروفایل و بازنشانی نیستند.'
-          : 'A profile stores sheet setup: effects, margins, gutters, custom layout, page & section numbering, page orientation, duplex mode, and watermark. Application environment preferences (language, theme, UI units, calendar, tariffs and preview) are untouched.'}
+          ? 'هر پروفایل تنظیمات اعمال‌شده روی شیت را نگه می‌دارد: افکت‌ها، اندازه مارجین، اندازه میانه‌ها، خطوط راهنما، چیدمان سفارشی، شماره صفحه و شماره بخش‌ها، جهت صفحه، پشت و رو بودن و واترمارک. تنظیمات محیطی نرم‌افزار (زبان، تم، واحد، تقویم، تعرفه و پیش‌نمایش) جزو پروفایل و بازنشانی نیستند.'
+          : 'A profile stores sheet setup: effects, margins, gutters, ruler guides, custom layout, page & section numbering, page orientation, duplex mode, and watermark. Application environment preferences (language, theme, UI units, calendar, tariffs and preview) are untouched.'}
       </p>
 
       <ul className="mb-3 grid gap-1.5">

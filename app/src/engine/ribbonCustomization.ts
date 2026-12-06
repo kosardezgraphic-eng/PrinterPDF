@@ -199,11 +199,11 @@ export const DEFAULT_RIBBON_MENUS: Record<RibbonMenuId, RibbonItemId[]> = {
     'save-as',
     'save-as-pdf',
     'view-pdf',
+    'pdf-image-handling',
+    'pdf-compression',
     'pdf',
     'batch',
     'send-to-lithography',
-    'pdf-image-handling',
-    'pdf-compression',
   ],
   layout: [
     'custom-layout',
@@ -300,10 +300,34 @@ export function normalizeRibbonMenuConfig(raw: unknown): RibbonMenuConfig {
     }
   }
 
+  const normalizeFilePdfGroup = (items: RibbonItemId[]): RibbonItemId[] => {
+    const viewPdfIdx = items.indexOf('view-pdf');
+    const imgIdx = items.indexOf('pdf-image-handling');
+    const compIdx = items.indexOf('pdf-compression');
+    const lithoIdx = items.indexOf('send-to-lithography');
+    // Upgrade legacy default ordering where pdf-image-handling & pdf-compression trailed after send-to-lithography
+    if (
+      viewPdfIdx >= 0 &&
+      lithoIdx > viewPdfIdx &&
+      imgIdx === items.length - 2 &&
+      compIdx === items.length - 1
+    ) {
+      const stripped: RibbonItemId[] = items.filter(
+        (id) => id !== 'pdf-image-handling' && id !== 'pdf-compression'
+      );
+      const nextAnchor = stripped.indexOf('view-pdf');
+      stripped.splice(nextAnchor + 1, 0, 'pdf-image-handling', 'pdf-compression');
+      return stripped;
+    }
+    return items;
+  };
+
   const rawMenus = obj.menus && typeof obj.menus === 'object' ? obj.menus : {};
   const menus: Record<RibbonMenuId, RibbonItemId[]> = {
     quick: Array.isArray(rawMenus.quick) ? dedupeItems(rawMenus.quick) : [...defaults.menus.quick],
-    file: Array.isArray(rawMenus.file) ? dedupeItems(rawMenus.file) : [...defaults.menus.file],
+    file: Array.isArray(rawMenus.file)
+      ? normalizeFilePdfGroup(dedupeItems(rawMenus.file))
+      : [...defaults.menus.file],
     layout: Array.isArray(rawMenus.layout) ? dedupeItems(rawMenus.layout) : [...defaults.menus.layout],
     tools: Array.isArray(rawMenus.tools) ? dedupeItems(rawMenus.tools) : [...defaults.menus.tools],
     view: Array.isArray(rawMenus.view) ? dedupeItems(rawMenus.view) : [...defaults.menus.view],

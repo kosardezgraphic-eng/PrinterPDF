@@ -717,6 +717,10 @@ export interface PrintJobRequest {
   fold?: string;
   borderless?: boolean;
   mirrorPrint?: boolean;
+  /** Rotate back-side sheets 180 degrees to correct printers that invert duplex backs upside-down. */
+  invertDuplexBack?: boolean;
+  /** Run duplex printing in software-controlled 2-pass simplex mode (fronts first, prompt, then backs). */
+  softwareDuplex?: boolean;
 }
 
 /**
@@ -856,6 +860,10 @@ export interface AppSettings {
   previewFidelity: PreviewFidelity;
   /** Automatically straighten tilted document scans on image import using offline CV deskew. */
   autoDeskewOnImport?: boolean;
+  /** Printer names configured to rotate back sides by 180° during duplex printing (fixes upside-down duplex printers). */
+  duplexInvertBackPrinters?: string[];
+  /** Printer names configured so PrintStudio Pro controls duplexing in software (2-pass front/back simplex). */
+  softwareDuplexPrinters?: string[];
 }
 
 /** `fast` = stored bitmap only, `crisp` = render the source page at display resolution. */
@@ -902,6 +910,53 @@ export const SHEET_DEFAULT_PRESET_ID = 'preset:defaults';
 /** The chord that entry answers to — fixed, and never assignable to a stored profile. */
 export const SHEET_DEFAULT_PRESET_SHORTCUT = 'Alt+F6';
 
+export interface SerializedSourceDocument
+  extends Omit<SourceDocument, 'rawBytes' | 'preDeskewRawBytes'> {
+  rawBytesBase64?: string;
+  preDeskewRawBytesBase64?: string;
+}
+
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  if (!bytes || bytes.byteLength === 0) return '';
+  if (typeof btoa === 'function') {
+    const chunkSize = 0x4000;
+    let binary = '';
+    for (let i = 0; i < bytes.byteLength; i += chunkSize) {
+      const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.byteLength));
+      binary += String.fromCharCode(...slice);
+    }
+    return btoa(binary);
+  }
+  const bufCtor = (globalThis as unknown as { Buffer?: { from(d: Uint8Array): { toString(enc: string): string } } }).Buffer;
+  if (bufCtor) {
+    return bufCtor.from(bytes).toString('base64');
+  }
+  return '';
+}
+
+export function base64ToUint8Array(base64: string | undefined | null): Uint8Array | undefined {
+  if (typeof base64 !== 'string') return undefined;
+  const cleaned = base64.replace(/^data:[^;,]+;base64,/i, '').replace(/\s+/g, '');
+  if (!cleaned) return undefined;
+  try {
+    if (typeof atob === 'function') {
+      const binary = atob(cleaned);
+      const out = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        out[i] = binary.charCodeAt(i);
+      }
+      return out;
+    }
+    const bufCtor = (globalThis as unknown as { Buffer?: { from(s: string, enc: string): Uint8Array } }).Buffer;
+    if (bufCtor) {
+      return new Uint8Array(bufCtor.from(cleaned, 'base64'));
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
 export interface PspProjectFile {
   version: '1.0.0';
   savedAt: string;
@@ -912,7 +967,7 @@ export interface PspProjectFile {
   pageNumbering: PageNumberSettings;
   /** Optional for backwards compatibility with older projects. */
   overlays?: PageOverlay[];
-  documents: Omit<SourceDocument, 'rawBytes'>[];
+  documents: SerializedSourceDocument[];
   pages: PageItem[];
   bookmarks: BookmarkItem[];
 }
@@ -1269,6 +1324,27 @@ export function sanitizeAppSettings(raw: unknown): Partial<AppSettings> {
   const discount = num(source.duplexDiscountPercent, 0, 95); if (discount !== null) out.duplexDiscountPercent = discount;
   const autoSave = num(source.autoSaveIntervalSec, 0, 3600); if (autoSave !== null) out.autoSaveIntervalSec = autoSave;
   if (typeof source.autoSelectPrinterByPaperAndColor === 'boolean') out.autoSelectPrinterByPaperAndColor = source.autoSelectPrinterByPaperAndColor;
+  if (typeof source.autoDeskewOnImport === 'boolean') out.autoDeskewOnImport = source.autoDeskewOnImport;
+  const cleanPrinterNameList = (rawList: unknown): string[] | undefined => {
+    if (!Array.isArray(rawList)) return undefined;
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const entry of rawList) {
+      if (typeof entry !== 'string') continue;
+      const cleaned = sanitizeDriverText(entry).slice(0, 260);
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push(cleaned);
+      if (list.length >= 200) break;
+    }
+    return list;
+  };
+  const invertList = cleanPrinterNameList(source.duplexInvertBackPrinters);
+  if (invertList) out.duplexInvertBackPrinters = invertList;
+  const softwareDuplexList = cleanPrinterNameList(source.softwareDuplexPrinters);
+  if (softwareDuplexList) out.softwareDuplexPrinters = softwareDuplexList;
   return out;
 }
 
@@ -1283,6 +1359,29 @@ export function sanitizeAppSettings(raw: unknown): Partial<AppSettings> {
  * - the chord is normalised through `sanitizeSettingsShortcut`, so a hand-written or duplicated key
  *   becomes "no shortcut" rather than a chord the app would never have offered.
  */
+export function sanitizeRulerGuides(raw: unknown): RulerGuide[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RulerGuide[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const g = item as Record<string, unknown>;
+    if (typeof g.id !== 'string' || !g.id || seen.has(g.id)) continue;
+    if (g.axis !== 'x' && g.axis !== 'y') continue;
+    if (typeof g.positionMm !== 'number' || !Number.isFinite(g.positionMm) || g.positionMm < 0) continue;
+    seen.add(g.id);
+    out.push({
+      id: g.id,
+      axis: g.axis,
+      positionMm: Math.round(g.positionMm * 100) / 100,
+      ...(typeof g.locked === 'boolean' ? { locked: g.locked } : {}),
+      ...(typeof g.color === 'string' && g.color.trim() ? { color: sanitizeDriverText(g.color).slice(0, 32) } : {}),
+    });
+    if (out.length >= 120) break;
+  }
+  return out;
+}
+
 export function sanitizeSettingsPresetList(raw: unknown): SettingsPreset[] {
   if (!Array.isArray(raw)) return [];
   const out: SettingsPreset[] = [];
@@ -1298,6 +1397,25 @@ export function sanitizeSettingsPresetList(raw: unknown): SettingsPreset[] {
     // The profile's own id is the one thing that must not be spoofable: the built-in defaults entry is
     // synthesised by the store and would otherwise be replaceable by a file.
     if (source.id === SHEET_DEFAULT_PRESET_ID) continue;
+    const rawLayout = section<Partial<LayoutSettings>>(source.layout);
+    const sanitizedLayout = { ...rawLayout } as LayoutSettings;
+    if (rawLayout.marginsMm && typeof rawLayout.marginsMm === 'object') {
+      const m = rawLayout.marginsMm as unknown as Record<string, unknown>;
+      sanitizedLayout.marginsMm = {
+        top: typeof m.top === 'number' && Number.isFinite(m.top) ? Math.max(0, m.top) : 0,
+        right: typeof m.right === 'number' && Number.isFinite(m.right) ? Math.max(0, m.right) : 0,
+        bottom: typeof m.bottom === 'number' && Number.isFinite(m.bottom) ? Math.max(0, m.bottom) : 0,
+        left: typeof m.left === 'number' && Number.isFinite(m.left) ? Math.max(0, m.left) : 0,
+      };
+    }
+    if (rawLayout.marginMode === 'printer' || rawLayout.marginMode === 'custom') {
+      sanitizedLayout.marginMode = rawLayout.marginMode;
+    } else {
+      delete sanitizedLayout.marginMode;
+    }
+    if (Array.isArray(rawLayout.rulerGuides)) {
+      sanitizedLayout.rulerGuides = sanitizeRulerGuides(rawLayout.rulerGuides);
+    }
     const numberingOverlays = Array.isArray(source.numberingOverlays)
       ? source.numberingOverlays
           .filter((item): item is PageOverlayNumbering =>
@@ -1313,7 +1431,7 @@ export function sanitizeSettingsPresetList(raw: unknown): SettingsPreset[] {
       shortcut: sanitizeSettingsShortcut(source.shortcut),
       createdAt: stamp(source.createdAt),
       updatedAt: stamp(source.updatedAt),
-      layout: section<LayoutSettings>(source.layout),
+      layout: sanitizedLayout,
       effects: section<EffectsSettings>(source.effects),
       watermark: section<WatermarkSettings>(source.watermark),
       pageNumbering: section<PageNumberSettings>(source.pageNumbering),
@@ -1658,5 +1776,44 @@ export interface LithoWriteFileEntry {
 export interface LithoWriteFilesResult {
   folderPath: string;
   writtenFiles: string[];
+}
+
+function normalizePrinterKey(printerName: string | undefined | null): string {
+  return sanitizeDriverText(printerName).toLowerCase();
+}
+
+export function isPrinterDuplexBackInverted(
+  printerName: string | undefined | null,
+  settings?: Pick<AppSettings, 'duplexInvertBackPrinters'> | null
+): boolean {
+  const key = normalizePrinterKey(printerName);
+  if (!key || !settings?.duplexInvertBackPrinters?.length) return false;
+  return settings.duplexInvertBackPrinters.some((entry) => normalizePrinterKey(entry) === key);
+}
+
+export function isPrinterSoftwareDuplexEnabled(
+  printerName: string | undefined | null,
+  settings?: Pick<AppSettings, 'softwareDuplexPrinters'> | null
+): boolean {
+  const key = normalizePrinterKey(printerName);
+  if (!key || !settings?.softwareDuplexPrinters?.length) return false;
+  return settings.softwareDuplexPrinters.some((entry) => normalizePrinterKey(entry) === key);
+}
+
+export function togglePrinterNameInList(
+  list: readonly string[] | undefined,
+  printerName: string | undefined | null,
+  enabled?: boolean
+): string[] {
+  const cleaned = sanitizeDriverText(printerName).slice(0, 260);
+  if (!cleaned) return [...(list ?? [])];
+  const targetKey = cleaned.toLowerCase();
+  const exists = (list ?? []).some((item) => normalizePrinterKey(item) === targetKey);
+  const shouldEnable = typeof enabled === 'boolean' ? enabled : !exists;
+  const filtered = (list ?? []).filter((item) => normalizePrinterKey(item) !== targetKey);
+  if (shouldEnable) {
+    filtered.push(cleaned);
+  }
+  return filtered;
 }
 

@@ -39,6 +39,8 @@ import {
 } from '../engine/paperSizeRecommendation';
 import {
   STANDARD_PAPER_SIZES,
+  isPrinterDuplexBackInverted,
+  isPrinterSoftwareDuplexEnabled,
   type DuplexMode,
   type PageOrientation,
   type PaperSizeId,
@@ -80,6 +82,8 @@ export const QuickBar: React.FC = () => {
     openPspProjectFile,
     updateSettings,
     setModalState,
+    togglePrinterDuplexInvertBack,
+    togglePrinterSoftwareDuplex,
   } = useAppStore();
 
   const pspInputRef = useRef<HTMLInputElement>(null);
@@ -539,8 +543,42 @@ export const QuickBar: React.FC = () => {
           </div>
         ) : (
           <>
-            {/* Left Printer Controls: Device, Hardware Gear, Print Now, Quick Print, Copies, Collate, Tray, Paper Size, Orientation, Duplex */}
+            {/* Left Printer Controls: Print Now, Quick Print, Device + Hardware Gear, Copies, Collate, Tray, Paper Size, Orientation, Duplex */}
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              {/* PrintNow (Full Print Modal) — before Printer selector */}
+              <button
+                type="button"
+                data-full-print-dialog
+                onClick={() => setModalState('print', true)}
+                title={
+                  isFa
+                    ? 'پنجره چاپ با پیش‌نمایش و تنظیمات کامل پرینتر (Ctrl+Shift+P)'
+                    : 'Open Full Print Dialog (Ctrl+Shift+P)'
+                }
+                className="flex h-7 items-center gap-1 rounded-md border border-sky-500/30 bg-sky-50 px-2.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-600/20 dark:text-sky-200 dark:hover:bg-sky-600/30 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <Printer className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                <span>{tr.quickBar.printNow}</span>
+              </button>
+
+              {/* Quick Print — before Printer selector */}
+              <button
+                type="button"
+                data-quick-print
+                disabled={isExportingPdf || !currentPrinter || pages.length === 0}
+                onClick={() => void silentPrintNow()}
+                aria-label={isFa ? 'ارسال مستقیم چاپ فوری' : 'Direct Quick Print'}
+                title={
+                  isFa
+                    ? 'چاپ سریع و مستقیم با تنظیمات سخت‌افزاری فعلی (Ctrl+P)'
+                    : 'Send directly to printer with active hardware settings (Ctrl+P)'
+                }
+                className="flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
+              >
+                <Zap className="h-3.5 w-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                <span>{isFa ? 'Quick Print' : 'Quick Print'}</span>
+              </button>
+
               {/* Printer selector + Hardware gear popover */}
               <div
                 ref={hardwarePopoverRef}
@@ -911,14 +949,59 @@ export const QuickBar: React.FC = () => {
                           )}
                         </div>
 
+                        <div className="space-y-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2 text-[11px] dark:border-indigo-500/35 dark:bg-indigo-950/30">
+                          <label className="flex items-center gap-1.5 cursor-pointer text-slate-800 dark:text-slate-200">
+                            <input
+                              type="checkbox"
+                              checked={isPrinterDuplexBackInverted(currentPrinter.name, settings)}
+                              onChange={(e) =>
+                                togglePrinterDuplexInvertBack(currentPrinter.name, e.target.checked)
+                              }
+                              className="accent-indigo-600"
+                            />
+                            <span>
+                              {isFa
+                                ? 'چرخاندن ۱۸۰ درجه پشت برگه (رفع چاپ سروته)'
+                                : 'Rotate back side 180° (fix upside-down backs)'}
+                            </span>
+                          </label>
+                          <label className="flex items-center gap-1.5 cursor-pointer text-slate-800 dark:text-slate-200">
+                            <input
+                              type="checkbox"
+                              checked={isPrinterSoftwareDuplexEnabled(currentPrinter.name, settings)}
+                              onChange={(e) =>
+                                togglePrinterSoftwareDuplex(currentPrinter.name, e.target.checked)
+                              }
+                              className="accent-indigo-600"
+                            />
+                            <span>
+                              {isFa
+                                ? 'کنترل پشت و رو توسط نرم‌افزار (دو مرحله‌ای)'
+                                : 'Software-controlled duplex (2-pass)'}
+                            </span>
+                          </label>
+                        </div>
+
                         <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
-                          <button
-                            type="button"
-                            onClick={() => void openPrinterPreferences(currentPrinter.name)}
-                            className="rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-600/15 dark:text-emerald-300 dark:hover:bg-emerald-600/25 whitespace-nowrap cursor-pointer"
-                          >
-                            {isFa ? 'تنظیمات کامل درایور ویندوز' : 'Windows Driver UI'}
-                          </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void openPrinterPreferences(currentPrinter.name)}
+                              className="rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-600/15 dark:text-emerald-300 dark:hover:bg-emerald-600/25 whitespace-nowrap cursor-pointer"
+                            >
+                              {isFa ? 'درایور ویندوز' : 'Driver UI'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowHardwarePopover(false);
+                                setModalState('printerSettings', true);
+                              }}
+                              className="rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/20 dark:text-indigo-200 whitespace-nowrap cursor-pointer"
+                            >
+                              {isFa ? 'تنظیمات پرینترها' : 'Printer Settings'}
+                            </button>
+                          </div>
                           <button
                             type="button"
                             disabled={isExportingPdf || pages.length === 0}
@@ -937,40 +1020,6 @@ export const QuickBar: React.FC = () => {
                   </div>
                 )}
               </div>
-
-              {/* PrintNow (Full Print Modal) — right next to Printer selector */}
-              <button
-                type="button"
-                data-full-print-dialog
-                onClick={() => setModalState('print', true)}
-                title={
-                  isFa
-                    ? 'پنجره چاپ با پیش‌نمایش و تنظیمات کامل پرینتر (Ctrl+Shift+P)'
-                    : 'Open Full Print Dialog (Ctrl+Shift+P)'
-                }
-                className="flex h-7 items-center gap-1 rounded-md border border-sky-500/30 bg-sky-50 px-2.5 text-[11px] font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-600/20 dark:text-sky-200 dark:hover:bg-sky-600/30 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                <Printer className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-                <span>{tr.quickBar.printNow}</span>
-              </button>
-
-              {/* Quick Print — right next to Printer selector */}
-              <button
-                type="button"
-                data-quick-print
-                disabled={isExportingPdf || !currentPrinter || pages.length === 0}
-                onClick={() => void silentPrintNow()}
-                aria-label={isFa ? 'ارسال مستقیم چاپ فوری' : 'Direct Quick Print'}
-                title={
-                  isFa
-                    ? 'چاپ سریع و مستقیم با تنظیمات سخت‌افزاری فعلی (Ctrl+P)'
-                    : 'Send directly to printer with active hardware settings (Ctrl+P)'
-                }
-                className="flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-not-allowed transition-colors"
-              >
-                <Zap className="h-3.5 w-3.5 text-amber-500 shrink-0" aria-hidden="true" />
-                <span>{isFa ? 'Quick Print' : 'Quick Print'}</span>
-              </button>
 
               {/* Quick Print Copies */}
               <div
@@ -1183,8 +1232,27 @@ export const QuickBar: React.FC = () => {
               </div>
             </div>
 
-            {/* Right Printer Execution Control: Counter ($) */}
+            {/* Right Printer Execution Control: Printer Settings & Counter ($) */}
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                data-printer-settings-trigger
+                type="button"
+                onClick={() => setModalState('printerSettings', true)}
+                title={isFa ? 'تنظیمات پرینترها (پشت و رو / سروته)' : 'Printer Settings (Duplex & Software Control)'}
+                aria-label={isFa ? 'تنظیمات پرینترها' : 'Printer Settings'}
+                className={`relative flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  currentPrinter &&
+                  (isPrinterDuplexBackInverted(currentPrinter.name, settings) ||
+                    isPrinterSoftwareDuplexEnabled(currentPrinter.name, settings))
+                    ? 'border-indigo-400 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/50 dark:bg-indigo-500/20 dark:text-indigo-200'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden md:inline">
+                  {isFa ? 'تنظیمات پرینترها' : 'Printer Settings'}
+                </span>
+              </button>
               <button
                 data-counter-trigger
                 type="button"

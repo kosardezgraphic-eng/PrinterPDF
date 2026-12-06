@@ -31,6 +31,7 @@ import type {
   PrinterProfileSettings,
   PrintJobRequest,
   PspProjectFile,
+  SerializedSourceDocument,
   SettingsPreset,
   ShadowBalanceSettings,
   SourceDocument,
@@ -59,7 +60,14 @@ import {
   setCrispPreviewCacheLimit,
   setCrispPreviewEnabled,
 } from '../engine/vectorPreviewBridge';
-import { sanitizeEraseColor, sanitizeEraseShapes, type EraseShape } from '@shared/models';
+import {
+  base64ToUint8Array,
+  sanitizeEraseColor,
+  sanitizeEraseShapes,
+  sanitizeRulerGuides,
+  uint8ArrayToBase64,
+  type EraseShape,
+} from '@shared/models';
 import { commitEraseShape } from '../engine/imageErase';
 import { DEFAULT_POSTER_SETTINGS } from '../engine/posterTiling';
 import { sanitizeSequence } from '../engine/numberingSequence';
@@ -97,9 +105,12 @@ import {
   SHEET_DEFAULT_PRESET_ID,
   SHEET_DEFAULT_PRESET_SHORTCUT,
   STANDARD_PAPER_SIZES,
+  isPrinterDuplexBackInverted,
+  isPrinterSoftwareDuplexEnabled,
   sanitizePrinterInfo,
   sanitizeSettingsPresetList,
   sanitizeSettingsShortcut,
+  togglePrinterNameInList,
 } from '@shared/models';
 import {
   imageDropPlacement,
@@ -492,6 +503,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoSaveIntervalSec: 30,
   autoSelectPrinterByPaperAndColor: true,
   autoDeskewOnImport: false,
+  duplexInvertBackPrinters: [],
+  softwareDuplexPrinters: [],
   // Vector pages are re-rendered at the size they are shown — the only way a hairline stays a hairline.
   // The cost is bounded by the cache limit and the render queue, not by how big the file is.
   previewFidelity: 'crisp',
@@ -529,6 +542,24 @@ export interface PrintProgressState {
   spoolerJobId?: number;
   errorMessage?: string;
   retryRequest?: PrintJobRequest;
+}
+
+export interface PendingSoftwareDuplexPass2 {
+  request: PrintJobRequest;
+  targetPages: PageItem[];
+  documents: SourceDocument[];
+  layout: LayoutSettings;
+  effects: EffectsSettings;
+  watermark: WatermarkSettings;
+  pageNumbering: PageNumberSettings;
+  overlays: PageOverlay[];
+  allPages: PageItem[];
+  userName: string;
+  effectiveDuplex: DuplexMode;
+  invertDuplexBackSides: boolean;
+  reverseBackOrder: boolean;
+  frontSheetCount: number;
+  backSheetCount: number;
 }
 
 interface AppState {
@@ -670,11 +701,13 @@ interface AppState {
   showShortcutsModal: boolean;
   showSaveAsModal: boolean;
   showCustomizeMenusModal: boolean;
+  showPrinterSettingsModal: boolean;
   ribbonMenuConfig: RibbonMenuConfig;
   lastCustomMarginsMm: MarginsMm | null;
   quickPrintCopies: number;
   quickPrintCollate: boolean;
   pendingDuplexPrint: PrintJobRequest | null;
+  pendingSoftwareDuplexPass2: PendingSoftwareDuplexPass2 | null;
   printProgress: PrintProgressState | null;
 
   // Undo/Redo metadata
@@ -881,6 +914,10 @@ interface AppState {
   setDefaultPrinter: (printerName: string) => Promise<void>;
   openPrinterPreferences: (printerName: string) => Promise<void>;
   submitPrintJob: (request: PrintJobRequest) => Promise<void>;
+  togglePrinterDuplexInvertBack: (printerName: string, enabled?: boolean) => void;
+  togglePrinterSoftwareDuplex: (printerName: string, enabled?: boolean) => void;
+  continueSoftwareDuplexPass2: (options?: { reverseBackOrder?: boolean; invertDuplexBack?: boolean }) => Promise<void>;
+  cancelSoftwareDuplexPass2: () => void;
   setQuickPrintCopies: (copies: number) => void;
   setQuickPrintCollate: (collate: boolean) => void;
   silentPrintNow: () => Promise<void>;
@@ -1001,7 +1038,8 @@ interface AppState {
       | 'tour'
       | 'shortcuts'
       | 'saveAs'
-      | 'customizeMenus',
+      | 'customizeMenus'
+      | 'printerSettings',
     open: boolean
   ) => void;
   setRibbonMenuConfig: (next: RibbonMenuConfig) => void;
@@ -1253,6 +1291,9 @@ export const useAppStore = create<AppState>((set, get) => {
     const state = get();
     const clonedLayout = structuredClone(state.layout);
     delete clonedLayout.cellOverrides;
+    clonedLayout.marginsMm = structuredClone(state.layout.marginsMm);
+    clonedLayout.marginMode = state.layout.marginMode;
+    clonedLayout.rulerGuides = sanitizeRulerGuides(state.layout.rulerGuides ?? []);
     return {
       layout: clonedLayout,
       effects: structuredClone(state.effects),
@@ -1462,11 +1503,13 @@ export const useAppStore = create<AppState>((set, get) => {
     showShortcutsModal: false,
     showSaveAsModal: false,
     showCustomizeMenusModal: false,
+    showPrinterSettingsModal: false,
     ribbonMenuConfig: loadStoredRibbonMenuConfig(),
     lastCustomMarginsMm: null,
     quickPrintCopies: 1,
     quickPrintCollate: true,
     pendingDuplexPrint: null,
+    pendingSoftwareDuplexPass2: null,
     printProgress: null,
 
     settingsPresets: [],
@@ -5329,7 +5372,12 @@ export const useAppStore = create<AppState>((set, get) => {
       const restorable: Partial<AppSettings> = {};
       for (const [key, value] of Object.entries(storedSettings ?? {})) {
         const name = key as keyof AppSettings;
-        if (live[name] === DEFAULT_SETTINGS[name]) (restorable as Record<string, unknown>)[name] = value;
+        const liveValue = live[name];
+        const defValue = DEFAULT_SETTINGS[name];
+        const untouched = Array.isArray(defValue)
+          ? Array.isArray(liveValue) && liveValue.length === defValue.length
+          : liveValue === defValue;
+        if (untouched) (restorable as Record<string, unknown>)[name] = value;
       }
       // The bridge already sanitises, and so does this: a profile file is the one piece of persisted data
       // the operator is expected to hand-edit (it is a list of names and settings), so the shape is not
@@ -5438,6 +5486,10 @@ export const useAppStore = create<AppState>((set, get) => {
           ...defaultLayout,
           ...presetLayout,
           marginsMm: { ...defaultLayout.marginsMm, ...(presetLayout.marginsMm ?? {}) },
+          marginMode:
+            presetLayout.marginMode ??
+            (presetLayout.marginsMm ? 'custom' : defaultLayout.marginMode),
+          rulerGuides: sanitizeRulerGuides(presetLayout.rulerGuides),
           booklet: defaultLayout.booklet
             ? { ...defaultLayout.booklet, ...(presetLayout.booklet ?? {}) }
             : presetLayout.booklet,
@@ -5713,6 +5765,50 @@ export const useAppStore = create<AppState>((set, get) => {
     savePspProject: (customFileName?: string) => {
       if(get().textEdit)get().finishTextEdit();
       const state = get();
+      const serializedDocs: SerializedSourceDocument[] = state.documents.map((doc) => {
+        const { rawBytes, preDeskewRawBytes, ...rest } = doc;
+        const rawBytesBase64 =
+          rawBytes && rawBytes.byteLength > 0 ? uint8ArrayToBase64(rawBytes) : undefined;
+        const preDeskewRawBytesBase64 =
+          preDeskewRawBytes && preDeskewRawBytes.byteLength > 0
+            ? uint8ArrayToBase64(preDeskewRawBytes)
+            : undefined;
+        return {
+          ...rest,
+          ...(rawBytesBase64 ? { rawBytesBase64 } : {}),
+          ...(preDeskewRawBytesBase64 ? { preDeskewRawBytesBase64 } : {}),
+        };
+      });
+      const serializedDocMap = new Map(serializedDocs.map((d) => [d.id, d]));
+      const embeddedPages: PageItem[] = state.pages.map((p) => {
+        const ownerDoc = serializedDocMap.get(p.documentId);
+        const embeddedImageDataUrl =
+          ownerDoc?.fileType === 'image' && ownerDoc.rawBytesBase64
+            ? `data:${ownerDoc.mimeType || 'image/png'};base64,${ownerDoc.rawBytesBase64}`
+            : undefined;
+        const nextThumb =
+          p.thumbnailDataUrl && !p.thumbnailDataUrl.startsWith('blob:')
+            ? p.thumbnailDataUrl
+            : embeddedImageDataUrl;
+        let nextOverrides = p.overrides;
+        if (
+          p.overrides?.perspectiveSource?.thumbnailDataUrl?.startsWith('blob:')
+        ) {
+          nextOverrides = {
+            ...p.overrides,
+            perspectiveSource: {
+              ...p.overrides.perspectiveSource,
+              thumbnailDataUrl: embeddedImageDataUrl,
+            },
+          };
+        }
+        return {
+          ...p,
+          ...(nextThumb ? { thumbnailDataUrl: nextThumb } : { thumbnailDataUrl: undefined }),
+          ...(nextOverrides !== p.overrides ? { overrides: nextOverrides } : {}),
+        };
+      });
+
       const project: PspProjectFile = {
         version: '1.0.0',
         savedAt: new Date().toISOString(),
@@ -5722,8 +5818,8 @@ export const useAppStore = create<AppState>((set, get) => {
         watermark: state.watermark,
         pageNumbering: state.pageNumbering,
         overlays: state.overlays,
-        documents: state.documents.map(({ rawBytes: _r, ...rest }) => rest),
-        pages: state.pages,
+        documents: serializedDocs,
+        pages: embeddedPages,
         bookmarks: state.bookmarks,
       };
       void ipcBridge.saveAutoSaveSession(project);
@@ -5750,15 +5846,86 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     openPspProjectFile: async (file) => {
+      const decodeRawField = (base64Value: unknown, legacyValue: unknown): Uint8Array | undefined => {
+        if (typeof base64Value === 'string' && base64Value.length > 0) {
+          const decoded = base64ToUint8Array(base64Value);
+          if (decoded) return decoded;
+        }
+        if (legacyValue instanceof Uint8Array) return legacyValue;
+        if (Array.isArray(legacyValue)) return new Uint8Array(legacyValue);
+        if (legacyValue && typeof legacyValue === 'object') {
+          const record = legacyValue as Record<string, unknown>;
+          const keys = Object.keys(record)
+            .map((k) => Number(k))
+            .filter((k) => Number.isInteger(k) && k >= 0)
+            .sort((a, b) => a - b);
+          if (keys.length > 0) {
+            const arr = new Uint8Array(keys.length);
+            for (let idx = 0; idx < keys.length; idx++) {
+              arr[idx] = Number(record[String(keys[idx])]) & 0xff;
+            }
+            return arr;
+          }
+        }
+        return undefined;
+      };
+
       try {
         const text = await file.text();
         const parsed = JSON.parse(text) as PspProjectFile;
         if (!parsed.pages || !parsed.layout) {
           throw new Error('INVALID_PSP');
         }
+        clearCrispPreviewCache();
+        const restoredDocuments: SourceDocument[] = Array.isArray(parsed.documents)
+          ? parsed.documents.map((rawDoc) => {
+              const docObj = rawDoc as SerializedSourceDocument & {
+                rawBytes?: unknown;
+                preDeskewRawBytes?: unknown;
+              };
+              const {
+                rawBytesBase64,
+                preDeskewRawBytesBase64,
+                rawBytes: legacyRaw,
+                preDeskewRawBytes: legacyPre,
+                ...rest
+              } = docObj;
+              const rawBytes = decodeRawField(rawBytesBase64, legacyRaw);
+              const preDeskewRawBytes = decodeRawField(preDeskewRawBytesBase64, legacyPre);
+              return {
+                ...rest,
+                ...(rawBytes ? { rawBytes } : {}),
+                ...(preDeskewRawBytes ? { preDeskewRawBytes } : {}),
+              };
+            })
+          : [];
+        const docById = new Map(restoredDocuments.map((d) => [d.id, d]));
+        const restoredPages: PageItem[] = parsed.pages.map((p) => {
+          const ownerDoc = docById.get(p.documentId);
+          let thumbnailDataUrl = p.thumbnailDataUrl;
+          if ((!thumbnailDataUrl || thumbnailDataUrl.startsWith('blob:')) && ownerDoc?.fileType === 'image' && ownerDoc.rawBytes?.byteLength) {
+            thumbnailDataUrl = `data:${ownerDoc.mimeType || 'image/png'};base64,${uint8ArrayToBase64(ownerDoc.rawBytes)}`;
+          } else if (thumbnailDataUrl?.startsWith('blob:')) {
+            thumbnailDataUrl = undefined;
+          }
+          if (thumbnailDataUrl) {
+            globalThumbnailCache.set(p.id, thumbnailDataUrl);
+          }
+          return {
+            ...p,
+            ...(thumbnailDataUrl ? { thumbnailDataUrl } : { thumbnailDataUrl: undefined }),
+          };
+        });
+
         const previousMarginKey = marginKey(get());
         set((state) => {
-          const loadedLayout = { ...parsed.layout, marginMode: parsed.layout.marginMode ?? 'custom' };
+          const loadedLayout: LayoutSettings = {
+            ...parsed.layout,
+            marginMode: parsed.layout.marginMode ?? 'custom',
+            ...(Array.isArray(parsed.layout.rulerGuides)
+              ? { rulerGuides: sanitizeRulerGuides(parsed.layout.rulerGuides) }
+              : {}),
+          };
           return {
             layout: loadedLayout,
             printers: syncPrintersDuplex(state.printers, loadedLayout.duplexMode),
@@ -5781,13 +5948,14 @@ export const useAppStore = create<AppState>((set, get) => {
                 : overlay)
               : [],
             selectedOverlayId: null, selectedOverlayIds: [], textEdit: null, activePageId: null, eraseTool: 'off', erasePending: null,
-            documents: parsed.documents as SourceDocument[],
-            pages: parsed.pages,
+            documents: restoredDocuments,
+            pages: restoredPages,
             bookmarks: parsed.bookmarks ?? [],
             activeSheetIndex: 0,
           };
         });
         if (get().layout.marginMode === 'printer' && marginKey(get()) === previousMarginKey) refreshPrinterMargins();
+        syncCrispPreview();
         get().addToast({
           type: 'success',
           title:
@@ -6194,28 +6362,63 @@ export const useAppStore = create<AppState>((set, get) => {
         mirrorPrint: effectiveMirrorPrint,
       };
 
-      const runId = ++printRunSequence;
-      activePrintRunId = runId;
-      activeSpoolerJob = null;
       const rawEstimatedSheets = computeImpositionSheets(targetPages, printLayout);
       const effectiveEstimatedDuplex = printLayout.booklet?.enabled
         ? printLayout.booklet.duplexMode
         : printLayout.poster?.enabled
           ? 'none'
           : printLayout.duplexMode;
-      const estimatedSheets = Math.max(
-        1,
-        stripTrailingEmptyDuplexSides(rawEstimatedSheets, effectiveEstimatedDuplex).length
+      const strippedEstimatedSheets = stripTrailingEmptyDuplexSides(
+        rawEstimatedSheets,
+        effectiveEstimatedDuplex
       );
+      const hasBackSides = strippedEstimatedSheets.some((s) => s.side === 'back');
+      const invertDuplexBackSides =
+        request.invertDuplexBack ?? isPrinterDuplexBackInverted(printerName, state.settings);
+      const wantsSoftwareTwoPass = Boolean(
+        (request.softwareDuplex ??
+          (printLayout.manualDuplex || isPrinterSoftwareDuplexEnabled(printerName, state.settings))) &&
+          effectiveEstimatedDuplex !== 'none' &&
+          finalRequest.oddEvenFilter === 'all'
+      );
+      const useSoftwareTwoPass = wantsSoftwareTwoPass && hasBackSides;
+      const frontSheetCount = strippedEstimatedSheets.filter((s) => s.side === 'front').length;
+      const backSheetCount = strippedEstimatedSheets.filter((s) => s.side === 'back').length;
+
+      const estimatedSheets = useSoftwareTwoPass
+        ? Math.max(1, frontSheetCount)
+        : Math.max(1, strippedEstimatedSheets.length);
+
+      const effectiveSpoolerRequest: PrintJobRequest =
+        useSoftwareTwoPass || (wantsSoftwareTwoPass && !hasBackSides)
+          ? {
+              ...finalRequest,
+              duplexMode: 'none',
+              invertDuplexBack: invertDuplexBackSides,
+              softwareDuplex: wantsSoftwareTwoPass,
+              jobTitle: useSoftwareTwoPass
+                ? `${finalRequest.jobTitle || 'PrintStudio Document'} (${isFa ? 'مرحله ۱ - رو' : 'Pass 1 - Fronts'})`
+                : finalRequest.jobTitle,
+            }
+          : {
+              ...finalRequest,
+              invertDuplexBack: invertDuplexBackSides,
+              softwareDuplex: wantsSoftwareTwoPass,
+            };
+
+      const runId = ++printRunSequence;
+      activePrintRunId = runId;
+      activeSpoolerJob = null;
 
       set({
         isExportingPdf: true,
         exportProgress: 8,
         showPrintModal: false,
         pendingDuplexPrint: null,
+        pendingSoftwareDuplexPass2: null,
         printProgress: {
           active: true,
-          jobTitle: finalRequest.jobTitle || 'PrintStudio Document',
+          jobTitle: effectiveSpoolerRequest.jobTitle || 'PrintStudio Document',
           printerName,
           stage: 'preparing',
           percent: 8,
@@ -6245,6 +6448,8 @@ export const useAppStore = create<AppState>((set, get) => {
           overlays: state.overlays,
           allPages: state.pages,
           userName: state.settings.userName,
+          invertDuplexBackSides: useSoftwareTwoPass ? false : invertDuplexBackSides,
+          sideFilter: useSoftwareTwoPass ? 'front' : 'all',
           onProgress: (percent) => {
             if (canceledPrintRuns.has(runId)) return;
             const nextPct = Math.max(10, Math.round(percent * 0.5));
@@ -6298,7 +6503,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
         const sheetPngs = await renderPdfToSheetPngs(
           imposedPdfBytes,
-          finalRequest.dpi,
+          effectiveSpoolerRequest.dpi,
           (rendered, total) => {
             if (activePrintRunId !== runId || canceledPrintRuns.has(runId)) return;
             const nextPct = 55 + Math.round((rendered / Math.max(1, total)) * 32);
@@ -6340,7 +6545,7 @@ export const useAppStore = create<AppState>((set, get) => {
         }));
 
         const job = await ipcBridge.submitPrintJob(
-          finalRequest,
+          effectiveSpoolerRequest,
           totalSheetSides,
           imposedPdfBytes,
           sheetPngs
@@ -6359,40 +6564,75 @@ export const useAppStore = create<AppState>((set, get) => {
           ? refreshedJobs
           : [job, ...refreshedJobs];
 
-        ipcBridge.reportTaskProgress({ active: true, percent: 100, mode: 'normal' });
-        set((s) => ({
-          spoolerJobs: mergedJobs,
-          showPrintModal: false,
-          printProgress:
-            activePrintRunId === runId && s.printProgress
-              ? {
-                  ...s.printProgress,
-                  stage: 'completed',
-                  percent: 100,
-                  currentSheet: totalSheetSides,
-                  totalSheets: totalSheetSides,
-                  spoolerJobId: job.jobId,
-                }
-              : s.printProgress,
-        }));
+        if (useSoftwareTwoPass) {
+          ipcBridge.reportTaskProgress({ active: false, percent: 0 });
+          set({
+            spoolerJobs: mergedJobs,
+            showPrintModal: false,
+            printProgress: null,
+            pendingSoftwareDuplexPass2: {
+              request: finalRequest,
+              targetPages: targetPages.map((p) => ({ ...p, selectedForPrint: true })),
+              documents: state.documents,
+              layout: printLayout,
+              effects: state.effects,
+              watermark: state.watermark,
+              pageNumbering: state.pageNumbering,
+              overlays: state.overlays,
+              allPages: state.pages,
+              userName: state.settings.userName,
+              effectiveDuplex: effectiveEstimatedDuplex,
+              invertDuplexBackSides,
+              reverseBackOrder: true,
+              frontSheetCount: Math.max(1, frontSheetCount),
+              backSheetCount: Math.max(1, backSheetCount),
+            },
+          });
+          state.addToast({
+            type: 'info',
+            title: isFa
+              ? 'مرحله ۱ (چاپ رو) ارسال شد'
+              : 'Pass 1 (front sides) sent to printer',
+            message: isFa
+              ? 'پس از خروج برگه‌ها، دسته‌کاغذ را برگردانید و چاپ پشت برگه را تایید کنید.'
+              : 'Flip the printed stack and confirm Pass 2 to print back sides.',
+          });
+        } else {
+          ipcBridge.reportTaskProgress({ active: true, percent: 100, mode: 'normal' });
+          set((s) => ({
+            spoolerJobs: mergedJobs,
+            showPrintModal: false,
+            printProgress:
+              activePrintRunId === runId && s.printProgress
+                ? {
+                    ...s.printProgress,
+                    stage: 'completed',
+                    percent: 100,
+                    currentSheet: totalSheetSides,
+                    totalSheets: totalSheetSides,
+                    spoolerJobId: job.jobId,
+                  }
+                : s.printProgress,
+          }));
 
-        state.addToast({
-          type: 'success',
-          title: isFa
-            ? `کار چاپ #${job.jobId} به «${printerName}» ارسال شد`
-            : `Print job #${job.jobId} sent to "${printerName}"`,
-          message: isFa
-            ? `${totalSheetSides} شیت • ${finalRequest.copies} کپی • سینی: ${finalRequest.tray} • کاغذ: ${finalRequest.paperName || effectivePaperSize}`
-            : `${totalSheetSides} sheet(s) • ${finalRequest.copies} cop${finalRequest.copies === 1 ? 'y' : 'ies'} • Tray: ${finalRequest.tray}`,
-        });
+          state.addToast({
+            type: 'success',
+            title: isFa
+              ? `کار چاپ #${job.jobId} به «${printerName}» ارسال شد`
+              : `Print job #${job.jobId} sent to "${printerName}"`,
+            message: isFa
+              ? `${totalSheetSides} شیت • ${finalRequest.copies} کپی • سینی: ${finalRequest.tray} • کاغذ: ${finalRequest.paperName || effectivePaperSize}`
+              : `${totalSheetSides} sheet(s) • ${finalRequest.copies} cop${finalRequest.copies === 1 ? 'y' : 'ies'} • Tray: ${finalRequest.tray}`,
+          });
 
-        setTimeout(() => {
-          const cur = get().printProgress;
-          if (activePrintRunId === runId && cur?.stage === 'completed') {
-            ipcBridge.reportTaskProgress({ active: false, percent: 0 });
-            set({ printProgress: null });
-          }
-        }, 1800);
+          setTimeout(() => {
+            const cur = get().printProgress;
+            if (activePrintRunId === runId && cur?.stage === 'completed') {
+              ipcBridge.reportTaskProgress({ active: false, percent: 0 });
+              set({ printProgress: null });
+            }
+          }, 1800);
+        }
       } catch (error) {
         const wasCanceled =
           canceledPrintRuns.has(runId) ||
@@ -6433,6 +6673,265 @@ export const useAppStore = create<AppState>((set, get) => {
         }
         set({ isExportingPdf: false, exportProgress: 0 });
       }
+    },
+
+    togglePrinterDuplexInvertBack: (printerName, enabled) => {
+      const cleaned = printerName?.trim();
+      if (!cleaned) return;
+      const nextList = togglePrinterNameInList(
+        get().settings.duplexInvertBackPrinters,
+        cleaned,
+        enabled
+      );
+      get().updateSettings({ duplexInvertBackPrinters: nextList });
+      const activeInvert = isPrinterDuplexBackInverted(cleaned, { duplexInvertBackPrinters: nextList });
+      set((s) => ({
+        ...(s.pendingDuplexPrint && s.pendingDuplexPrint.printerName.toLowerCase() === cleaned.toLowerCase()
+          ? { pendingDuplexPrint: { ...s.pendingDuplexPrint, invertDuplexBack: activeInvert } }
+          : {}),
+        ...(s.pendingSoftwareDuplexPass2 && s.pendingSoftwareDuplexPass2.request.printerName.toLowerCase() === cleaned.toLowerCase()
+          ? { pendingSoftwareDuplexPass2: { ...s.pendingSoftwareDuplexPass2, invertDuplexBackSides: activeInvert } }
+          : {}),
+      }));
+    },
+
+    togglePrinterSoftwareDuplex: (printerName, enabled) => {
+      const cleaned = printerName?.trim();
+      if (!cleaned) return;
+      const nextList = togglePrinterNameInList(
+        get().settings.softwareDuplexPrinters,
+        cleaned,
+        enabled
+      );
+      get().updateSettings({ softwareDuplexPrinters: nextList });
+      const activeSoftware = isPrinterSoftwareDuplexEnabled(cleaned, { softwareDuplexPrinters: nextList });
+      set((s) => ({
+        ...(s.pendingDuplexPrint && s.pendingDuplexPrint.printerName.toLowerCase() === cleaned.toLowerCase()
+          ? { pendingDuplexPrint: { ...s.pendingDuplexPrint, softwareDuplex: activeSoftware } }
+          : {}),
+      }));
+    },
+
+    continueSoftwareDuplexPass2: async (options) => {
+      const pending = get().pendingSoftwareDuplexPass2;
+      if (!pending) return;
+      const state = get();
+      const isFa = state.settings.language === 'fa';
+      const printerName = pending.request.printerName;
+      const useInvert = options?.invertDuplexBack ?? pending.invertDuplexBackSides;
+      const useReverse = options?.reverseBackOrder ?? pending.reverseBackOrder;
+      const pass2Request: PrintJobRequest = {
+        ...pending.request,
+        duplexMode: 'none',
+        invertDuplexBack: useInvert,
+        softwareDuplex: true,
+        jobTitle: `${pending.request.jobTitle || 'PrintStudio Document'} (${isFa ? 'مرحله ۲ - پشت' : 'Pass 2 - Backs'})`,
+      };
+
+      const runId = ++printRunSequence;
+      activePrintRunId = runId;
+      activeSpoolerJob = null;
+
+      set({
+        pendingSoftwareDuplexPass2: null,
+        isExportingPdf: true,
+        exportProgress: 10,
+        printProgress: {
+          active: true,
+          jobTitle: pass2Request.jobTitle,
+          printerName,
+          stage: 'preparing',
+          percent: 10,
+          currentSheet: 0,
+          totalSheets: Math.max(1, pending.backSheetCount),
+          retryRequest: pass2Request,
+        },
+      });
+      ipcBridge.reportTaskProgress({ active: true, percent: 10, mode: 'normal' });
+
+      const ensureNotCanceled = () => {
+        if (canceledPrintRuns.has(runId)) {
+          throw new Error('PRINT_CANCELED');
+        }
+      };
+
+      try {
+        ensureNotCanceled();
+        const { exportImposedPdf, renderPdfToSheetPngs } = await import('../engine/pdfService');
+        const imposedPdfBytes = await exportImposedPdf({
+          documents: pending.documents,
+          pages: pending.targetPages,
+          layout: pending.layout,
+          effects: pending.effects,
+          watermark: pending.watermark,
+          pageNumbering: pending.pageNumbering,
+          overlays: pending.overlays,
+          allPages: pending.allPages,
+          userName: pending.userName,
+          invertDuplexBackSides: useInvert,
+          sideFilter: 'back',
+          reverseSheetOrder: useReverse,
+          onProgress: (percent) => {
+            if (canceledPrintRuns.has(runId)) return;
+            const nextPct = Math.max(10, Math.round(percent * 0.5));
+            ipcBridge.reportTaskProgress({ active: true, percent: nextPct, mode: 'normal' });
+            set((s) => ({
+              exportProgress: nextPct,
+              printProgress:
+                activePrintRunId === runId && s.printProgress
+                  ? { ...s.printProgress, stage: 'preparing', percent: nextPct }
+                  : s.printProgress,
+            }));
+          },
+        });
+        ensureNotCanceled();
+
+        ipcBridge.reportTaskProgress({ active: true, percent: 55, mode: 'normal' });
+        set((s) => ({
+          exportProgress: 55,
+          printProgress:
+            activePrintRunId === runId && s.printProgress
+              ? { ...s.printProgress, stage: 'rendering', percent: 55 }
+              : s.printProgress,
+        }));
+
+        const sheetPngs = await renderPdfToSheetPngs(
+          imposedPdfBytes,
+          pass2Request.dpi,
+          (rendered, total) => {
+            if (activePrintRunId !== runId || canceledPrintRuns.has(runId)) return;
+            const nextPct = 55 + Math.round((rendered / Math.max(1, total)) * 32);
+            ipcBridge.reportTaskProgress({ active: true, percent: nextPct, mode: 'normal' });
+            set((s) => ({
+              exportProgress: nextPct,
+              printProgress: s.printProgress
+                ? {
+                    ...s.printProgress,
+                    stage: 'rendering',
+                    percent: nextPct,
+                    currentSheet: rendered,
+                    totalSheets: total,
+                  }
+                : null,
+            }));
+          },
+          () => canceledPrintRuns.has(runId)
+        );
+        ensureNotCanceled();
+
+        const totalSheetSides = Math.max(1, sheetPngs.length || pending.backSheetCount);
+        ipcBridge.reportTaskProgress({ active: true, percent: 92, mode: 'normal' });
+        set((s) => ({
+          exportProgress: 92,
+          printProgress:
+            activePrintRunId === runId && s.printProgress
+              ? {
+                  ...s.printProgress,
+                  stage: 'sending',
+                  percent: 92,
+                  currentSheet: totalSheetSides,
+                  totalSheets: totalSheetSides,
+                }
+              : s.printProgress,
+        }));
+
+        const job = await ipcBridge.submitPrintJob(
+          pass2Request,
+          totalSheetSides,
+          imposedPdfBytes,
+          sheetPngs
+        );
+        activeSpoolerJob = { printerName, jobId: job.jobId };
+
+        if (canceledPrintRuns.has(runId)) {
+          await ipcBridge
+            .controlSpoolerJob(printerName, job.jobId, 'cancel')
+            .catch(() => undefined);
+          throw new Error('PRINT_CANCELED');
+        }
+
+        const refreshedJobs = await ipcBridge.listSpoolerJobs(printerName).catch(() => []);
+        const mergedJobs = refreshedJobs.some((j) => j.jobId === job.jobId)
+          ? refreshedJobs
+          : [job, ...refreshedJobs];
+
+        ipcBridge.reportTaskProgress({ active: true, percent: 100, mode: 'normal' });
+        set((s) => ({
+          spoolerJobs: mergedJobs,
+          printProgress:
+            activePrintRunId === runId && s.printProgress
+              ? {
+                  ...s.printProgress,
+                  stage: 'completed',
+                  percent: 100,
+                  currentSheet: totalSheetSides,
+                  totalSheets: totalSheetSides,
+                  spoolerJobId: job.jobId,
+                }
+              : s.printProgress,
+        }));
+
+        state.addToast({
+          type: 'success',
+          title: isFa
+            ? `مرحله ۲ (چاپ پشت) #${job.jobId} ارسال شد`
+            : `Pass 2 (back sides) #${job.jobId} sent to "${printerName}"`,
+          message: isFa
+            ? `${totalSheetSides} پشت برگه${useInvert ? ' • چرخش ۱۸۰° پشت فعال' : ''}`
+            : `${totalSheetSides} back side(s)${useInvert ? ' • 180° back flip enabled' : ''}`,
+        });
+
+        setTimeout(() => {
+          const cur = get().printProgress;
+          if (activePrintRunId === runId && cur?.stage === 'completed') {
+            ipcBridge.reportTaskProgress({ active: false, percent: 0 });
+            set({ printProgress: null });
+          }
+        }, 1800);
+      } catch (error) {
+        const wasCanceled =
+          canceledPrintRuns.has(runId) ||
+          (error instanceof Error && error.message === 'PRINT_CANCELED');
+        if (wasCanceled) {
+          ipcBridge.reportTaskProgress({ active: false, percent: 0 });
+          if (activePrintRunId === runId) {
+            set({ printProgress: null });
+          }
+        } else {
+          const message = error instanceof Error ? error.message : String(error);
+          ipcBridge.reportTaskProgress({
+            active: true,
+            percent: get().printProgress?.percent || 92,
+            mode: 'error',
+          });
+          set((s) => ({
+            printProgress:
+              activePrintRunId === runId && s.printProgress
+                ? {
+                    ...s.printProgress,
+                    stage: 'error',
+                    errorMessage: message,
+                    retryRequest: pass2Request,
+                  }
+                : s.printProgress,
+          }));
+          state.addToast({
+            type: 'error',
+            title: isFa ? 'ارسال مرحله ۲ چاپ ناموفق بود' : 'Pass 2 print submission failed',
+            message,
+          });
+        }
+      } finally {
+        canceledPrintRuns.delete(runId);
+        if (activePrintRunId === runId) {
+          activeSpoolerJob = null;
+        }
+        set({ isExportingPdf: false, exportProgress: 0 });
+      }
+    },
+
+    cancelSoftwareDuplexPass2: () => {
+      set({ pendingSoftwareDuplexPass2: null });
     },
 
     setQuickPrintCopies: (copies) => {
@@ -6519,6 +7018,8 @@ export const useAppStore = create<AppState>((set, get) => {
         fold: profile?.fold,
         borderless: profile?.borderless,
         mirrorPrint: Boolean(state.layout.mirrorPrint),
+        invertDuplexBack: isPrinterDuplexBackInverted(printerName, state.settings),
+        softwareDuplex: isPrinterSoftwareDuplexEnabled(printerName, state.settings),
       };
 
       const hasPages = state.pages.some((p) => p.selectedForPrint);
@@ -8079,6 +8580,10 @@ export const useAppStore = create<AppState>((set, get) => {
               overlays: plan.overlays,
               allPages: plan.allPages,
               userName: liveState.settings.userName,
+              invertDuplexBackSides: isPrinterDuplexBackInverted(
+                plan.request.printerName,
+                liveState.settings
+              ),
               onProgress: (pct) => {
                 if (canceledBatchJobIds.has(jobId) || batchRunPaused) return;
                 const mapped = 15 + Math.round(pct * 0.45);
@@ -8564,6 +9069,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (modal === 'shortcuts') set({ showShortcutsModal: open });
       if (modal === 'saveAs') set({ showSaveAsModal: open });
       if (modal === 'customizeMenus') set({ showCustomizeMenusModal: open });
+      if (modal === 'printerSettings') set({ showPrinterSettingsModal: open });
     },
     setRibbonMenuConfig: (next) => {
       const normalized = normalizeRibbonMenuConfig(next);

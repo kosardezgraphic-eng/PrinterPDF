@@ -16,7 +16,10 @@
  * the settings themselves, which is why the tests watch what the bridge is handed.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { SHEET_DEFAULT_PRESET_ID } from '@shared/models';
+import {
+  SHEET_DEFAULT_PRESET_ID,
+  sanitizeAppSettings,
+} from '@shared/models';
 import type { AppSettings, PageItem, SettingsPreset, SourceDocument } from '@shared/models';
 
 // `vi.hoisted` because the mock factory below is hoisted above this file's statements: a plain `const`
@@ -219,8 +222,13 @@ describe('resetting every sheet and design setting to its default', () => {
 
   it('says what it did, in the language the operator is reading', () => {
     useAppStore.getState().resetAllSettings();
-    const toast = useAppStore.getState().toasts.at(-1);
-    expect(toast?.title).toContain('پیش‌فرض');
+    const enToast = useAppStore.getState().toasts.at(-1);
+    expect(enToast?.title).toContain('reset to defaults');
+
+    useAppStore.getState().updateSettings({ language: 'fa' });
+    useAppStore.getState().resetAllSettings();
+    const faToast = useAppStore.getState().toasts.at(-1);
+    expect(faToast?.title).toContain('پیش‌فرض');
     expect(useAppStore.getState().settingsPresets).toEqual([]);
   });
 });
@@ -358,6 +366,17 @@ describe('saved sheet profiles', () => {
       customScalePercent: 92,
     });
     store.updatePageNumbering({ enabled: true, format: 'english', position: 'bottom-center', startNumber: 5 });
+    store.updateWatermark({
+      enabled: true,
+      type: 'text',
+      text: 'CONFIDENTIAL',
+      opacity: 0.35,
+      rotationDeg: -30,
+      tiled: true,
+      tileSpacingMm: 45,
+    });
+    store.addRulerGuide({ id: 'g-v1', axis: 'x', positionMm: 42.5, locked: true, color: '#ef4444' });
+    store.addRulerGuide({ id: 'g-h1', axis: 'y', positionMm: 110 });
     store.addNumberingOverlay(false);
     const createdOverlay = useAppStore.getState().overlays.find((o) => o.kind === 'numbering');
     expect(createdOverlay).toBeDefined();
@@ -370,6 +389,8 @@ describe('saved sheet profiles', () => {
     expect(useAppStore.getState().overlays).toEqual([]);
     expect(useAppStore.getState().layout.orientation).toBe(DEFAULT_LAYOUT.orientation);
     expect(useAppStore.getState().layout.duplexMode).toBe(DEFAULT_LAYOUT.duplexMode);
+    expect(useAppStore.getState().layout.rulerGuides ?? []).toEqual([]);
+    expect(useAppStore.getState().watermark.enabled).toBe(false);
 
     // Keep an existing shape overlay to verify numbering overlays restore cleanly alongside non-numbering overlays.
     useAppStore.getState().addShapeOverlay('circle');
@@ -379,6 +400,10 @@ describe('saved sheet profiles', () => {
     expect(restored.effects).toMatchObject({ invert: true, grayscale: true, contrast: 20 });
     expect(restored.layout.marginMode).toBe('custom');
     expect(restored.layout.marginsMm).toEqual({ top: 15, right: 12, bottom: 14, left: 10 });
+    expect(restored.layout.rulerGuides).toEqual([
+      { id: 'g-v1', axis: 'x', positionMm: 42.5, locked: true, color: '#ef4444' },
+      { id: 'g-h1', axis: 'y', positionMm: 110 },
+    ]);
     expect(restored.layout.horizontalGutterMm).toBe(8);
     expect(restored.layout.verticalGutterMm).toBe(6);
     expect(restored.layout.rows).toBe(2);
@@ -387,6 +412,14 @@ describe('saved sheet profiles', () => {
     expect(restored.layout.customScalePercent).toBe(92);
     expect(restored.layout.orientation).toBe('landscape');
     expect(restored.layout.duplexMode).toBe('short-edge');
+    expect(restored.watermark).toMatchObject({
+      enabled: true,
+      text: 'CONFIDENTIAL',
+      opacity: 0.35,
+      rotationDeg: -30,
+      tiled: true,
+      tileSpacingMm: 45,
+    });
     expect(restored.pageNumbering).toMatchObject({ enabled: true, format: 'english', startNumber: 5 });
     expect(restored.overlays.some((o) => o.kind === 'numbering' && o.sequenceBasis === 'grid')).toBe(true);
     expect(restored.overlays.some((o) => o.kind === 'shape')).toBe(true);
@@ -571,5 +604,25 @@ describe('reading preferences back at start-up', () => {
 
     await expect(useAppStore.getState().restorePreferences()).resolves.toBeUndefined();
     expect(useAppStore.getState().settings).toEqual({ ...DEFAULT_SETTINGS });
+  });
+
+  it('sanitizes, restores, and preserves per-printer duplex lists across sheet resets', async () => {
+    const sanitized = sanitizeAppSettings({
+      duplexInvertBackPrinters: ['SHARP MX-3140N\u0000bad', 'sharp mx-3140n', 'Canon iR', 42, ''],
+      softwareDuplexPrinters: ['Canon iR', 'CANON IR', 'Epson L805'],
+    });
+    expect(sanitized.duplexInvertBackPrinters).toEqual(['SHARP MX-3140N', 'Canon iR']);
+    expect(sanitized.softwareDuplexPrinters).toEqual(['Canon iR', 'Epson L805']);
+
+    loadSettings.mockResolvedValue(sanitized);
+    loadSettingsPresets.mockResolvedValue([]);
+
+    await useAppStore.getState().restorePreferences();
+    expect(useAppStore.getState().settings.duplexInvertBackPrinters).toEqual(['SHARP MX-3140N', 'Canon iR']);
+    expect(useAppStore.getState().settings.softwareDuplexPrinters).toEqual(['Canon iR', 'Epson L805']);
+
+    useAppStore.getState().resetAllSettings();
+    expect(useAppStore.getState().settings.duplexInvertBackPrinters).toEqual(['SHARP MX-3140N', 'Canon iR']);
+    expect(useAppStore.getState().settings.softwareDuplexPrinters).toEqual(['Canon iR', 'Epson L805']);
   });
 });

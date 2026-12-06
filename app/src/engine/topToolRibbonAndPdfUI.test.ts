@@ -84,10 +84,12 @@ describe('TopToolRibbon & ToolPanel routing', () => {
     expect(filePanel.querySelector('[data-ribbon-action="open-project"]')).not.toBeNull();
     expect(container.querySelector('[data-snap-toggle]')).not.toBeNull();
     expect(container.querySelector('[data-smart-guides-toggle]')).not.toBeNull();
-    expect(container.querySelector('[data-ribbon-action="save-as-pdf"]')).not.toBeNull();
-    expect(container.querySelector('[data-ribbon-action="view-pdf"]')).not.toBeNull();
-    expect(container.querySelector('[data-pdf-image-handling]')).not.toBeNull();
-    expect(container.querySelector('[data-pdf-compression]')).not.toBeNull();
+    const pdfGroup = filePanel.querySelector('[data-ribbon-pdf-export-group]')!;
+    expect(pdfGroup).not.toBeNull();
+    expect(pdfGroup.querySelector('[data-ribbon-action="save-as-pdf"]')).not.toBeNull();
+    expect(pdfGroup.querySelector('[data-ribbon-action="view-pdf"]')).not.toBeNull();
+    expect(pdfGroup.querySelector('[data-pdf-image-handling]')).not.toBeNull();
+    expect(pdfGroup.querySelector('[data-pdf-compression]')).not.toBeNull();
 
     const clickTool = (selector: string) => {
       const btn = container.querySelector<HTMLButtonElement>(selector);
@@ -141,7 +143,11 @@ describe('TopToolRibbon & ToolPanel routing', () => {
       expect(tabBtn).not.toBeNull();
       act(() => tabBtn.click());
       expect(tabBtn.getAttribute('aria-selected')).toBe('true');
+      expect(tabBtn.getAttribute('data-ribbon-tab-theme')).toBe(cat);
+      const panelShell = container.querySelector('[data-ribbon-panel-shell]')!;
+      expect(panelShell.getAttribute('data-ribbon-active-theme')).toBe(cat);
       const activePanel = container.querySelector<HTMLElement>(`[data-ribbon-category-panel="${cat}"]`)!;
+      expect(activePanel.getAttribute('data-ribbon-panel-theme')).toBe(cat);
       expect(activePanel.classList.contains('hidden')).toBe(false);
       for (const other of (['file', 'layout', 'tools', 'view'] as const).filter((c) => c !== cat)) {
         const otherPanel = container.querySelector<HTMLElement>(`[data-ribbon-category-panel="${other}"]`)!;
@@ -188,13 +194,13 @@ describe('TopToolRibbon & ToolPanel routing', () => {
     expect(printerRow.querySelector('[data-full-print-dialog]')).not.toBeNull();
     expect(printerRow.querySelector('[data-counter-trigger]')).not.toBeNull();
 
-    // Quick Print and Print Now must sit right next to the printer selector dropdown
+    // Print Now and Quick Print must sit right BEFORE the printer selector dropdown
     const printerGroup = printerRow.querySelector('[data-printer-selector-group]')!;
     const printNowBtn = printerRow.querySelector('[data-full-print-dialog]')!;
     const quickPrintBtn = printerRow.querySelector('[data-quick-print]')!;
     expect(printerGroup).not.toBeNull();
-    expect(printerGroup.nextElementSibling).toBe(printNowBtn);
     expect(printNowBtn.nextElementSibling).toBe(quickPrintBtn);
+    expect(quickPrintBtn.nextElementSibling).toBe(printerGroup);
 
     // Direct visual adjustment tools + Reset exist in Quick section (compact) and update state
     const quickStrip = container.querySelector('[data-ribbon-quick-access]')!;

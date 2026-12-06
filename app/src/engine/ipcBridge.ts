@@ -384,7 +384,7 @@ export const ipcBridge = {
   async loadSettingsPresets(): Promise<SettingsPreset[]> {
     const api = electronApi();
     if (api) {
-      return (await api.loadSettingsPresets()) ?? [];
+      return sanitizeSettingsPresetList((await api.loadSettingsPresets()) ?? []);
     }
     try {
       const raw = localStorage.getItem('printstudio:presets');

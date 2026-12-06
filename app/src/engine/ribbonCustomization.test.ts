@@ -71,6 +71,28 @@ describe('ribbonCustomization pure engine', () => {
     // Corrupted JSON falls back cleanly to shipped defaults
     const normalizedInvalid = normalizeRibbonMenuConfig('invalid');
     expect(normalizedInvalid.menus.quick.length).toBeGreaterThan(5);
+
+    // Legacy file menu order migrates PDF export controls into one contiguous group
+    const legacyFileOrder = [
+      'reset',
+      'profiles',
+      'add-files',
+      'save-as-pdf',
+      'view-pdf',
+      'pdf',
+      'batch',
+      'send-to-lithography',
+      'pdf-image-handling',
+      'pdf-compression',
+    ];
+    const migrated = normalizeRibbonMenuConfig({ menus: { file: legacyFileOrder } });
+    const viewIdx = migrated.menus.file.indexOf('view-pdf');
+    expect(migrated.menus.file.slice(viewIdx - 1, viewIdx + 3)).toEqual([
+      'save-as-pdf',
+      'view-pdf',
+      'pdf-image-handling',
+      'pdf-compression',
+    ]);
   });
 });
 

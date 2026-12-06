@@ -115,15 +115,18 @@ describe('QuickBar Copies control', () => {
     act(() => root.render(React.createElement(QuickBar)));
 
     const quickBtn = host.querySelector<HTMLButtonElement>('[data-quick-print]');
+    const printerGroup = host.querySelector<HTMLElement>('[data-printer-selector-group]');
     const copiesWrap = host.querySelector<HTMLElement>('[data-quick-copies-wrap]');
     const copiesInput = host.querySelector<HTMLInputElement>('[data-quick-copies-input]');
     const incBtn = host.querySelector<HTMLButtonElement>('[data-quick-copies-inc]');
     const decBtn = host.querySelector<HTMLButtonElement>('[data-quick-copies-dec]');
 
     expect(quickBtn).not.toBeNull();
+    expect(printerGroup).not.toBeNull();
     expect(copiesWrap).not.toBeNull();
     expect(copiesInput?.value).toBe('1');
-    expect(quickBtn?.nextElementSibling).toBe(copiesWrap);
+    expect(quickBtn?.nextElementSibling).toBe(printerGroup);
+    expect(printerGroup?.nextElementSibling).toBe(copiesWrap);
 
     // Increment twice -> 3 copies
     act(() => incBtn?.click());

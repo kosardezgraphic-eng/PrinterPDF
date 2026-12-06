@@ -62,11 +62,20 @@ export function presetSummary(preset: SettingsPreset, isFa: boolean): string {
   const hasNumbering =
     Boolean(preset.pageNumbering?.enabled) ||
     Boolean(preset.numberingOverlays?.some((n) => n.enabled));
+  const guideCount = Array.isArray(layout.rulerGuides) ? layout.rulerGuides.length : 0;
+  const hasMargins =
+    layout.marginsMm &&
+    (layout.marginsMm.top > 0 ||
+      layout.marginsMm.right > 0 ||
+      layout.marginsMm.bottom > 0 ||
+      layout.marginsMm.left > 0);
   const flags = [
     preset.watermark?.enabled ? (isFa ? 'واترمارک' : 'watermark') : '',
     hasNumbering ? (isFa ? 'شماره‌گذاری' : 'numbering') : '',
     preset.effects?.invert ? (isFa ? 'معکوس' : 'invert') : '',
     preset.effects?.grayscale || preset.effects?.blackAndWhite ? (isFa ? 'سیاه‌وسفید' : 'b&w') : '',
+    hasMargins ? (isFa ? 'مارجین' : 'margins') : '',
+    guideCount > 0 ? (isFa ? `${guideCount} راهنما` : `${guideCount} guides`) : '',
   ].filter(Boolean);
   if (flags.length) parts.push(flags.join(' + '));
   return parts.join(' · ');

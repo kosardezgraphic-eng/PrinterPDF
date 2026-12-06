@@ -1,4 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight } from 'lucide-react';
 import {evaluateNumberScript} from '../engine/overlayRenderUtils';
 import type {OverlayScope,OverlayTarget,PageOverlayNumbering} from '@shared/models';
 import {computeImpositionSheets} from '../engine/layoutEngine';
@@ -116,7 +117,12 @@ export function NumberingControlPanel(){
    </div>
    <label className="block">{fa?'رنگ':'Color'}<input aria-label={fa?'رنگ شماره':'Number color'} type="color" value={/^#[0-9a-f]{6}$/i.test(item.color)?item.color:'#000000'} onChange={e=>patch({color:e.target.value})}/></label>
    <div className="flex flex-wrap gap-1">{(['bold','italic'] as const).map((k,i)=><button type="button" key={k} aria-label={(fa?['درشت','کج']:['Bold','Italic'])[i]} aria-pressed={item[k]} onClick={()=>patch({[k]:!item[k]})} className={`rounded px-2 py-1 cursor-pointer ${item[k]?'bg-sky-600 text-white':'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}>{k==='bold'?'B':'I'}</button>)}
-   {(['left','center','right','justify'] as const).map(a=>{const label=fa?{left:'چپ',center:'وسط',right:'راست',justify:'جاستیفای'}[a]:{left:'Left',center:'Center',right:'Right',justify:'Justify'}[a];return <button type="button" key={a} title={label} aria-label={`${fa?'چینش':'Align'} ${a}`} aria-pressed={(item.align??'center')===a} onClick={()=>patch({align:a})} className={`rounded px-2 py-1 cursor-pointer ${(item.align??'center')===a?'bg-sky-600 text-white':'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}>{fa?label:a[0].toUpperCase()}</button>;})}</div>
+   {([
+     ['left', AlignLeft],
+     ['center', AlignCenter],
+     ['right', AlignRight],
+     ['justify', AlignJustify],
+   ] as const).map(([a, Icon])=>{const label=fa?{left:'چپ',center:'وسط',right:'راست',justify:'جاستیفای'}[a]:{left:'Left',center:'Center',right:'Right',justify:'Justify'}[a];return <button type="button" key={a} data-align-btn={a} title={label} aria-label={`${fa?'چینش':'Align'} ${label}`} aria-pressed={(item.align??'center')===a} onClick={()=>patch({align:a})} className={`inline-flex items-center justify-center rounded px-2 py-1 cursor-pointer ${(item.align??'center')===a?'bg-sky-600 text-white':'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}><Icon className="h-3.5 w-3.5" aria-hidden="true" /></button>;})}</div>
    <label className="flex items-center gap-1.5"><input type="checkbox" aria-label={fa?'قفل نسبت ابعاد شماره':'Lock number aspect ratio'} checked={item.lockAspect ?? true} onChange={e=>patch({lockAspect:e.target.checked})}/>
      {fa?'قفل نسبت ابعاد در تغییر اندازه':'Lock aspect ratio while resizing'} <span className="text-slate-500 dark:text-slate-400">({fa?'Shift موقتاً باز می‌کند':'Shift unlocks it'})</span></label>
    <label className="block">{fa?'شفافیت':'Opacity'} {Math.round(item.opacity*100)}%<input aria-label={fa?'شفافیت شماره':'Number opacity'} type="range" min="10" max="100" value={item.opacity*100} onChange={e=>patch({opacity:+e.target.value/100})} className="w-full"/></label>
