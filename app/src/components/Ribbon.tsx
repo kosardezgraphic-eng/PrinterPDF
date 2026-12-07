@@ -1539,11 +1539,11 @@ export const Ribbon: React.FC<RibbonProps> = ({
               <button
                 type="button"
                 data-ribbon-printer-settings
-                onClick={() => setModalState('printerSettings', true)}
+                onClick={() => setModalState('settings', true)}
                 className="flex items-center gap-2 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200 dark:hover:bg-indigo-500/25 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Printer className="h-4 w-4" />
-                <span>{lang === 'fa' ? 'تنظیمات پرینترها (پشت و رو / سروته)' : 'Printer Settings'}</span>
+                <span>{lang === 'fa' ? 'تنظیمات پرینترها (سخت‌افزار و دورو)' : 'Printer Settings'}</span>
               </button>
               <button
                 type="button"

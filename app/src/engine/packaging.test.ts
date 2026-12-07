@@ -91,10 +91,27 @@ describe('windows packaging layout', () => {
     expect(pkg.scripts['build:service']).toContain('dotnet publish printer-service/PrinterService.csproj');
   });
 
-  it('keeps the icon and association setup out of the way of a first build', () => {
-    // No build/icon.ico is committed: electron-builder then uses its default icon and only warns.
-    expect(builder).not.toMatch(/^\s*icon:/m);
+  it('embeds valid app icons and builds a Windows NSIS wizard installer with Start Menu shortcut', () => {
+    const ico = readFileSync(new URL('../../../build/icon.ico', import.meta.url));
+    const png = readFileSync(new URL('../../../build/icon.png', import.meta.url));
+    const publicPng = readFileSync(new URL('../../../public/icon.png', import.meta.url));
+    // Valid ICO header: Reserved=0 (u16 LE), Type=1 (u16 LE), ImageCount >= 5
+    expect(ico.readUInt16LE(0)).toBe(0);
+    expect(ico.readUInt16LE(2)).toBe(1);
+    expect(ico.readUInt16LE(4)).toBeGreaterThanOrEqual(5);
+    // Valid PNG magic header
+    expect(png.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+    expect(publicPng.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    expect(builder).toContain('icon: build/icon.ico');
+    expect(builder).toContain('signAndEditExecutable: true');
+    expect(builder).toContain('oneClick: false');
+    expect(builder).toContain('createStartMenuShortcut: true');
+    expect(builder).toContain('installerIcon: build/icon.ico');
+    expect(builder).toContain('uninstallerIcon: build/icon.ico');
+    expect(builder).toContain('installerHeaderIcon: build/icon.ico');
     expect(builder).toContain('ext: psp');
+    expect(mainProcess).toContain('icon: appIconPath');
   });
 
   it('uses a relative base path so file:// packaged builds do not open a blank screen', () => {
@@ -131,5 +148,7 @@ describe('windows packaging layout', () => {
 
     expect(prepare).toContain('install-virtual-printer.ps1');
     expect(prepare).toContain('installer.nsh');
+    expect(prepare).toContain('icon.ico');
+    expect(prepare).toContain('icon.png');
   });
 });

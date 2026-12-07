@@ -1,10 +1,14 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { decodePDFRawStream, PDFDocument, PDFRawStream } from 'pdf-lib';
+import { PDFDocument } from 'pdf-lib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PageItem, PrinterInfo, SourceDocument } from '@shared/models';
-import { sanitizeDriverText, sanitizePrinterInfo } from '@shared/models';
+import {
+  resolveAutoPortraitDuplexPlan,
+  sanitizeDriverText,
+  sanitizePrinterInfo,
+} from '@shared/models';
 import {
   buildApplyProfilePowerShellScript,
   buildWindowsPrintPowerShellScript,
@@ -829,147 +833,230 @@ describe('direct print & printer hardware integration', () => {
     container.remove();
   });
 
-  it('rotates only duplex back sides 180 degrees in exportImposedPdf when invertDuplexBackSides is true', async () => {
-    const state = useAppStore.getState();
-    const duplexLayout = { ...state.layout, duplexMode: 'long-edge' as const };
-    const normalBytes = await exportImposedPdf({
-      documents: state.documents,
-      pages: state.pages.slice(0, 2),
-      layout: duplexLayout,
-      effects: state.effects,
-      watermark: state.watermark,
-      pageNumbering: state.pageNumbering,
-      overlays: [],
-      allPages: state.pages.slice(0, 2),
-      userName: 'operator',
-      invertDuplexBackSides: false,
-    });
-    const invertedBytes = await exportImposedPdf({
-      documents: state.documents,
-      pages: state.pages.slice(0, 2),
-      layout: duplexLayout,
-      effects: state.effects,
-      watermark: state.watermark,
-      pageNumbering: state.pageNumbering,
-      overlays: [],
-      allPages: state.pages.slice(0, 2),
-      userName: 'operator',
-      invertDuplexBackSides: true,
-    });
-
-    const readPageContentText = (doc: PDFDocument, pageIndex: number): string => {
-      const page = doc.getPage(pageIndex);
-      const { Contents } = page.node.normalizedEntries();
-      if (!Contents) return '';
-      const refs = Contents.asArray();
-      return refs
-        .map((ref) => {
-          const obj = doc.context.lookup(ref);
-          if (obj instanceof PDFRawStream) {
-            return Buffer.from(decodePDFRawStream(obj).decode()).toString('latin1');
-          }
-          return '';
-        })
-        .join('\n');
-    };
-
-    const normDoc = await PDFDocument.load(normalBytes);
-    const invDoc = await PDFDocument.load(invertedBytes);
-    expect(normDoc.getPageCount()).toBe(2);
-    expect(invDoc.getPageCount()).toBe(2);
-
-    const invFrontStream = readPageContentText(invDoc, 0);
-    const invBackStream = readPageContentText(invDoc, 1);
-    const normBackStream = readPageContentText(normDoc, 1);
-
-    expect(invFrontStream).not.toContain('-1 0 0 -1 ');
-    expect(normBackStream).not.toContain('-1 0 0 -1 ');
-    expect(invBackStream).toContain('-1 0 0 -1 ');
-  });
-
-  it('allows toggling per-printer 180° back flip and software duplex control in Printer Settings modal', () => {
-    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root: Root = createRoot(container);
-
-    act(() => {
-      root.render(
-        React.createElement(
-          React.Fragment,
-          null,
-          React.createElement(QuickBar),
-          React.createElement(ModalsAndToasts)
-        )
-      );
-    });
-
-    const openBtn = container.querySelector<HTMLButtonElement>('[data-printer-settings-trigger]');
-    expect(openBtn).toBeTruthy();
-    act(() => {
-      openBtn!.click();
-    });
-
-    expect(container.querySelector('[data-printer-settings-modal]')).toBeTruthy();
-
-    const invertCheckbox = container.querySelector<HTMLInputElement>(
-      'input[data-printer-invert-back="SHARP MX-M453U PCL6"]'
-    );
-    const softwareCheckbox = container.querySelector<HTMLInputElement>(
-      'input[data-printer-software-duplex="SHARP MX-M453U PCL6"]'
-    );
-    expect(invertCheckbox).toBeTruthy();
-    expect(softwareCheckbox).toBeTruthy();
-    expect(invertCheckbox!.checked).toBe(false);
-    expect(softwareCheckbox!.checked).toBe(false);
-
-    act(() => {
-      invertCheckbox!.click();
-      softwareCheckbox!.click();
-    });
-
-    expect(useAppStore.getState().settings.duplexInvertBackPrinters).toEqual([
-      'SHARP MX-M453U PCL6',
-    ]);
-    expect(useAppStore.getState().settings.softwareDuplexPrinters).toEqual([
-      'SHARP MX-M453U PCL6',
-    ]);
-
-    act(() => root.unmount());
-    container.remove();
-  });
-
-  it('executes 2-pass software-controlled duplex printing with 180° back rotation and single-pass fallback for 1-sheet jobs', async () => {
-    useAppStore.setState({
-      settings: {
-        ...useAppStore.getState().settings,
-        duplexInvertBackPrinters: ['SHARP MX-M453U PCL6'],
-        softwareDuplexPrinters: ['SHARP MX-M453U PCL6'],
+  it('stores per-printer hardware defaults independently, sets app default printer, and restores them across reload', async () => {
+    const sharp = makePrinter({
+      name: 'SHARP MX-3140N PCL6',
+      isDefault: true,
+      activeProfile: {
+        ...makePrinter().activeProfile,
+        printerName: 'SHARP MX-3140N PCL6',
+        paperSize: 'A4',
+        tray: 'Tray 1',
+        duplexMode: 'long-edge',
+        orientation: 'portrait',
+        dpi: 600,
       },
-      layout: { ...DEFAULT_LAYOUT, duplexMode: 'long-edge' },
-      pendingSoftwareDuplexPass2: null,
+    });
+    const hp = makePrinter({
+      name: 'HP LaserJet Pro',
+      isDefault: false,
+      activeProfile: {
+        ...makePrinter().activeProfile,
+        printerName: 'HP LaserJet Pro',
+        paperSize: 'A4',
+        tray: 'Auto Select',
+        duplexMode: 'none',
+        orientation: 'portrait',
+        dpi: 600,
+      },
     });
 
-    const submitSpy = vi.spyOn(ipcBridge, 'submitPrintJob').mockResolvedValue({
-      jobId: 501,
-      printerName: 'SHARP MX-M453U PCL6',
-      documentTitle: 'TestBook.pdf',
+    vi.spyOn(ipcBridge, 'listPrinters').mockResolvedValue([sharp, hp]);
+    vi.spyOn(ipcBridge, 'updatePrinterProfile').mockImplementation(async (name, p) => {
+      const base = name === hp.name ? hp : sharp;
+      return { ...base, activeProfile: p };
+    });
+    vi.spyOn(ipcBridge, 'setDefaultPrinter').mockResolvedValue(true);
+    let savedSettingsSnapshot: Record<string, unknown> = {};
+    vi.spyOn(ipcBridge, 'saveSettings').mockImplementation(async (s) => {
+      savedSettingsSnapshot = JSON.parse(JSON.stringify(s));
+      return true;
+    });
+
+    useAppStore.setState({ printers: [sharp, hp], selectedPrinterName: sharp.name });
+
+    await useAppStore.getState().savePrinterHardwareDefault(sharp.name, {
+      paperSize: 'A3',
+      paperName: 'A3',
+      paperWidthMm: 297,
+      paperHeightMm: 420,
+      tray: 'Tray 2',
+      duplexMode: 'short-edge',
+      dpi: 1200,
+      autoPortraitDuplex: true,
+    });
+    await useAppStore.getState().savePrinterHardwareDefault(hp.name, {
+      paperSize: 'Letter',
+      paperName: 'Letter',
+      paperWidthMm: 215.9,
+      paperHeightMm: 279.4,
+      tray: 'Bypass Tray',
+      duplexMode: 'none',
+      dpi: 300,
+      autoPortraitDuplex: false,
+    });
+    await useAppStore.getState().setAppDefaultPrinter(hp.name);
+
+    expect(useAppStore.getState().settings.defaultPrinterName).toBe(hp.name);
+    expect(useAppStore.getState().selectedPrinterName).toBe(hp.name);
+
+    // Switching back to Sharp loads Sharp's independent saved hardware defaults without mutating HP
+    useAppStore.getState().selectPrinter(sharp.name);
+    expect(useAppStore.getState().printers.find((p) => p.name === sharp.name)?.activeProfile).toMatchObject({
+      paperSize: 'A3',
+      tray: 'Tray 2',
+      duplexMode: 'short-edge',
+      dpi: 1200,
+    });
+    expect(useAppStore.getState().printers.find((p) => p.name === hp.name)?.activeProfile).toMatchObject({
+      paperSize: 'Letter',
+      tray: 'Bypass Tray',
+      duplexMode: 'none',
+      dpi: 300,
+    });
+
+    // Simulate fresh startup reading persisted settings & OS printer list
+    vi.spyOn(ipcBridge, 'loadSettings').mockResolvedValue(savedSettingsSnapshot);
+    useAppStore.setState({
+      settings: { ...DEFAULT_SETTINGS },
+      printers: [],
+      selectedPrinterName: '',
+    });
+
+    await useAppStore.getState().restorePreferences();
+    await useAppStore.getState().initializeWorkspace();
+
+    const restored = useAppStore.getState();
+    expect(restored.settings.defaultPrinterName).toBe(hp.name);
+    expect(restored.selectedPrinterName).toBe(hp.name);
+    expect(restored.printers.find((p) => p.name === hp.name)?.isDefault).toBe(true);
+    expect(restored.printers.find((p) => p.name === sharp.name)?.isDefault).toBe(false);
+    expect(restored.printers.find((p) => p.name === sharp.name)?.activeProfile.paperSize).toBe('A3');
+    expect(restored.settings.printerHardwareDefaults?.[sharp.name]?.autoPortraitDuplex).toBe(true);
+  });
+
+  it('resolves Auto Portrait-Duplex direction (Vertical/Horizontal) and physically rotates Landscape PDF sheets to Portrait before spooler dispatch', async () => {
+    // 1. Plan unit checks
+    const portraitUpright = resolveAutoPortraitDuplexPlan({
+      sheetWidthMm: 210,
+      sheetHeightMm: 297,
+      requestedDuplex: 'short-edge',
+      autoPortraitDuplex: true,
+      cellsRotatedLandscape: false,
+    });
+    expect(portraitUpright).toMatchObject({
+      active: true,
+      driverOrientation: 'portrait',
+      driverDuplexMode: 'long-edge',
+      detectedDirection: 'vertical',
+      rotateLandscapePdfToPortrait: false,
+    });
+
+    const portraitRotatedCells = resolveAutoPortraitDuplexPlan({
+      sheetWidthMm: 210,
+      sheetHeightMm: 297,
+      requestedDuplex: 'long-edge',
+      autoPortraitDuplex: true,
+      cellsRotatedLandscape: true,
+    });
+    expect(portraitRotatedCells).toMatchObject({
+      active: true,
+      driverOrientation: 'portrait',
+      driverDuplexMode: 'short-edge',
+      detectedDirection: 'horizontal',
+      rotateLandscapePdfToPortrait: false,
+    });
+
+    const landscapeSheet = resolveAutoPortraitDuplexPlan({
+      sheetWidthMm: 297,
+      sheetHeightMm: 210,
+      requestedDuplex: 'long-edge',
+      autoPortraitDuplex: true,
+    });
+    expect(landscapeSheet).toMatchObject({
+      active: true,
+      driverOrientation: 'portrait',
+      driverPaperWidthMm: 210,
+      driverPaperHeightMm: 297,
+      driverDuplexMode: 'short-edge',
+      detectedDirection: 'horizontal',
+      rotateLandscapePdfToPortrait: true,
+    });
+
+    // 2. Direct exportImposedPdf Landscape -> Portrait physical rotation check
+    const landscapeLayout = {
+      ...DEFAULT_LAYOUT,
+      paperSize: 'A4' as const,
+      orientation: 'landscape' as const,
+      rows: 1,
+      cols: 1,
+      duplexMode: 'long-edge' as const,
+    };
+    const rotatedBytes = await exportImposedPdf({
+      documents: useAppStore.getState().documents,
+      pages: useAppStore.getState().pages,
+      layout: landscapeLayout,
+      effects: useAppStore.getState().effects,
+      watermark: useAppStore.getState().watermark,
+      pageNumbering: useAppStore.getState().pageNumbering,
+      overlays: [],
+      allPages: useAppStore.getState().pages,
       userName: 'operator',
-      status: 'Spooling',
-      totalPages: 2,
-      pagesPrinted: 0,
-      sizeBytes: 4096,
-      priority: 1,
-      submittedAt: new Date().toISOString(),
+      forcePortraitSheetOrientation: true,
+    });
+    const rotatedDoc = await PDFDocument.load(rotatedBytes);
+    const p0Size = rotatedDoc.getPage(0).getSize();
+    expect(p0Size.height).toBeGreaterThan(p0Size.width);
+
+    // 3. Full submitPrintJob integration check with autoPortraitDuplex enabled for printer
+    const sharp = makePrinter({
+      name: 'SHARP MX-3140N PCL6',
+      activeProfile: {
+        ...makePrinter().activeProfile,
+        printerName: 'SHARP MX-3140N PCL6',
+        orientation: 'landscape',
+        duplexMode: 'long-edge',
+      },
+    });
+    useAppStore.setState({
+      printers: [sharp],
+      selectedPrinterName: sharp.name,
+      layout: landscapeLayout,
+      settings: {
+        ...DEFAULT_SETTINGS,
+        printerHardwareDefaults: {
+          [sharp.name]: { autoPortraitDuplex: true },
+        },
+      },
+    });
+
+    let dispatchedRequest: Record<string, unknown> | null = null;
+    let dispatchedPdfDims: { width: number; height: number } | null = null;
+    vi.spyOn(ipcBridge, 'submitPrintJob').mockImplementation(async (req, _totalSheets, bytes) => {
+      dispatchedRequest = req as unknown as Record<string, unknown>;
+      const sentPdf = await PDFDocument.load(bytes!);
+      dispatchedPdfDims = sentPdf.getPage(0).getSize();
+      return {
+        jobId: 991,
+        printerName: req.printerName,
+        documentTitle: req.jobTitle,
+        userName: 'operator',
+        status: 'Spooling',
+        totalPages: sentPdf.getPageCount(),
+        pagesPrinted: 0,
+        sizeBytes: bytes!.byteLength,
+        priority: 1,
+        submittedAt: new Date().toISOString(),
+      };
     });
 
     await useAppStore.getState().submitPrintJob({
-      printerName: 'SHARP MX-M453U PCL6',
-      jobTitle: 'TwoPassBook',
+      printerName: sharp.name,
+      jobTitle: 'LandscapeDuplexBook',
       copies: 1,
       collate: true,
       pageRangeMode: 'all-selected',
-      customRangeText: '',
+      customRangeText: '1-3',
       oddEvenFilter: 'all',
       reverseOrder: false,
       duplexMode: 'long-edge',
@@ -978,19 +1065,49 @@ describe('direct print & printer hardware integration', () => {
       colorMode: 'bw',
       tray: 'Tray 1',
       silent: true,
+      paperSize: 'A4',
+      paperName: 'A4',
+      paperWidthMm: 210,
+      paperHeightMm: 297,
+      orientation: 'landscape',
     });
 
-    // Pass 1 sent fronts single-sided (`duplexMode: 'none'`) and queued Pass 2 prompt
-    expect(submitSpy).toHaveBeenCalledTimes(1);
-    const [pass1Req, pass1Count, pass1Bytes] = submitSpy.mock.calls[0];
-    expect(pass1Req.duplexMode).toBe('none');
-    expect(pass1Count).toBe(2); // 3 pages -> 2 sheets (Sheet 1 front + Sheet 2 front)
-    expect((await PDFDocument.load(pass1Bytes as Uint8Array)).getPageCount()).toBe(2);
+    expect(dispatchedRequest).toMatchObject({
+      orientation: 'portrait',
+      duplexMode: 'short-edge',
+      autoPortraitDuplex: true,
+      autoDetectedDuplexDirection: 'horizontal',
+      paperWidthMm: 210,
+      paperHeightMm: 297,
+    });
+    expect(dispatchedPdfDims).not.toBeNull();
+    expect(dispatchedPdfDims!.height).toBeGreaterThan(dispatchedPdfDims!.width);
+  });
 
-    const pendingPass2 = useAppStore.getState().pendingSoftwareDuplexPass2;
-    expect(pendingPass2).toBeTruthy();
-    expect(pendingPass2?.invertDuplexBackSides).toBe(true);
-    expect(pendingPass2?.backSheetCount).toBe(1);
+  it('allows configuring per-printer hardware defaults, app default printer, and Auto Portrait-Duplex inside Settings modal UI', async () => {
+    const sharp = makePrinter({ name: 'Sharp MX-3140N', isDefault: true });
+    const canon = makePrinter({
+      name: 'Canon ImageRunner',
+      isDefault: false,
+      capabilities: { ...makePrinter().capabilities, supportsColor: true },
+      activeProfile: {
+        ...makePrinter().activeProfile,
+        printerName: 'Canon ImageRunner',
+        colorMode: 'color',
+      },
+    });
+    vi.spyOn(ipcBridge, 'listPrinters').mockResolvedValue([sharp, canon]);
+    vi.spyOn(ipcBridge, 'updatePrinterProfile').mockImplementation(async (name, p) => {
+      const base = name === canon.name ? canon : sharp;
+      return { ...base, activeProfile: p };
+    });
+    vi.spyOn(ipcBridge, 'setDefaultPrinter').mockResolvedValue(true);
+
+    useAppStore.setState({
+      printers: [sharp, canon],
+      selectedPrinterName: sharp.name,
+      showSettingsModal: true,
+    });
 
     (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     const container = document.createElement('div');
@@ -1001,61 +1118,56 @@ describe('direct print & printer hardware integration', () => {
       root.render(React.createElement(ModalsAndToasts));
     });
 
-    const modal = container.querySelector('[data-software-duplex-modal]');
-    expect(modal).toBeTruthy();
-    const continueBtn = container.querySelector<HTMLButtonElement>('[data-software-duplex-continue]');
-    expect(continueBtn).toBeTruthy();
+    expect(container.querySelector('[data-settings-printer-hardware-section]')).toBeTruthy();
+
+    // Edit Sharp's Auto Portrait-Duplex checkbox & tray
+    const autoPortraitCheckbox = container.querySelector<HTMLInputElement>(
+      '[data-settings-auto-portrait-duplex]'
+    );
+    const traySelect = container.querySelector<HTMLSelectElement>('[data-settings-hw-tray]');
+    expect(autoPortraitCheckbox).toBeTruthy();
+    expect(traySelect).toBeTruthy();
 
     await act(async () => {
-      continueBtn!.click();
+      autoPortraitCheckbox!.click();
+      traySelect!.value = 'Tray 2';
+      traySelect!.dispatchEvent(new Event('change', { bubbles: true }));
       await Promise.resolve();
     });
 
-    await vi.waitFor(() => {
-      expect(submitSpy).toHaveBeenCalledTimes(2);
+    expect(
+      useAppStore.getState().settings.printerHardwareDefaults?.[sharp.name]?.autoPortraitDuplex
+    ).toBe(true);
+    expect(useAppStore.getState().settings.printerHardwareDefaults?.[sharp.name]?.tray).toBe('Tray 2');
+
+    // Switch to Canon in Settings list and designate it as app default printer + set DPI
+    const canonRow = container.querySelector<HTMLElement>(
+      '[data-settings-printer-item="Canon ImageRunner"]'
+    );
+    const canonDefaultBtn = container.querySelector<HTMLButtonElement>(
+      '[data-settings-set-default-printer="Canon ImageRunner"]'
+    );
+    expect(canonRow).toBeTruthy();
+    expect(canonDefaultBtn).toBeTruthy();
+
+    await act(async () => {
+      canonRow!.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      canonDefaultBtn!.click();
+      const dpiSelect = container.querySelector<HTMLSelectElement>('[data-settings-hw-dpi]');
+      if (dpiSelect) {
+        dpiSelect.value = '1200';
+        dpiSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      await Promise.resolve();
     });
 
-    const [pass2Req, pass2Count, pass2Bytes] = submitSpy.mock.calls[1];
-    expect(pass2Req.duplexMode).toBe('none');
-    expect(pass2Count).toBe(1);
-    const pass2Doc = await PDFDocument.load(pass2Bytes as Uint8Array);
-    const pass2Contents = pass2Doc.getPage(0).node.normalizedEntries().Contents;
-    const pass2Stream = (pass2Contents ? pass2Contents.asArray() : [])
-      .map((ref) => {
-        const obj = pass2Doc.context.lookup(ref);
-        return obj instanceof PDFRawStream
-          ? Buffer.from(decodePDFRawStream(obj).decode()).toString('latin1')
-          : '';
-      })
-      .join('\n');
-    expect(pass2Stream).toContain('-1 0 0 -1 ');
-    expect(useAppStore.getState().pendingSoftwareDuplexPass2).toBeNull();
-
-    // Single-sheet job (only 1 selected page -> 0 back sheets) completes in 1 pass without opening Pass-2 modal
-    submitSpy.mockClear();
-    useAppStore.setState({
-      pages: [makePage(1)],
-      pendingSoftwareDuplexPass2: null,
-    });
-    await useAppStore.getState().submitPrintJob({
-      printerName: 'SHARP MX-M453U PCL6',
-      jobTitle: 'SingleSheet',
-      copies: 1,
-      collate: true,
-      pageRangeMode: 'all-selected',
-      customRangeText: '',
-      oddEvenFilter: 'all',
-      reverseOrder: false,
-      duplexMode: 'long-edge',
-      scaleMode: 'fit',
-      dpi: 600,
-      colorMode: 'bw',
-      tray: 'Tray 1',
-      silent: true,
-    });
-    expect(submitSpy).toHaveBeenCalledTimes(1);
-    expect(submitSpy.mock.calls[0][0].duplexMode).toBe('none');
-    expect(useAppStore.getState().pendingSoftwareDuplexPass2).toBeNull();
+    expect(useAppStore.getState().settings.defaultPrinterName).toBe('Canon ImageRunner');
+    expect(useAppStore.getState().settings.printerHardwareDefaults?.['Canon ImageRunner']?.dpi).toBe(1200);
+    // Sharp's independent hardware config stays untouched
+    expect(useAppStore.getState().settings.printerHardwareDefaults?.[sharp.name]?.tray).toBe('Tray 2');
 
     act(() => root.unmount());
     container.remove();

@@ -1016,12 +1016,8 @@ export async function exportImposedPdf(params: {
   allPages?: PageItem[];
   userName: string;
   exportOptions?: PdfExportOptions;
-  /** Rotate duplex back sides (`side === 'back'`) by 180° around sheet center. */
-  invertDuplexBackSides?: boolean;
-  /** Optionally export only `'front'` or `'back'` sheets (used by 2-pass software-controlled duplex). */
-  sideFilter?: 'all' | 'front' | 'back';
-  /** Reverse exported sheet sequence (used when reloading printed stack in 2-pass duplex). */
-  reverseSheetOrder?: boolean;
+  /** When true, any Landscape sheet (width > height) is rotated 90° CCW onto Portrait dimensions. */
+  forcePortraitSheetOrientation?: boolean;
   onProgress?: (percent: number) => void;
   onMeta?: (meta: { sheetCount: number }) => void;
 }): Promise<Uint8Array> {
@@ -1036,9 +1032,7 @@ export async function exportImposedPdf(params: {
     allPages = pages,
     userName,
     exportOptions,
-    invertDuplexBackSides = false,
-    sideFilter = 'all',
-    reverseSheetOrder = false,
+    forcePortraitSheetOrientation = false,
     onProgress,
     onMeta,
   } = params;
@@ -1085,23 +1079,12 @@ export async function exportImposedPdf(params: {
     : layout.poster?.enabled
       ? 'none'
       : layout.duplexMode;
-  const allSheets = stripTrailingEmptyDuplexSides(rawSheets, effectiveDuplex, (side, originalTotal) =>
+  const sheets = stripTrailingEmptyDuplexSides(rawSheets, effectiveDuplex, (side, originalTotal) =>
     overlays.length > 0 &&
     (shapePlacements(side, originalTotal, allPages, overlays, pageIndices).length > 0 ||
       textPlacements(side, originalTotal, allPages, overlays, pageIndices).length > 0 ||
       imagePlacements(side, originalTotal, allPages, overlays, pageIndices).length > 0)
   );
-  const indexedAllSheets = allSheets.map((sheetSide, sideIndex) => ({ sheetSide, sideIndex }));
-  let filteredIndexedSheets =
-    sideFilter === 'front'
-      ? indexedAllSheets.filter((entry) => entry.sheetSide.side === 'front')
-      : sideFilter === 'back'
-        ? indexedAllSheets.filter((entry) => entry.sheetSide.side === 'back')
-        : indexedAllSheets;
-  if (reverseSheetOrder) {
-    filteredIndexedSheets = [...filteredIndexedSheets].reverse();
-  }
-  const sheets = filteredIndexedSheets.map((entry) => entry.sheetSide);
   onMeta?.({ sheetCount: sheets.length });
 
   const usedDocIds = new Set<string>();
@@ -1188,7 +1171,7 @@ export async function exportImposedPdf(params: {
     }
   }
 
-  const totalSides = Math.max(1, allSheets.length);
+  const totalSides = Math.max(1, sheets.length);
   const textImages = new Map<string, Awaited<ReturnType<typeof outPdf.embedPng>>>();
   const textTokenCache = new Map<
     string,
@@ -1295,21 +1278,12 @@ export async function exportImposedPdf(params: {
   let lastYieldAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   try {
-  for (let sIdx = 0; sIdx < filteredIndexedSheets.length; sIdx++) {
-    const { sheetSide, sideIndex: originalSideIndex } = filteredIndexedSheets[sIdx];
+  for (let sIdx = 0; sIdx < sheets.length; sIdx++) {
+    const sheetSide = sheets[sIdx];
     const sheetWidthPt = sheetSide.widthMm * MM_TO_PT;
     const sheetHeightPt = sheetSide.heightMm * MM_TO_PT;
 
     const outPage = outPdf.addPage([sheetWidthPt, sheetHeightPt]);
-    const invertBack = Boolean(
-      invertDuplexBackSides && effectiveDuplex !== 'none' && sheetSide.side === 'back'
-    );
-    if (invertBack) {
-      outPage.pushOperators(
-        pushGraphicsState(),
-        concatTransformationMatrix(-1, 0, 0, -1, sheetWidthPt, sheetHeightPt)
-      );
-    }
     if (layout.mirrorPrint) {
       outPage.pushOperators(
         pushGraphicsState(),
@@ -1791,7 +1765,7 @@ export async function exportImposedPdf(params: {
       if (asciiSafeText === null) {
         const firstPage = sheetSide.cells.find((c) => c.page !== null)?.page;
         const resolvedText = resolveTextMacros(watermark.text, {
-          pageNumber: firstPage?.sourcePageNumber ?? originalSideIndex + 1,
+          pageNumber: firstPage?.sourcePageNumber ?? sIdx + 1,
           totalPages: pages.length,
           sheetNumber: sheetSide.sheetNumber,
           totalSheets: totalSides,
@@ -1821,8 +1795,8 @@ export async function exportImposedPdf(params: {
     if (pageNumbering.enabled) {
       const label =
         pageNumbering.format === 'bates'
-          ? formatPageNumberLabel(pageNumbering, originalSideIndex + 1, totalSides)
-          : `Sheet ${originalSideIndex + 1} of ${totalSides}`;
+          ? formatPageNumberLabel(pageNumbering, sIdx + 1, totalSides)
+          : `Sheet ${sIdx + 1} of ${totalSides}`;
       outPage.drawText(label, {
         x: sheetWidthPt / 2 - 35,
         y: Math.max(12, pageNumbering.marginMm * MM_TO_PT),
@@ -2201,11 +2175,8 @@ export async function exportImposedPdf(params: {
     if (layout.mirrorPrint) {
       outPage.pushOperators(popGraphicsState());
     }
-    if (invertBack) {
-      outPage.pushOperators(popGraphicsState());
-    }
 
-    const pct = Math.min(95, Math.max(5, Math.round(5 + ((sIdx + 1) / Math.max(1, sheets.length)) * 90)));
+    const pct = Math.min(95, Math.max(5, Math.round(5 + ((sIdx + 1) / totalSides) * 90)));
     if (pct !== lastProgressReported) {
       lastProgressReported = pct;
       onProgress?.(pct);
@@ -2230,16 +2201,50 @@ export async function exportImposedPdf(params: {
   if (sheets.length >= 20) {
     await yieldPdfExportTurn();
   }
-  const exportCopyCount = Math.max(1, Math.min(999, Math.round(exportOptions?.copies ?? 1) || 1));
   let outputDoc = outPdf;
-  if (exportCopyCount > 1 && outPdf.getPageCount() > 0) {
+  if (forcePortraitSheetOrientation && outputDoc.getPageCount() > 0) {
+    const hasLandscapePage = outputDoc.getPages().some((p) => {
+      const sz = p.getSize();
+      return sz.width > sz.height + 1;
+    });
+    if (hasLandscapePage) {
+      const portraitDoc = await PDFDocument.create();
+      portraitDoc.setTitle('PrintStudio Pro — Imposed Output');
+      portraitDoc.setAuthor(userName || 'PrintStudio Pro User');
+      portraitDoc.setCreator('PrintStudio Pro v1.0');
+      portraitDoc.setProducer('PrintStudio Pro Vector Imposition Engine (pdf-lib)');
+      const srcPages = outputDoc.getPages();
+      for (const srcPage of srcPages) {
+        const { width: srcW, height: srcH } = srcPage.getSize();
+        if (srcW > srcH + 1) {
+          const portraitPage = portraitDoc.addPage([srcH, srcW]);
+          if (srcPage.node.Contents()) {
+            const [embeddedPage] = await portraitDoc.embedPages([srcPage]);
+            portraitPage.drawPage(embeddedPage, {
+              x: srcH,
+              y: 0,
+              width: srcW,
+              height: srcH,
+              rotate: degrees(90),
+            });
+          }
+        } else {
+          const [copiedPage] = await portraitDoc.copyPages(outputDoc, [srcPages.indexOf(srcPage)]);
+          portraitDoc.addPage(copiedPage);
+        }
+      }
+      outputDoc = portraitDoc;
+    }
+  }
+  const exportCopyCount = Math.max(1, Math.min(999, Math.round(exportOptions?.copies ?? 1) || 1));
+  if (exportCopyCount > 1 && outputDoc.getPageCount() > 0) {
     const collatedPdf = await PDFDocument.create();
     const copySequence = buildCollatedSheetIndices(
-      outPdf.getPageCount(),
+      outputDoc.getPageCount(),
       exportCopyCount,
       exportOptions?.collate !== false
     );
-    const copiedPages = await collatedPdf.copyPages(outPdf, copySequence);
+    const copiedPages = await collatedPdf.copyPages(outputDoc, copySequence);
     for (const p of copiedPages) collatedPdf.addPage(p);
     outputDoc = collatedPdf;
   }

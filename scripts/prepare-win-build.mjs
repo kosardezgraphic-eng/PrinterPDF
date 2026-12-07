@@ -84,4 +84,10 @@ if (!existsSync(path.join(root, 'scripts', 'install-virtual-printer.ps1'))) {
 if (!existsSync(path.join(root, 'build', 'installer.nsh'))) {
   fail('missing build/installer.nsh — NSIS installer/uninstaller virtual printer hooks are missing');
 }
+if (!existsSync(path.join(root, 'build', 'icon.ico'))) {
+  fail('missing build/icon.ico — run "node scripts/generate-app-icons.mjs" to generate the Windows application icon');
+}
+if (!existsSync(path.join(root, 'build', 'icon.png'))) {
+  fail('missing build/icon.png — run "node scripts/generate-app-icons.mjs" to generate the PNG application icon');
+}
 console.log('[win-build] ready for electron-builder');

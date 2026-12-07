@@ -649,6 +649,32 @@ export interface PrinterProfileSettings {
   borderless?: boolean;
 }
 
+export interface SavedPrinterHardwareConfig {
+  paperSize?: PaperSizeId;
+  paperName?: string;
+  paperWidthMm?: number;
+  paperHeightMm?: number;
+  tray?: string;
+  mediaType?: string;
+  duplexMode?: DuplexMode;
+  orientation?: PageOrientation;
+  colorMode?: 'color' | 'grayscale' | 'monochrome';
+  dpi?: number;
+  quality?: 'draft' | 'normal' | 'high';
+  collate?: boolean;
+  staple?: string;
+  outputBin?: string;
+  holePunch?: string;
+  fold?: string;
+  borderless?: boolean;
+  /**
+   * When enabled for a printer, duplex jobs always send Portrait paper dimensions to the driver,
+   * rotate Landscape imposed sheets 90° to Portrait, and let the software choose Vertical (long-edge)
+   * vs Horizontal (short-edge) duplexing automatically.
+   */
+  autoPortraitDuplex?: boolean;
+}
+
 export interface PrinterInfo {
   name: string;
   driverName: string;
@@ -717,10 +743,8 @@ export interface PrintJobRequest {
   fold?: string;
   borderless?: boolean;
   mirrorPrint?: boolean;
-  /** Rotate back-side sheets 180 degrees to correct printers that invert duplex backs upside-down. */
-  invertDuplexBack?: boolean;
-  /** Run duplex printing in software-controlled 2-pass simplex mode (fronts first, prompt, then backs). */
-  softwareDuplex?: boolean;
+  autoPortraitDuplex?: boolean;
+  autoDetectedDuplexDirection?: 'vertical' | 'horizontal';
 }
 
 /**
@@ -860,10 +884,10 @@ export interface AppSettings {
   previewFidelity: PreviewFidelity;
   /** Automatically straighten tilted document scans on image import using offline CV deskew. */
   autoDeskewOnImport?: boolean;
-  /** Printer names configured to rotate back sides by 180° during duplex printing (fixes upside-down duplex printers). */
-  duplexInvertBackPrinters?: string[];
-  /** Printer names configured so PrintStudio Pro controls duplexing in software (2-pass front/back simplex). */
-  softwareDuplexPrinters?: string[];
+  /** Default printer chosen inside PrintStudio Pro Settings (overrides OS default on startup). */
+  defaultPrinterName?: string;
+  /** Per-printer hardware defaults saved in Settings so each device keeps its own profile. */
+  printerHardwareDefaults?: Record<string, SavedPrinterHardwareConfig>;
 }
 
 /** `fast` = stored bitmap only, `crisp` = render the source page at display resolution. */
@@ -1300,6 +1324,200 @@ export function sanitizePrinterInfo(printer: PrinterInfo): PrinterInfo {
  * default value rather than a crash on the next render. The caller merges the result over its own
  * defaults, which is why the return type is a `Partial`.
  */
+const VALID_PAPER_SIZE_IDS: readonly PaperSizeId[] = [
+  'A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'B4', 'B5', 'Letter', 'Legal', 'Custom',
+];
+
+export function sanitizeSavedPrinterHardwareConfig(raw: unknown): SavedPrinterHardwareConfig {
+  if (!raw || typeof raw !== 'object') return {};
+  const src = raw as Record<string, unknown>;
+  const out: SavedPrinterHardwareConfig = {};
+  const oneOf = <T extends string>(value: unknown, allowed: readonly T[]): value is T =>
+    typeof value === 'string' && (allowed as readonly string[]).includes(value);
+  const text = (value: unknown, maxLength = 160): string | undefined => {
+    if (typeof value !== 'string') return undefined;
+    const cleaned = sanitizeDriverText(value).slice(0, maxLength);
+    return cleaned || undefined;
+  };
+  const num = (value: unknown, min: number, max: number): number | undefined =>
+    typeof value === 'number' && Number.isFinite(value)
+      ? Math.min(max, Math.max(min, value))
+      : undefined;
+
+  if (oneOf(src.paperSize, VALID_PAPER_SIZE_IDS)) out.paperSize = src.paperSize;
+  const paperName = text(src.paperName, 120); if (paperName) out.paperName = paperName;
+  const wMm = num(src.paperWidthMm, 10, 3000); if (wMm !== undefined) out.paperWidthMm = wMm;
+  const hMm = num(src.paperHeightMm, 10, 3000); if (hMm !== undefined) out.paperHeightMm = hMm;
+  const tray = text(src.tray, 120); if (tray) out.tray = tray;
+  const mediaType = text(src.mediaType, 120); if (mediaType) out.mediaType = mediaType;
+  if (oneOf(src.duplexMode, ['none', 'long-edge', 'short-edge'] as const)) out.duplexMode = src.duplexMode;
+  if (oneOf(src.orientation, ['portrait', 'landscape'] as const)) out.orientation = src.orientation;
+  if (oneOf(src.colorMode, ['color', 'grayscale', 'monochrome'] as const)) out.colorMode = src.colorMode;
+  const dpi = num(src.dpi, 72, 4800); if (dpi !== undefined) out.dpi = Math.round(dpi);
+  if (oneOf(src.quality, ['draft', 'normal', 'high'] as const)) out.quality = src.quality;
+  if (typeof src.collate === 'boolean') out.collate = src.collate;
+  const staple = text(src.staple, 120); if (staple) out.staple = staple;
+  const outputBin = text(src.outputBin, 120); if (outputBin) out.outputBin = outputBin;
+  const holePunch = text(src.holePunch, 120); if (holePunch) out.holePunch = holePunch;
+  const fold = text(src.fold, 120); if (fold) out.fold = fold;
+  if (typeof src.borderless === 'boolean') out.borderless = src.borderless;
+  if (typeof src.autoPortraitDuplex === 'boolean') out.autoPortraitDuplex = src.autoPortraitDuplex;
+  return out;
+}
+
+export function findSavedPrinterConfigKey(
+  map: Record<string, SavedPrinterHardwareConfig> | undefined,
+  printerName: string | undefined | null
+): string | undefined {
+  if (!map || !printerName) return undefined;
+  const trimmed = printerName.trim();
+  if (!trimmed) return undefined;
+  if (Object.prototype.hasOwnProperty.call(map, trimmed)) return trimmed;
+  const lower = trimmed.toLowerCase();
+  return Object.keys(map).find((k) => k.trim().toLowerCase() === lower);
+}
+
+export function getSavedPrinterHardwareConfig(
+  settings: Pick<AppSettings, 'printerHardwareDefaults'> | undefined | null,
+  printerName: string | undefined | null
+): SavedPrinterHardwareConfig | undefined {
+  const map = settings?.printerHardwareDefaults;
+  const key = findSavedPrinterConfigKey(map, printerName);
+  return key && map ? map[key] : undefined;
+}
+
+export function isPrinterAutoPortraitDuplexEnabled(
+  settings: Pick<AppSettings, 'printerHardwareDefaults'> | undefined | null,
+  printerName: string | undefined | null
+): boolean {
+  return Boolean(getSavedPrinterHardwareConfig(settings, printerName)?.autoPortraitDuplex);
+}
+
+export function mergeSavedHardwareIntoProfile(
+  printer: PrinterInfo,
+  saved: SavedPrinterHardwareConfig | undefined
+): PrinterProfileSettings {
+  if (!saved) return printer.activeProfile;
+  const base = printer.activeProfile;
+  const caps = printer.capabilities;
+  const colorMode: PrinterProfileSettings['colorMode'] =
+    !caps.supportsColor
+      ? 'monochrome'
+      : saved.colorMode ?? base.colorMode;
+  return {
+    ...base,
+    printerName: printer.name,
+    ...(saved.paperSize !== undefined ? { paperSize: saved.paperSize } : {}),
+    ...(saved.paperName !== undefined ? { paperName: saved.paperName } : {}),
+    ...(saved.paperWidthMm !== undefined ? { paperWidthMm: saved.paperWidthMm } : {}),
+    ...(saved.paperHeightMm !== undefined ? { paperHeightMm: saved.paperHeightMm } : {}),
+    ...(saved.tray !== undefined ? { tray: saved.tray } : {}),
+    ...(saved.mediaType !== undefined ? { mediaType: saved.mediaType } : {}),
+    ...(saved.duplexMode !== undefined ? { duplexMode: saved.duplexMode } : {}),
+    ...(saved.orientation !== undefined ? { orientation: saved.orientation } : {}),
+    colorMode,
+    ...(saved.dpi !== undefined ? { dpi: saved.dpi } : {}),
+    ...(saved.quality !== undefined ? { quality: saved.quality } : {}),
+    ...(saved.collate !== undefined ? { collate: saved.collate } : {}),
+    ...(saved.staple !== undefined ? { staple: saved.staple } : {}),
+    ...(saved.outputBin !== undefined ? { outputBin: saved.outputBin } : {}),
+    ...(saved.holePunch !== undefined ? { holePunch: saved.holePunch } : {}),
+    ...(saved.fold !== undefined ? { fold: saved.fold } : {}),
+    ...(saved.borderless !== undefined ? { borderless: saved.borderless } : {}),
+  };
+}
+
+export function applySavedHardwareDefaultsToPrinters(
+  printers: PrinterInfo[],
+  settings: Pick<AppSettings, 'printerHardwareDefaults' | 'defaultPrinterName'> | undefined | null
+): PrinterInfo[] {
+  const defaultKey = settings?.defaultPrinterName?.trim().toLowerCase() ?? '';
+  let changed = false;
+  const next = printers.map((p) => {
+    const saved = getSavedPrinterHardwareConfig(settings, p.name);
+    const mergedProfile = mergeSavedHardwareIntoProfile(p, saved);
+    const appIsDefault = defaultKey ? p.name.trim().toLowerCase() === defaultKey : p.isDefault;
+    if (mergedProfile === p.activeProfile && appIsDefault === p.isDefault) {
+      return p;
+    }
+    changed = true;
+    return {
+      ...p,
+      isDefault: appIsDefault,
+      activeProfile: mergedProfile,
+    };
+  });
+  return changed ? next : printers;
+}
+
+export interface AutoPortraitDuplexPlan {
+  active: boolean;
+  driverOrientation: PageOrientation;
+  driverPaperWidthMm: number;
+  driverPaperHeightMm: number;
+  driverDuplexMode: DuplexMode;
+  rotateLandscapePdfToPortrait: boolean;
+  detectedDirection: 'vertical' | 'horizontal' | null;
+}
+
+/**
+ * Resolves how a print job is sent to the printer driver when "Assume all printer sheets are
+ * Portrait and auto-detect Vertical/Horizontal duplex" (`autoPortraitDuplex`) is checked:
+ *  - Driver orientation is ALWAYS forced to `'portrait'` with short <= long dimensions.
+ *  - If the imposed sheet is Landscape (`width > height`), the imposed PDF pages are rotated 90°
+ *    CCW into Portrait pages and the printer uses Horizontal (`'short-edge'`) duplex so front/back
+ *    turn sideways like a Landscape book with zero upside-down flipping.
+ *  - If the imposed sheet is Portrait (`height >= width`), PDF stays Portrait; 1-up content that was
+ *    auto-rotated 90°/270° to Landscape inside the Portrait sheet uses `'short-edge'` (Horizontal),
+ *    while upright Portrait content uses `'long-edge'` (Vertical).
+ */
+export function resolveAutoPortraitDuplexPlan(params: {
+  sheetWidthMm: number;
+  sheetHeightMm: number;
+  requestedDuplex: DuplexMode;
+  autoPortraitDuplex: boolean;
+  cellsRotatedLandscape?: boolean;
+}): AutoPortraitDuplexPlan {
+  const shortMm = Math.min(params.sheetWidthMm, params.sheetHeightMm);
+  const longMm = Math.max(params.sheetWidthMm, params.sheetHeightMm);
+  const isLandscapeSheet = params.sheetWidthMm > params.sheetHeightMm + 0.5;
+
+  if (!params.autoPortraitDuplex || params.requestedDuplex === 'none') {
+    return {
+      active: false,
+      driverOrientation: isLandscapeSheet ? 'landscape' : 'portrait',
+      driverPaperWidthMm: shortMm,
+      driverPaperHeightMm: longMm,
+      driverDuplexMode: params.requestedDuplex,
+      rotateLandscapePdfToPortrait: false,
+      detectedDirection: null,
+    };
+  }
+
+  if (isLandscapeSheet) {
+    return {
+      active: true,
+      driverOrientation: 'portrait',
+      driverPaperWidthMm: shortMm,
+      driverPaperHeightMm: longMm,
+      driverDuplexMode: 'short-edge',
+      rotateLandscapePdfToPortrait: true,
+      detectedDirection: 'horizontal',
+    };
+  }
+
+  const useHorizontal = Boolean(params.cellsRotatedLandscape);
+  return {
+    active: true,
+    driverOrientation: 'portrait',
+    driverPaperWidthMm: shortMm,
+    driverPaperHeightMm: longMm,
+    driverDuplexMode: useHorizontal ? 'short-edge' : 'long-edge',
+    rotateLandscapePdfToPortrait: false,
+    detectedDirection: useHorizontal ? 'horizontal' : 'vertical',
+  };
+}
+
 export function sanitizeAppSettings(raw: unknown): Partial<AppSettings> {
   if (!raw || typeof raw !== 'object') return {};
   const source = raw as Record<string, unknown>;
@@ -1325,26 +1543,21 @@ export function sanitizeAppSettings(raw: unknown): Partial<AppSettings> {
   const autoSave = num(source.autoSaveIntervalSec, 0, 3600); if (autoSave !== null) out.autoSaveIntervalSec = autoSave;
   if (typeof source.autoSelectPrinterByPaperAndColor === 'boolean') out.autoSelectPrinterByPaperAndColor = source.autoSelectPrinterByPaperAndColor;
   if (typeof source.autoDeskewOnImport === 'boolean') out.autoDeskewOnImport = source.autoDeskewOnImport;
-  const cleanPrinterNameList = (rawList: unknown): string[] | undefined => {
-    if (!Array.isArray(rawList)) return undefined;
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const entry of rawList) {
-      if (typeof entry !== 'string') continue;
-      const cleaned = sanitizeDriverText(entry).slice(0, 260);
-      if (!cleaned) continue;
-      const key = cleaned.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      list.push(cleaned);
-      if (list.length >= 200) break;
+  const defaultPrinterName = text(source.defaultPrinterName, 240);
+  if (defaultPrinterName !== null) out.defaultPrinterName = defaultPrinterName;
+  if (source.printerHardwareDefaults && typeof source.printerHardwareDefaults === 'object' && !Array.isArray(source.printerHardwareDefaults)) {
+    const hwMap: Record<string, SavedPrinterHardwareConfig> = {};
+    for (const [rawName, rawCfg] of Object.entries(source.printerHardwareDefaults as Record<string, unknown>)) {
+      const cleanName = sanitizeDriverText(rawName).slice(0, 240);
+      if (!cleanName) continue;
+      const cfg = sanitizeSavedPrinterHardwareConfig(rawCfg);
+      if (Object.keys(cfg).length > 0) {
+        hwMap[cleanName] = cfg;
+      }
+      if (Object.keys(hwMap).length >= 64) break;
     }
-    return list;
-  };
-  const invertList = cleanPrinterNameList(source.duplexInvertBackPrinters);
-  if (invertList) out.duplexInvertBackPrinters = invertList;
-  const softwareDuplexList = cleanPrinterNameList(source.softwareDuplexPrinters);
-  if (softwareDuplexList) out.softwareDuplexPrinters = softwareDuplexList;
+    out.printerHardwareDefaults = hwMap;
+  }
   return out;
 }
 
@@ -1776,44 +1989,5 @@ export interface LithoWriteFileEntry {
 export interface LithoWriteFilesResult {
   folderPath: string;
   writtenFiles: string[];
-}
-
-function normalizePrinterKey(printerName: string | undefined | null): string {
-  return sanitizeDriverText(printerName).toLowerCase();
-}
-
-export function isPrinterDuplexBackInverted(
-  printerName: string | undefined | null,
-  settings?: Pick<AppSettings, 'duplexInvertBackPrinters'> | null
-): boolean {
-  const key = normalizePrinterKey(printerName);
-  if (!key || !settings?.duplexInvertBackPrinters?.length) return false;
-  return settings.duplexInvertBackPrinters.some((entry) => normalizePrinterKey(entry) === key);
-}
-
-export function isPrinterSoftwareDuplexEnabled(
-  printerName: string | undefined | null,
-  settings?: Pick<AppSettings, 'softwareDuplexPrinters'> | null
-): boolean {
-  const key = normalizePrinterKey(printerName);
-  if (!key || !settings?.softwareDuplexPrinters?.length) return false;
-  return settings.softwareDuplexPrinters.some((entry) => normalizePrinterKey(entry) === key);
-}
-
-export function togglePrinterNameInList(
-  list: readonly string[] | undefined,
-  printerName: string | undefined | null,
-  enabled?: boolean
-): string[] {
-  const cleaned = sanitizeDriverText(printerName).slice(0, 260);
-  if (!cleaned) return [...(list ?? [])];
-  const targetKey = cleaned.toLowerCase();
-  const exists = (list ?? []).some((item) => normalizePrinterKey(item) === targetKey);
-  const shouldEnable = typeof enabled === 'boolean' ? enabled : !exists;
-  const filtered = (list ?? []).filter((item) => normalizePrinterKey(item) !== targetKey);
-  if (shouldEnable) {
-    filtered.push(cleaned);
-  }
-  return filtered;
 }
 

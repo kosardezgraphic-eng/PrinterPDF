@@ -2,7 +2,10 @@ node_modules/
 dist/
 dist-electron/
 release/
-build/
+build/*
+!build/installer.nsh
+!build/icon.ico
+!build/icon.png
 out/
 .vite/
 *.log

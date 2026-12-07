@@ -66,8 +66,7 @@ import {
 import { formatLocalizedNumber } from '../i18n/shamsi';
 import {
   STANDARD_PAPER_SIZES,
-  isPrinterDuplexBackInverted,
-  isPrinterSoftwareDuplexEnabled,
+  isPrinterAutoPortraitDuplexEnabled,
   type ComputedSheetSide,
   type DuplexMode,
   type LayoutSettings,
@@ -165,11 +164,9 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     setDefaultPrinter,
     openPrinterPreferences,
     updatePrinterProfile,
+    togglePrinterAutoPortraitDuplex,
     refreshPrinterMargins,
     silentPrintNow,
-    togglePrinterDuplexInvertBack,
-    togglePrinterSoftwareDuplex,
-    setModalState,
     controlSpoolerJob,
     purgePrinterQueue,
     removeBatchJob,
@@ -2694,16 +2691,6 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                             Default
                           </span>
                         )}
-                        {isPrinterDuplexBackInverted(p.name, settings) && (
-                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-bold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
-                            180°
-                          </span>
-                        )}
-                        {isPrinterSoftwareDuplexEnabled(p.name, settings) && (
-                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[9px] font-bold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
-                            {lang === 'fa' ? 'دورو نرم‌افزار' : 'SW Duplex'}
-                          </span>
-                        )}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400">
                         <span>{p.driverName}</span>
@@ -2766,25 +2753,16 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                       : 'Hardware & Driver Capabilities'}
                   </span>
                 </h4>
-                <div className="flex items-center gap-1.5">
+                {activePrinter && (
                   <button
                     type="button"
-                    onClick={() => setModalState('printerSettings', true)}
-                    className="rounded-lg border border-indigo-300 bg-indigo-50 px-2 py-1 text-[10.5px] font-bold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/20 dark:text-indigo-200 cursor-pointer whitespace-nowrap shrink-0"
+                    onClick={() => void silentPrintNow()}
+                    className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    {lang === 'fa' ? 'تنظیمات پرینترها' : 'Printer Settings'}
+                    <Zap className="h-3 w-3" />
+                    <span>{lang === 'fa' ? 'چاپ فوری' : 'Quick Print'}</span>
                   </button>
-                  {activePrinter && (
-                    <button
-                      type="button"
-                      onClick={() => void silentPrintNow()}
-                      className="flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-500 cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      <Zap className="h-3 w-3" />
-                      <span>{lang === 'fa' ? 'چاپ فوری' : 'Quick Print'}</span>
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
 
               {!activePrinter || !caps || !prof ? (
@@ -3048,41 +3026,8 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                     )}
                   </div>
 
-                  <div className="space-y-1 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2 text-[10.5px] dark:border-indigo-500/35 dark:bg-indigo-950/30">
-                    <label className="flex items-center gap-1.5 cursor-pointer text-slate-800 dark:text-slate-200">
-                      <input
-                        type="checkbox"
-                        checked={isPrinterDuplexBackInverted(activePrinter.name, settings)}
-                        onChange={(e) =>
-                          togglePrinterDuplexInvertBack(activePrinter.name, e.target.checked)
-                        }
-                        className="accent-indigo-600"
-                      />
-                      <span>
-                        {lang === 'fa'
-                          ? 'چرخاندن ۱۸۰ درجه پشت برگه در چاپ دورو (رفع سروته شدن)'
-                          : 'Rotate back side 180° in duplex (fix upside-down backs)'}
-                      </span>
-                    </label>
-                    <label className="flex items-center gap-1.5 cursor-pointer text-slate-800 dark:text-slate-200">
-                      <input
-                        type="checkbox"
-                        checked={isPrinterSoftwareDuplexEnabled(activePrinter.name, settings)}
-                        onChange={(e) =>
-                          togglePrinterSoftwareDuplex(activePrinter.name, e.target.checked)
-                        }
-                        className="accent-indigo-600"
-                      />
-                      <span>
-                        {lang === 'fa'
-                          ? 'کنترل پشت و رو زدن توسط نرم‌افزار (چاپ دو مرحله‌ای)'
-                          : 'Software-controlled duplex (2-pass front/back)'}
-                      </span>
-                    </label>
-                  </div>
-
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200 text-[10px] text-slate-500 dark:border-slate-800/80 dark:text-slate-400 tabular-nums">
-                    <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
                       <label className="flex items-center gap-1 cursor-pointer text-slate-700 dark:text-slate-200">
                         <input
                           type="checkbox"
@@ -3108,6 +3053,23 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                           <span>{lang === 'fa' ? 'بدون حاشیه' : 'Borderless'}</span>
                         </label>
                       )}
+                      <label className="flex items-center gap-1 cursor-pointer text-indigo-700 dark:text-indigo-300 font-semibold">
+                        <input
+                          type="checkbox"
+                          data-drawer-auto-portrait-duplex
+                          checked={isPrinterAutoPortraitDuplexEnabled(
+                            settings,
+                            activePrinter.name
+                          )}
+                          onChange={(e) =>
+                            togglePrinterAutoPortraitDuplex(activePrinter.name, e.target.checked)
+                          }
+                          className="accent-indigo-600"
+                        />
+                        <span>
+                          {lang === 'fa' ? 'دوروی عمودی خودکار' : 'Auto Portrait-Duplex'}
+                        </span>
+                      </label>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <span>

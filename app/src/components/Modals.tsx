@@ -18,11 +18,11 @@ import {
   Keyboard,
   SaveAll,
   Sparkles,
-  RotateCw,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { PrinterRetryButton, PrinterServiceStatus } from './PrinterStatus';
 import { SettingsPresetPanel } from './SettingsPresets';
+import { SettingsPrinterHardwareSection } from './SettingsPrinterHardwareSection';
 import { PageSetupModal } from './PageSetupModal';
 import { SHORTCUT_GROUPS, getShortcutDescription } from '../engine/shortcutsCatalog';
 import { computeCounterSummary } from '../engine/counterEngine';
@@ -35,8 +35,8 @@ import { triggerBlobDownload } from '../engine/pdfHelpers';
 import { formatLocalizedNumber, formatShamsiDate } from '../i18n/shamsi';
 import {
   STANDARD_PAPER_SIZES,
-  isPrinterDuplexBackInverted,
-  isPrinterSoftwareDuplexEnabled,
+  isPrinterAutoPortraitDuplexEnabled,
+  resolveAutoPortraitDuplexPlan,
   type DuplexMode,
   type PageOrientation,
 } from '@shared/models';
@@ -63,12 +63,10 @@ export const ModalsAndToasts: React.FC = () => {
     showOnboardingTour,
     showShortcutsModal,
     showSaveAsModal,
-    showPrinterSettingsModal,
     isExportingPdf,
     quickPrintCopies,
     quickPrintCollate,
     pendingDuplexPrint,
-    pendingSoftwareDuplexPass2,
     printProgress,
     pdfPreviewModal,
     toasts,
@@ -79,10 +77,6 @@ export const ModalsAndToasts: React.FC = () => {
     setQuickPrintCollate,
     openPrinterPreferences,
     submitPrintJob,
-    togglePrinterDuplexInvertBack,
-    togglePrinterSoftwareDuplex,
-    continueSoftwareDuplexPass2,
-    cancelSoftwareDuplexPass2,
     confirmDuplexPrint,
     dismissDuplexPrint,
     cancelActivePrintJob,
@@ -94,6 +88,7 @@ export const ModalsAndToasts: React.FC = () => {
     savePspProject,
     exportMergedOrImposedPdf,
     updateSettings,
+    togglePrinterAutoPortraitDuplex,
     dismissToast,
   } = useAppStore();
 
@@ -102,14 +97,11 @@ export const ModalsAndToasts: React.FC = () => {
   const summary = computeCounterSummary(documents, pages, layout, settings);
 
   useEffect(() => {
-    if (!pdfPreviewModal && !showShortcutsModal && !showSaveAsModal && !showPrinterSettingsModal) return;
+    if (!pdfPreviewModal && !showShortcutsModal && !showSaveAsModal) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         if (showSaveAsModal) {
           setModalState('saveAs', false);
-        }
-        if (showPrinterSettingsModal) {
-          setModalState('printerSettings', false);
         }
         if (showShortcutsModal) {
           setModalState('shortcuts', false);
@@ -121,7 +113,7 @@ export const ModalsAndToasts: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pdfPreviewModal, closePdfPreviewModal, showShortcutsModal, showSaveAsModal, showPrinterSettingsModal, setModalState]);
+  }, [pdfPreviewModal, closePdfPreviewModal, showShortcutsModal, showSaveAsModal, setModalState]);
 
   const fieldCls =
     'w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white';
@@ -174,11 +166,6 @@ export const ModalsAndToasts: React.FC = () => {
   const [saveAsFileName, setSaveAsFileName] = useState('PrintStudio-Output');
   const [saveAsOnlyHighlighted, setSaveAsOnlyHighlighted] = useState(false);
 
-  // Printer Settings & Software Duplex Pass-2 local state
-  const [manualPrinterNameInput, setManualPrinterNameInput] = useState('');
-  const [pass2ReverseOrder, setPass2ReverseOrder] = useState(true);
-  const [pass2InvertBack, setPass2InvertBack] = useState(false);
-
   React.useEffect(() => {
     if (!showSaveAsModal) return;
     const baseName =
@@ -195,16 +182,8 @@ export const ModalsAndToasts: React.FC = () => {
     setQuickDuplexMode(pendingDuplexPrint.duplexMode ?? 'long-edge');
   }, [pendingDuplexPrint, layout.orientation]);
 
-  React.useEffect(() => {
-    if (!pendingSoftwareDuplexPass2) return;
-    setPass2ReverseOrder(pendingSoftwareDuplexPass2.reverseBackOrder);
-    setPass2InvertBack(pendingSoftwareDuplexPass2.invertDuplexBackSides);
-  }, [pendingSoftwareDuplexPass2]);
-
   const selectedPrinter =
     printers.find((p) => p.name === selectedPrinterName) ?? printers[0];
-  const isSelectedPrinterInvertBack = isPrinterDuplexBackInverted(selectedPrinter?.name, settings);
-  const isSelectedPrinterSoftwareDuplex = isPrinterSoftwareDuplexEnabled(selectedPrinter?.name, settings);
 
   const activeProfile = selectedPrinter?.activeProfile;
   const caps = selectedPrinter?.capabilities;
@@ -273,6 +252,33 @@ export const ModalsAndToasts: React.FC = () => {
   const sheetDims = getSheetDimensionsMm(layout);
   const sheets = computeImpositionSheets(pages, layout);
   const manualDuplexInfo = computeManualDuplexPasses(sheets, layout.duplexMode);
+  const printAutoPortraitEnabled = isPrinterAutoPortraitDuplexEnabled(
+    settings,
+    selectedPrinter?.name
+  );
+  const cellsMostlyRotatedLandscape = (() => {
+    if (layout.rows !== 1 || layout.cols !== 1 || layout.booklet?.enabled || layout.poster) {
+      return false;
+    }
+    let landscapeCount = 0;
+    let totalCount = 0;
+    for (const s of sheets) {
+      for (const c of s.cells) {
+        if (!c.page) continue;
+        totalCount++;
+        const deg = Math.abs(c.page.rotation ?? 0) % 180;
+        if (deg === 90) landscapeCount++;
+      }
+    }
+    return totalCount > 0 && landscapeCount * 2 >= totalCount;
+  })();
+  const printAutoPortraitPlan = resolveAutoPortraitDuplexPlan({
+    sheetWidthMm: sheetDims.widthMm,
+    sheetHeightMm: sheetDims.heightMm,
+    requestedDuplex: duplexMode,
+    autoPortraitDuplex: printAutoPortraitEnabled,
+    cellsRotatedLandscape: cellsMostlyRotatedLandscape,
+  });
   const pdfRecommendation = detectPdfPaperRecommendation(documents, pages);
   const selectedPaperOption = paperOptions.find(
     (o) => o.name === selectedPaperName || String(o.id) === selectedPaperName
@@ -613,6 +619,18 @@ export const ModalsAndToasts: React.FC = () => {
                       className="rounded-xl border border-emerald-500/40 bg-emerald-50 px-2.5 py-2 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 dark:bg-emerald-600/15 dark:text-emerald-300 dark:hover:bg-emerald-600/25 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       {isFa ? 'تنظیمات درایور ویندوز' : 'Driver Preferences'}
+                    </button>
+                    <button
+                      type="button"
+                      data-print-open-settings
+                      onClick={() => {
+                        setModalState('print', false);
+                        setModalState('settings', true);
+                      }}
+                      title={isFa ? 'مدیریت پیش‌فرض پرینترها در تنظیمات' : 'Manage per-printer defaults in Settings'}
+                      className="rounded-xl border border-slate-300 bg-slate-50 px-2 py-2 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Settings className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -1158,6 +1176,24 @@ export const ModalsAndToasts: React.FC = () => {
                           : 'Mirror Print (T-shirt / Mug / Transfer)'}
                       </span>
                     </label>
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          data-print-auto-portrait-duplex
+                          disabled={!selectedPrinter}
+                          checked={printAutoPortraitEnabled}
+                          onChange={(e) =>
+                            selectedPrinter &&
+                            togglePrinterAutoPortraitDuplex(selectedPrinter.name, e.target.checked)
+                          }
+                          className="accent-indigo-600"
+                        />
+                        <span>
+                          {isFa
+                            ? 'دوروی عمودی خودکار (برگه همیشه عمودی + تشخیص عمودی/افقی)'
+                            : 'Auto Portrait-Duplex (always Portrait + auto Vertical/Horizontal)'}
+                        </span>
+                      </label>
                     {caps?.supportsBorderless && (
                       <label className="flex items-center gap-2 cursor-pointer">
                         <input
@@ -1179,51 +1215,6 @@ export const ModalsAndToasts: React.FC = () => {
                   </div>
                 </div>
 
-                {selectedPrinter && (
-                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-2.5 text-[11px] dark:border-indigo-500/35 dark:bg-indigo-950/30 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-indigo-800 dark:text-indigo-200">
-                        {isFa ? 'کالیبراسیون پشت و رو برای این پرینتر:' : 'Per-Printer Duplex Control:'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setModalState('printerSettings', true)}
-                        className="rounded-lg border border-indigo-300 bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-slate-800 dark:text-indigo-300 cursor-pointer whitespace-nowrap"
-                      >
-                        {isFa ? 'تنظیمات پرینترها' : 'Printer Settings'}
-                      </button>
-                    </div>
-                    <label className="flex items-center gap-2 cursor-pointer text-slate-800 dark:text-slate-200">
-                      <input
-                        type="checkbox"
-                        data-print-dialog-invert-back
-                        checked={isSelectedPrinterInvertBack}
-                        onChange={(e) => togglePrinterDuplexInvertBack(selectedPrinter.name, e.target.checked)}
-                        className="accent-indigo-600"
-                      />
-                      <span>
-                        {isFa
-                          ? 'چرخاندن ۱۸۰ درجه پشت برگه در چاپ دورو (رفع سروته شدن)'
-                          : 'Rotate duplex back side 180° (fix upside-down backs)'}
-                      </span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer text-slate-800 dark:text-slate-200">
-                      <input
-                        type="checkbox"
-                        data-print-dialog-software-duplex
-                        checked={isSelectedPrinterSoftwareDuplex}
-                        onChange={(e) => togglePrinterSoftwareDuplex(selectedPrinter.name, e.target.checked)}
-                        className="accent-indigo-600"
-                      />
-                      <span>
-                        {isFa
-                          ? 'کنترل کامل پشت و رو زدن توسط نرم‌افزار (چاپ دو مرحله‌ای رو سپس پشت)'
-                          : 'Software-controlled duplex (2-pass front then back)'}
-                      </span>
-                    </label>
-                  </div>
-                )}
-
                 {/* Final Pre-Flight Summary Box */}
                 <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-[11px] leading-relaxed text-slate-700 dark:border-sky-500/30 dark:bg-sky-950/30 dark:text-slate-200 tabular-nums">
                   <div className="font-bold text-sky-700 dark:text-sky-300">
@@ -1241,14 +1232,31 @@ export const ModalsAndToasts: React.FC = () => {
                       ? (isFa ? 'مرتب (1·2·3)' : 'Collated (1·2·3)')
                       : (isFa ? 'سری‌چین (1·1·2)' : 'Uncollated (1·1·2)')}
                   </div>
-                  {isSelectedPrinterInvertBack && duplexMode !== 'none' && (
-                    <div className="font-bold text-indigo-700 dark:text-indigo-300">
-                      • {isFa ? 'چرخش ۱۸۰ درجه پشت برگه برای این پرینتر فعال است' : 'Back-side 180° duplex rotation enabled for this printer'}
-                    </div>
-                  )}
-                  {isSelectedPrinterSoftwareDuplex && duplexMode !== 'none' && (
-                    <div className="font-bold text-indigo-700 dark:text-indigo-300">
-                      • {isFa ? 'کنترل پشت و رو با نرم‌افزار (دو مرحله‌ای تک‌رو)' : 'Software-controlled 2-pass duplex enabled'}
+                  {printAutoPortraitPlan.active && (
+                    <div
+                      data-print-auto-portrait-summary
+                      className="font-bold text-indigo-700 dark:text-indigo-300"
+                    >
+                      •{' '}
+                      {isFa
+                        ? `کنترل دوروی عمودی فعال: کاغذ درایور عمودی (Portrait) · تشخیص خودکار جهت پشت‌ورو: ${
+                            printAutoPortraitPlan.detectedDirection === 'horizontal'
+                              ? 'افقی (Short-Edge)'
+                              : 'عمودی (Long-Edge)'
+                          }${
+                            printAutoPortraitPlan.rotateLandscapePdfToPortrait
+                              ? ' · چرخش ۹۰° صفحات افقی به عمودی'
+                              : ''
+                          }`
+                        : `Auto Portrait-Duplex active: driver forced Portrait · auto flip: ${
+                            printAutoPortraitPlan.detectedDirection === 'horizontal'
+                              ? 'Horizontal (Short-Edge)'
+                              : 'Vertical (Long-Edge)'
+                          }${
+                            printAutoPortraitPlan.rotateLandscapePdfToPortrait
+                              ? ' · Landscape PDF rotated 90° to Portrait'
+                              : ''
+                          }`}
                     </div>
                   )}
                   {mirrorPrint && (
@@ -1309,8 +1317,6 @@ export const ModalsAndToasts: React.FC = () => {
                     outputBin: outputBin || undefined,
                     borderless,
                     mirrorPrint,
-                    invertDuplexBack: isSelectedPrinterInvertBack,
-                    softwareDuplex: isSelectedPrinterSoftwareDuplex,
                   });
                 }}
                 className="flex items-center gap-2 rounded-xl bg-sky-600 px-5 py-2 text-xs font-bold text-white hover:bg-sky-500 cursor-pointer"
@@ -1512,7 +1518,7 @@ export const ModalsAndToasts: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 backdrop-blur-xs dark:bg-black/70">
           <div
             dir={isFa ? 'rtl' : 'ltr'}
-            className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-2xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-2xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
           >
             <div className="mb-3 flex shrink-0 items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
               <div className="flex items-center gap-2">
@@ -1663,37 +1669,25 @@ export const ModalsAndToasts: React.FC = () => {
               </p>
             </div>
 
+            <SettingsPrinterHardwareSection />
+
             <SettingsPresetPanel />
 
             </div>
 
-            <div className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  data-open-shortcuts-from-settings
-                  onClick={() => {
-                    setModalState('settings', false);
-                    setModalState('shortcuts', true);
-                  }}
-                  className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-                >
-                  <Keyboard className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-                  <span>{isFa ? 'راهنمای میانبرهای کیبورد (F1)' : 'Keyboard Shortcuts (F1)'}</span>
-                </button>
-                <button
-                  type="button"
-                  data-open-printer-settings-from-settings
-                  onClick={() => {
-                    setModalState('settings', false);
-                    setModalState('printerSettings', true);
-                  }}
-                  className="flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/15 dark:text-indigo-200 dark:hover:bg-indigo-500/25 cursor-pointer"
-                >
-                  <Printer className="h-4 w-4" aria-hidden="true" />
-                  <span>{isFa ? 'تنظیمات پرینترها (پشت و رو / سروته)' : 'Printer Settings'}</span>
-                </button>
-              </div>
+            <div className="mt-3 flex shrink-0 items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <button
+                type="button"
+                data-open-shortcuts-from-settings
+                onClick={() => {
+                  setModalState('settings', false);
+                  setModalState('shortcuts', true);
+                }}
+                className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                <Keyboard className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                <span>{isFa ? 'راهنمای میانبرهای کیبورد (F1)' : 'Keyboard Shortcuts (F1)'}</span>
+              </button>
               <button
                 type="button"
                 onClick={() => setModalState('settings', false)}
@@ -1823,6 +1817,28 @@ export const ModalsAndToasts: React.FC = () => {
             : isHorizontalTopFlip
               ? 'Sheet flips across its horizontal top edge. Flip upward like a wall calendar or notepad to read both sides upright.'
               : 'Sheet flips across its vertical side edge. Turn sideways like a book to read both front and back upright.';
+
+        const pendingAutoPortrait = isPrinterAutoPortraitDuplexEnabled(
+          settings,
+          pendingDuplexPrint.printerName
+        );
+        const pendingEffectiveDims = {
+          widthMm:
+            quickDuplexOrientation === 'landscape'
+              ? Math.max(sheetDims.widthMm, sheetDims.heightMm)
+              : Math.min(sheetDims.widthMm, sheetDims.heightMm),
+          heightMm:
+            quickDuplexOrientation === 'landscape'
+              ? Math.min(sheetDims.widthMm, sheetDims.heightMm)
+              : Math.max(sheetDims.widthMm, sheetDims.heightMm),
+        };
+        const pendingPlan = resolveAutoPortraitDuplexPlan({
+          sheetWidthMm: pendingEffectiveDims.widthMm,
+          sheetHeightMm: pendingEffectiveDims.heightMm,
+          requestedDuplex: quickDuplexMode,
+          autoPortraitDuplex: pendingAutoPortrait,
+          cellsRotatedLandscape: cellsMostlyRotatedLandscape,
+        });
 
         return (
           <div
@@ -2061,89 +2077,54 @@ export const ModalsAndToasts: React.FC = () => {
                   <div className="mt-1 text-[11px] text-slate-700 dark:text-slate-300">
                     {isFa ? flipDetailFa : flipDetailEn}
                   </div>
+                  <div className="mt-2.5 border-t border-indigo-200/70 pt-2 dark:border-indigo-500/25">
+                    <label className="flex items-start gap-2 text-[11px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-pending-duplex-auto-portrait
+                        checked={pendingAutoPortrait}
+                        onChange={(e) =>
+                          togglePrinterAutoPortraitDuplex(
+                            pendingDuplexPrint.printerName,
+                            e.target.checked
+                          )
+                        }
+                        className="mt-0.5 accent-indigo-600"
+                      />
+                      <span className="font-semibold text-indigo-900 dark:text-indigo-200">
+                        {isFa
+                          ? 'فرض بر عمودی‌بودن همه برگه‌ها برای این پرینتر + تشخیص خودکار عمودی/افقی توسط نرم‌افزار'
+                          : 'Treat all sheets as Portrait for this printer & auto-detect Vertical/Horizontal duplex'}
+                      </span>
+                    </label>
+                    {pendingPlan.active && (
+                      <div
+                        data-pending-duplex-auto-portrait-status
+                        className="mt-1 text-[10.5px] font-bold text-emerald-700 dark:text-emerald-300"
+                      >
+                        {isFa
+                          ? `خروجی درایور: کاغذ عمودی (Portrait) · چرخش ${
+                              pendingPlan.detectedDirection === 'horizontal'
+                                ? 'افقی (Short-Edge)'
+                                : 'عمودی (Long-Edge)'
+                            }${
+                              pendingPlan.rotateLandscapePdfToPortrait
+                                ? ' + تبدیل شیت افقی به عمودی'
+                                : ''
+                            }`
+                          : `Driver output: Portrait sheet · ${
+                              pendingPlan.detectedDirection === 'horizontal'
+                                ? 'Horizontal (Short-Edge)'
+                                : 'Vertical (Long-Edge)'
+                            }${
+                              pendingPlan.rotateLandscapePdfToPortrait
+                                ? ' + Landscape rotated to Portrait'
+                                : ''
+                            }`}
+                      </div>
+                    )}
+                  </div>
                 </div>
-
-                {quickDuplexMode !== 'none' && (() => {
-                  const quickPrinterInvert = isPrinterDuplexBackInverted(
-                    pendingDuplexPrint.printerName,
-                    settings
-                  );
-                  const quickPrinterSoftware = isPrinterSoftwareDuplexEnabled(
-                    pendingDuplexPrint.printerName,
-                    settings
-                  );
-                  return (
-                    <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-700 dark:bg-slate-900/70 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-slate-800 dark:text-slate-200">
-                          {isFa
-                            ? `کالیبراسیون پرینتر «${pendingDuplexPrint.printerName}»:`
-                            : `Printer Calibration (${pendingDuplexPrint.printerName}):`}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setModalState('printerSettings', true)}
-                          className="rounded-lg border border-indigo-300 bg-white px-2 py-0.5 text-[10px] font-bold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-500/40 dark:bg-slate-800 dark:text-indigo-300 cursor-pointer whitespace-nowrap"
-                        >
-                          {isFa ? 'تنظیمات پرینترها' : 'Printer Settings'}
-                        </button>
-                      </div>
-                      <div className="flex flex-col gap-1.5 text-[11px]">
-                        <label className="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-200">
-                          <input
-                            type="checkbox"
-                            data-quick-duplex-invert-back
-                            checked={quickPrinterInvert}
-                            onChange={(e) =>
-                              togglePrinterDuplexInvertBack(
-                                pendingDuplexPrint.printerName,
-                                e.target.checked
-                              )
-                            }
-                            className="accent-indigo-600"
-                          />
-                          <span>
-                            {isFa
-                              ? 'چرخاندن ۱۸۰ درجه پشت برگه برای این پرینتر (رفع چاپ سروته)'
-                              : 'Rotate back side 180° for this printer (fix upside-down backs)'}
-                          </span>
-                        </label>
-                        <label className="flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-200">
-                          <input
-                            type="checkbox"
-                            data-quick-duplex-software-duplex
-                            checked={quickPrinterSoftware}
-                            onChange={(e) =>
-                              togglePrinterSoftwareDuplex(
-                                pendingDuplexPrint.printerName,
-                                e.target.checked
-                              )
-                            }
-                            className="accent-indigo-600"
-                          />
-                          <span>
-                            {isFa
-                              ? 'کنترل پشت و رو توسط نرم‌افزار (چاپ دو مرحله‌ای رو سپس پشت)'
-                              : 'Software-controlled duplex (2-pass front then back)'}
-                          </span>
-                        </label>
-                      </div>
-                      {quickPrinterInvert && (
-                        <div
-                          data-quick-duplex-invert-badge
-                          className="flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[10.5px] font-bold text-amber-800 dark:border-amber-500/40 dark:bg-amber-950/35 dark:text-amber-200"
-                        >
-                          <RotateCw className="h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            {isFa
-                              ? 'پشت برگه‌ها هنگام چاپ به‌طور خودکار ۱۸۰ درجه می‌چرخند.'
-                              : 'Back sides will automatically rotate 180° when printed.'}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
               </div>
 
               <div className="mt-5 flex items-center justify-end gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
@@ -2160,14 +2141,6 @@ export const ModalsAndToasts: React.FC = () => {
                     void confirmDuplexPrint({
                       orientation: quickDuplexOrientation,
                       duplexMode: quickDuplexMode,
-                      invertDuplexBack: isPrinterDuplexBackInverted(
-                        pendingDuplexPrint.printerName,
-                        settings
-                      ),
-                      softwareDuplex: isPrinterSoftwareDuplexEnabled(
-                        pendingDuplexPrint.printerName,
-                        settings
-                      ),
                     })
                   }
                   className="flex items-center gap-2 rounded-xl bg-sky-600 px-5 py-2 text-xs font-bold text-white hover:bg-sky-500 whitespace-nowrap cursor-pointer"
@@ -2626,407 +2599,6 @@ export const ModalsAndToasts: React.FC = () => {
           </form>
         </div>
       )}
-
-      {/* 13. PER-PRINTER SETTINGS MODAL (Duplex Back Rotation & Software Duplex Control) */}
-      {showPrinterSettingsModal && (() => {
-        const knownNames = new Set(printers.map((p) => p.name.toLowerCase()));
-        const manualNames = Array.from(
-          new Set([
-            ...(settings.duplexInvertBackPrinters ?? []),
-            ...(settings.softwareDuplexPrinters ?? []),
-          ])
-        ).filter((n) => !knownNames.has(n.toLowerCase()));
-        const allEntries = [
-          ...printers.map((p) => ({ name: p.name, printer: p })),
-          ...manualNames.map((name) => ({ name, printer: null })),
-        ];
-
-        const handleAddManualPrinter = (e: React.FormEvent) => {
-          e.preventDefault();
-          const trimmed = manualPrinterNameInput.trim();
-          if (!trimmed) return;
-          togglePrinterDuplexInvertBack(trimmed, true);
-          setManualPrinterNameInput('');
-        };
-
-        return (
-          <div
-            data-printer-settings-modal
-            role="dialog"
-            aria-modal="true"
-            aria-label={isFa ? 'تنظیمات پرینترها و چاپ پشت و رو' : 'Printer Settings & Duplex Control'}
-            onClick={() => setModalState('printerSettings', false)}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs dark:bg-black/75"
-          >
-            <div
-              dir={isFa ? 'rtl' : 'ltr'}
-              onClick={(e) => e.stopPropagation()}
-              className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-indigo-200 bg-white p-5 text-slate-900 shadow-2xl dark:border-indigo-500/40 dark:bg-slate-900 dark:text-slate-100"
-            >
-              <div className="mb-3 flex shrink-0 items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300">
-                    <Printer className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-base font-extrabold truncate">
-                      {isFa
-                        ? 'تنظیمات پرینترها (کنترل پشت و رو و اصلاح چاپ سروته)'
-                        : 'Printer Settings (Duplex Back Rotation & Software Control)'}
-                    </h2>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {isFa
-                        ? 'برای پرینترهایی که پشت برگه را سروته چاپ می‌کنند یا نیاز به کنترل دو مرحله‌ای نرم‌افزار دارند، تنظیمات هر پرینتر را جداگانه فعال کنید.'
-                        : 'Configure per-printer 180° back rotation and software-controlled 2-pass duplexing.'}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  data-printer-settings-close
-                  aria-label={isFa ? 'بستن' : 'Close'}
-                  onClick={() => setModalState('printerSettings', false)}
-                  className={closeBtnCls}
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pe-1 text-xs">
-                <form
-                  onSubmit={handleAddManualPrinter}
-                  className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950/70"
-                >
-                  <input
-                    type="text"
-                    value={manualPrinterNameInput}
-                    onChange={(e) => setManualPrinterNameInput(e.target.value)}
-                    placeholder={
-                      isFa
-                        ? 'افزودن نام پرینتر آفلاین (مثلاً SHARP MX-3140N)...'
-                        : 'Add offline printer name (e.g. SHARP MX-3140N)...'
-                    }
-                    className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!manualPrinterNameInput.trim()}
-                    className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-40 cursor-pointer"
-                  >
-                    {isFa ? 'افزودن پرینتر' : 'Add Printer'}
-                  </button>
-                </form>
-
-                {allEntries.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-300 p-8 text-center text-slate-500 dark:border-slate-700 dark:text-slate-400">
-                    {isFa
-                      ? 'هیچ پرینتری در ویندوز شناسایی نشد. می‌توانید نام پرینتر را در کادر بالا وارد کنید.'
-                      : 'No Windows printers detected. You can add a printer name manually above.'}
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {allEntries.map(({ name, printer }) => {
-                      const invertEnabled = isPrinterDuplexBackInverted(name, settings);
-                      const softwareEnabled = isPrinterSoftwareDuplexEnabled(name, settings);
-                      const isActive =
-                        selectedPrinterName.toLowerCase() === name.toLowerCase();
-
-                      return (
-                        <div
-                          key={name}
-                          data-printer-settings-card={name}
-                          className={`rounded-xl border p-3.5 transition ${
-                            isActive
-                              ? 'border-sky-400 bg-sky-50/40 dark:border-sky-500/60 dark:bg-sky-950/20'
-                              : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950/50'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2.5 dark:border-slate-800">
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span className="font-extrabold text-sm text-slate-900 dark:text-white truncate">
-                                  {name}
-                                </span>
-                                {isActive && (
-                                  <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
-                                    {isFa ? 'انتخاب‌شده' : 'Active'}
-                                  </span>
-                                )}
-                                {printer ? (
-                                  <span
-                                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                      printer.status === 'Ready'
-                                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                                        : 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
-                                    }`}
-                                  >
-                                    {printer.status}
-                                  </span>
-                                ) : (
-                                  <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                                    {isFa ? 'ذخیره‌شده (آفلاین)' : 'Saved (Offline)'}
-                                  </span>
-                                )}
-                              </div>
-                              {printer && (
-                                <div className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400 truncate">
-                                  {printer.driverName} • {printer.portName} •{' '}
-                                  {printer.activeProfile.paperName || printer.activeProfile.paperSize}
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              {printer && (
-                                <>
-                                  <select
-                                    aria-label={`${name} duplex default`}
-                                    value={printer.activeProfile.duplexMode}
-                                    onChange={(e) =>
-                                      void updatePrinterProfile(printer.name, {
-                                        duplexMode: e.target.value as DuplexMode,
-                                      })
-                                    }
-                                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                                  >
-                                    <option value="none">{isFa ? 'تک‌رو' : 'Simplex'}</option>
-                                    <option value="long-edge">{isFa ? 'دورو لبه بلند' : 'Long-Edge'}</option>
-                                    <option value="short-edge">{isFa ? 'دورو لبه کوتاه' : 'Short-Edge'}</option>
-                                  </select>
-                                  {!isActive && (
-                                    <button
-                                      type="button"
-                                      onClick={() => selectPrinter(printer.name)}
-                                      className="rounded-lg border border-sky-300 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-700 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/20 dark:text-sky-200 cursor-pointer"
-                                    >
-                                      {isFa ? 'انتخاب' : 'Select'}
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => void openPrinterPreferences(printer.name)}
-                                    className="rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-600/15 dark:text-emerald-300 cursor-pointer"
-                                  >
-                                    {isFa ? 'درایور ویندوز' : 'Driver UI'}
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            <label
-                              className={`flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition ${
-                                invertEnabled
-                                  ? 'border-indigo-400 bg-indigo-50/80 dark:border-indigo-500/60 dark:bg-indigo-950/40'
-                                  : 'border-slate-200 bg-slate-50/70 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:bg-slate-900'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                data-printer-invert-back={name}
-                                checked={invertEnabled}
-                                onChange={(e) =>
-                                  togglePrinterDuplexInvertBack(name, e.target.checked)
-                                }
-                                className="mt-0.5 accent-indigo-600"
-                              />
-                              <div className="leading-snug">
-                                <div className="font-bold text-slate-900 dark:text-slate-100">
-                                  {isFa
-                                    ? 'چرخاندن ۱۸۰ درجه پشت برگه در چاپ دورو'
-                                    : 'Rotate back side 180° in duplex printing'}
-                                </div>
-                                <div className="mt-0.5 text-[10.5px] text-slate-600 dark:text-slate-400">
-                                  {isFa
-                                    ? 'برای پرینترهایی که پشت برگه را سروته چاپ می‌کنند، سمت پشت قبل از چاپ ۱۸۰° می‌چرخد (بدون تغییر در پیش‌نمایش).'
-                                    : 'Rotates back sides 180° before spooling to fix upside-down duplex output without altering preview.'}
-                                </div>
-                              </div>
-                            </label>
-
-                            <label
-                              className={`flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition ${
-                                softwareEnabled
-                                  ? 'border-indigo-400 bg-indigo-50/80 dark:border-indigo-500/60 dark:bg-indigo-950/40'
-                                  : 'border-slate-200 bg-slate-50/70 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900/50 dark:hover:bg-slate-900'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                data-printer-software-duplex={name}
-                                checked={softwareEnabled}
-                                onChange={(e) =>
-                                  togglePrinterSoftwareDuplex(name, e.target.checked)
-                                }
-                                className="mt-0.5 accent-indigo-600"
-                              />
-                              <div className="leading-snug">
-                                <div className="font-bold text-slate-900 dark:text-slate-100">
-                                  {isFa
-                                    ? 'کنترل پشت و رو زدن توسط نرم‌افزار (دو مرحله‌ای)'
-                                    : 'Software-controlled duplex (2-pass front/back)'}
-                                </div>
-                                <div className="mt-0.5 text-[10.5px] text-slate-600 dark:text-slate-400">
-                                  {isFa
-                                    ? 'ابتدا روهای برگه به‌صورت تک‌رو چاپ می‌شود، سپس با پیام راهنما پشت برگه‌ها تحت کنترل نرم‌افزار چاپ می‌گردد.'
-                                    : 'Sends front sides single-sided first, pauses for stack flip, then sends back sides single-sided.'}
-                                </div>
-                              </div>
-                            </label>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div className="mt-4 flex shrink-0 items-center justify-end border-t border-slate-200 pt-3 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setModalState('printerSettings', false)}
-                  className="rounded-xl bg-sky-600 px-5 py-2 text-xs font-bold text-white hover:bg-sky-500 cursor-pointer"
-                >
-                  {isFa ? 'بستن و ذخیره تنظیمات' : 'Done'}
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
-
-      {/* 14. SOFTWARE DUPLEX PASS-2 CONFIRMATION MODAL */}
-      {pendingSoftwareDuplexPass2 && (() => {
-        const isShortEdge = pendingSoftwareDuplexPass2.effectiveDuplex === 'short-edge';
-        return (
-          <div
-            data-software-duplex-modal
-            role="dialog"
-            aria-modal="true"
-            aria-label={isFa ? 'مرحله ۲ چاپ دوروی نرم‌افزاری' : 'Software Duplex Pass 2'}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs dark:bg-black/80"
-          >
-            <div
-              dir={isFa ? 'rtl' : 'ltr'}
-              className="w-full max-w-lg rounded-2xl border border-indigo-300 bg-white p-6 text-slate-900 shadow-2xl dark:border-indigo-500/50 dark:bg-slate-900 dark:text-slate-100"
-            >
-              <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300">
-                    <FlipHorizontal2 className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="text-base font-extrabold truncate">
-                      {isFa
-                        ? 'مرحله ۱ انجام شد — آماده چاپ پشت برگه‌ها (مرحله ۲)'
-                        : 'Pass 1 Complete — Ready for Back Sides (Pass 2)'}
-                    </h2>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      {pendingSoftwareDuplexPass2.request.printerName} •{' '}
-                      {isFa
-                        ? `${pendingSoftwareDuplexPass2.frontSheetCount} شیت رو چاپ شد · ${pendingSoftwareDuplexPass2.backSheetCount} شیت پشت در انتظار`
-                        : `${pendingSoftwareDuplexPass2.frontSheetCount} front(s) sent · ${pendingSoftwareDuplexPass2.backSheetCount} back(s) queued`}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={cancelSoftwareDuplexPass2}
-                  aria-label={isFa ? 'بستن' : 'Close'}
-                  className={closeBtnCls}
-                >
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50 p-3.5 text-indigo-950 dark:border-indigo-500/35 dark:bg-indigo-950/35 dark:text-indigo-100 leading-relaxed">
-                  <div className="font-bold mb-1">
-                    {isShortEdge
-                      ? isFa
-                        ? 'راهنمای برگرداندن کاغذ (چرخش از لبه کوتاه):'
-                        : 'Reload Instructions (Short-Edge Flip):'
-                      : isFa
-                        ? 'راهنمای برگرداندن کاغذ (چرخش از لبه بلند):'
-                        : 'Reload Instructions (Long-Edge Flip):'}
-                  </div>
-                  <p className="text-[11px]">
-                    {isShortEdge
-                      ? isFa
-                        ? 'دسته‌کاغذ خروجی را بدون چرخش جانبی و از لبه بالا/پایین برگردانید و مجدداً در سینی کاغذ پرینتر قرار دهید.'
-                        : 'Take the printed stack from the output tray, flip it vertically over its short edge, and reload it into the tray.'
-                      : isFa
-                        ? 'دسته‌کاغذ خروجی را مانند ورق زدن کتاب از لبه کناری برگردانید و مجدداً در سینی کاغذ پرینتر قرار دهید.'
-                        : 'Take the printed stack from the output tray, flip it over its long side edge (like turning a page), and reload it.'}
-                  </p>
-                </div>
-
-                <div className={`${subCardCls} p-3 space-y-2`}>
-                  <label className="flex items-center gap-2 cursor-pointer text-slate-800 dark:text-slate-200">
-                    <input
-                      type="checkbox"
-                      data-software-duplex-reverse-order
-                      checked={pass2ReverseOrder}
-                      onChange={(e) => setPass2ReverseOrder(e.target.checked)}
-                      className="accent-indigo-600"
-                    />
-                    <span>
-                      {isFa
-                        ? 'چاپ پشت برگه‌ها به ترتیب معکوس (مناسب قرارگیری مستقیم دسته خروجی در سینی)'
-                        : 'Print back sides in reverse sheet order (standard tray reload)'}
-                    </span>
-                  </label>
-
-                  <label className="flex items-center gap-2 cursor-pointer text-slate-800 dark:text-slate-200">
-                    <input
-                      type="checkbox"
-                      data-software-duplex-invert-back
-                      checked={pass2InvertBack}
-                      onChange={(e) => setPass2InvertBack(e.target.checked)}
-                      className="accent-indigo-600"
-                    />
-                    <span>
-                      {isFa
-                        ? 'چرخاندن ۱۸۰ درجه پشت برگه‌ها قبل از چاپ (رفع سروته شدن)'
-                        : 'Rotate back sides 180° before printing (fix upside-down orientation)'}
-                    </span>
-                  </label>
-                </div>
-              </div>
-
-              <div className="mt-5 flex items-center justify-end gap-2 border-t border-slate-200 pt-4 dark:border-slate-800">
-                <button
-                  type="button"
-                  data-software-duplex-cancel
-                  onClick={cancelSoftwareDuplexPass2}
-                  className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
-                >
-                  {isFa ? 'لغو مرحله ۲' : 'Cancel Pass 2'}
-                </button>
-                <button
-                  type="button"
-                  data-software-duplex-continue
-                  onClick={() =>
-                    void continueSoftwareDuplexPass2({
-                      reverseBackOrder: pass2ReverseOrder,
-                      invertDuplexBack: pass2InvertBack,
-                    })
-                  }
-                  className="flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-500 cursor-pointer"
-                >
-                  <Printer className="h-4 w-4 shrink-0" />
-                  <span>
-                    {isFa
-                      ? 'تایید و چاپ پشت برگه‌ها (مرحله ۲)'
-                      : 'Confirm & Print Back Sides (Pass 2)'}
-                  </span>
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
 
       {/* NON-INTRUSIVE TOAST NOTIFICATIONS */}
       <div className="pointer-events-none fixed bottom-11 end-4 z-50 flex flex-col gap-2 max-w-sm">

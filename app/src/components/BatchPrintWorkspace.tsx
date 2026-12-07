@@ -31,6 +31,7 @@ import {
 } from '../engine/batchService';
 import {
   STANDARD_PAPER_SIZES,
+  isPrinterAutoPortraitDuplexEnabled,
   type BatchJobItem,
   type DuplexMode,
   type PageOrientation,
@@ -66,10 +67,10 @@ export const BatchPrintWorkspace: React.FC = () => {
     selectPrinter,
     autoSelectBestPrinter,
     updatePrinterProfile,
+    togglePrinterAutoPortraitDuplex,
     openPrinterPreferences,
     controlSpoolerJob,
     purgePrinterQueue,
-    setModalState,
   } = useAppStore();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -957,13 +958,6 @@ export const BatchPrintWorkspace: React.FC = () => {
                 <PrinterRetryButton compact />
                 <button
                   type="button"
-                  onClick={() => setModalState('printerSettings', true)}
-                  className="rounded border border-indigo-300 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-500/40 dark:bg-indigo-500/20 dark:text-indigo-200 cursor-pointer"
-                >
-                  {isFa ? 'تنظیمات پرینترها' : 'Printer Settings'}
-                </button>
-                <button
-                  type="button"
                   onClick={autoSelectBestPrinter}
                   className="flex items-center gap-1 rounded bg-sky-100 px-2 py-1 text-[10px] font-bold text-sky-700 hover:bg-sky-200 dark:bg-sky-500/20 dark:text-sky-300 cursor-pointer"
                 >
@@ -1225,7 +1219,7 @@ export const BatchPrintWorkspace: React.FC = () => {
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-slate-800">
-                    <div className="flex items-center gap-3 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-3 text-[11px]">
                       <label className="flex items-center gap-1 cursor-pointer">
                         <input
                           type="checkbox"
@@ -1254,6 +1248,23 @@ export const BatchPrintWorkspace: React.FC = () => {
                           <span>{isFa ? 'بدون حاشیه' : 'Borderless'}</span>
                         </label>
                       )}
+                      <label className="flex items-center gap-1 cursor-pointer text-indigo-700 dark:text-indigo-300 font-semibold">
+                        <input
+                          type="checkbox"
+                          data-batch-auto-portrait-duplex
+                          checked={isPrinterAutoPortraitDuplexEnabled(
+                            settings,
+                            activePrinter.name
+                          )}
+                          onChange={(e) =>
+                            togglePrinterAutoPortraitDuplex(activePrinter.name, e.target.checked)
+                          }
+                          className="accent-indigo-600"
+                        />
+                        <span>
+                          {isFa ? 'دوروی عمودی خودکار' : 'Auto Portrait-Duplex'}
+                        </span>
+                      </label>
                     </div>
 
                     <button

@@ -606,23 +606,45 @@ describe('reading preferences back at start-up', () => {
     expect(useAppStore.getState().settings).toEqual({ ...DEFAULT_SETTINGS });
   });
 
-  it('sanitizes, restores, and preserves per-printer duplex lists across sheet resets', async () => {
+  it('sanitizes, restores, and preserves per-printer hardware defaults across sheet resets', async () => {
     const sanitized = sanitizeAppSettings({
-      duplexInvertBackPrinters: ['SHARP MX-3140N\u0000bad', 'sharp mx-3140n', 'Canon iR', 42, ''],
-      softwareDuplexPrinters: ['Canon iR', 'CANON IR', 'Epson L805'],
+      defaultPrinterName: 'Canon iR\u0000bad',
+      printerHardwareDefaults: {
+        'SHARP MX-3140N\u0000bad': {
+          tray: 'Tray 2\u0000x',
+          dpi: 1200,
+          duplexMode: 'short-edge',
+          autoPortraitDuplex: true,
+        },
+        'Canon iR': {
+          paperSize: 'A3',
+          orientation: 'landscape',
+          autoPortraitDuplex: false,
+        },
+      },
     });
-    expect(sanitized.duplexInvertBackPrinters).toEqual(['SHARP MX-3140N', 'Canon iR']);
-    expect(sanitized.softwareDuplexPrinters).toEqual(['Canon iR', 'Epson L805']);
+    expect(sanitized.defaultPrinterName).toBe('Canon iR');
+    expect(sanitized.printerHardwareDefaults?.['SHARP MX-3140N']).toMatchObject({
+      tray: 'Tray 2',
+      dpi: 1200,
+      duplexMode: 'short-edge',
+      autoPortraitDuplex: true,
+    });
+    expect(sanitized.printerHardwareDefaults?.['Canon iR']).toMatchObject({
+      paperSize: 'A3',
+      orientation: 'landscape',
+      autoPortraitDuplex: false,
+    });
 
     loadSettings.mockResolvedValue(sanitized);
     loadSettingsPresets.mockResolvedValue([]);
 
     await useAppStore.getState().restorePreferences();
-    expect(useAppStore.getState().settings.duplexInvertBackPrinters).toEqual(['SHARP MX-3140N', 'Canon iR']);
-    expect(useAppStore.getState().settings.softwareDuplexPrinters).toEqual(['Canon iR', 'Epson L805']);
+    expect(useAppStore.getState().settings.defaultPrinterName).toBe('Canon iR');
+    expect(useAppStore.getState().settings.printerHardwareDefaults?.['SHARP MX-3140N']?.autoPortraitDuplex).toBe(true);
 
     useAppStore.getState().resetAllSettings();
-    expect(useAppStore.getState().settings.duplexInvertBackPrinters).toEqual(['SHARP MX-3140N', 'Canon iR']);
-    expect(useAppStore.getState().settings.softwareDuplexPrinters).toEqual(['Canon iR', 'Epson L805']);
+    expect(useAppStore.getState().settings.defaultPrinterName).toBe('Canon iR');
+    expect(useAppStore.getState().settings.printerHardwareDefaults?.['SHARP MX-3140N']?.tray).toBe('Tray 2');
   });
 });

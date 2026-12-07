@@ -17,7 +17,8 @@ extraResources:
   - from: scripts/install-virtual-printer.ps1
     to: scripts/install-virtual-printer.ps1
 win:
-  signAndEditExecutable: false
+  icon: build/icon.ico
+  signAndEditExecutable: true
   target:
     - target: nsis
       arch:
@@ -30,17 +31,23 @@ win:
     - ext: pdf
       name: PDF Document
       role: Viewer
+      icon: build/icon.ico
     - ext: psp
       name: PrintStudio Project
       role: Editor
+      icon: build/icon.ico
 nsis:
   oneClick: false
   perMachine: false
   allowElevation: true
   allowToChangeInstallationDirectory: true
-  createDesktopShortcut: true
+  createDesktopShortcut: always
   createStartMenuShortcut: true
   shortcutName: PrintStudio Pro
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  artifactName: "${productName}-Setup-${version}-${arch}.${ext}"
   include: build/installer.nsh
 portable:
   artifactName: "${productName}-${version}-Portable-${arch}.exe"

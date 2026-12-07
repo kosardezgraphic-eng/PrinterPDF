@@ -232,6 +232,18 @@ async function createMainWindow(): Promise<void> {
     });
   });
 
+  const resolveAppIconPath = (): string | undefined => {
+    const candidates = [
+      path.join(__dirname, '..', '..', 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+      path.join(__dirname, '..', '..', 'build', 'icon.png'),
+      path.join(process.resourcesPath, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
+      path.join(__dirname, '..', '..', 'dist', 'icon.png'),
+      path.join(__dirname, '..', '..', 'public', 'icon.png'),
+    ];
+    return candidates.find((candidate) => fsSync.existsSync(candidate));
+  };
+  const appIconPath = resolveAppIconPath();
+
   mainWindow = new BrowserWindow({
     width: 1480,
     height: 920,
@@ -239,6 +251,7 @@ async function createMainWindow(): Promise<void> {
     minHeight: 720,
     title: 'PrintStudio Pro',
     backgroundColor: '#020617',
+    ...(appIconPath ? { icon: appIconPath } : {}),
     webPreferences: {
       // The preload is a single CommonJS bundle (`npm run build:preload`): a sandboxed renderer
       // cannot load an ESM preload script, and silently loses window.printStudioAPI if it is tried.
