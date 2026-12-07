@@ -14,6 +14,7 @@
  *    electron/preload.ts is ESM with extension-less relative imports, so it must never be the
  *    file referenced by `webPreferences.preload` — esbuild's preload.cjs is.
  */
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
@@ -83,6 +84,17 @@ if (!existsSync(path.join(root, 'scripts', 'install-virtual-printer.ps1'))) {
 }
 if (!existsSync(path.join(root, 'build', 'installer.nsh'))) {
   fail('missing build/installer.nsh — NSIS installer/uninstaller virtual printer hooks are missing');
+}
+if (
+  !existsSync(path.join(root, 'build', 'icon.ico')) ||
+  !existsSync(path.join(root, 'build', 'icon.png')) ||
+  !existsSync(path.join(root, 'public', 'icon.png'))
+) {
+  console.log('[win-build] icons missing — generating via scripts/generate-app-icons.mjs...');
+  execFileSync(process.execPath, [path.join(root, 'scripts', 'generate-app-icons.mjs')], {
+    cwd: root,
+    stdio: 'inherit',
+  });
 }
 if (!existsSync(path.join(root, 'build', 'icon.ico'))) {
   fail('missing build/icon.ico — run "node scripts/generate-app-icons.mjs" to generate the Windows application icon');
