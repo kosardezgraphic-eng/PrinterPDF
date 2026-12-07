@@ -1,7 +1,8 @@
 name: Windows build
 
-# Builds the NSIS installer and the portable .exe, and uploads them as artifacts, so a Windows
-# output does not require a Windows machine. Manual by default; tags publish the same artifacts.
+# Builds the Windows NSIS Wizard Installer (.exe) and Portable (.exe) on GitHub's windows-latest
+# runner, uploads them as downloadable workflow artifacts on every run, and creates a GitHub Release
+# automatically when pushing a version tag (e.g. v1.0.0).
 on:
   workflow_dispatch:
     inputs:
@@ -10,44 +11,75 @@ on:
         type: boolean
         default: false
   push:
-    tags: ['v*']
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out repository
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: '22'
           cache: npm
 
-      - name: Install dependencies
+      - name: Install npm dependencies
         run: npm ci
 
-      - name: Set up .NET 8 (print sidecar)
+      - name: Set up .NET 8 SDK (print sidecar)
         if: ${{ !inputs.skip-sidecar }}
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
-      - name: Publish the print sidecar
-        if: ${{ !inputs.skip-sidecar }}
-        run: npm run build:service
+      - name: Ensure Windows app icons exist
+        shell: pwsh
+        run: |
+          if (!(Test-Path "build/icon.ico") -or !(Test-Path "build/icon.png")) {
+            node scripts/generate-app-icons.mjs
+          }
 
-      - name: Build installer and portable exe
+      - name: Verify packaging configuration
+        run: npx vitest run app/src/engine/packaging.test.ts
+
+      - name: Build NSIS installer and portable exe
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npm run ${{ inputs.skip-sidecar && 'build:electron:nosidecar' || 'build:electron' }}
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: printstudio-windows-x64
+          name: printstudio-pro-windows-x64
           path: |
             release/*.exe
             release/*.exe.blockmap
+            release/*.yml
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/*.exe
+            release/*.exe.blockmap
+            release/*.yml
+
