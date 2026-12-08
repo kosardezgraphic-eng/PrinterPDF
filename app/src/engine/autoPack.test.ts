@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { PageItem } from '@shared/models';
 import {
   computeAutoPackPlan,
+  computeMultiImageAutoPackPlan,
   getPageDisplayDimensionsMm,
   resolveAutoPackTargetDimensions,
 } from './autoPack';
@@ -581,5 +582,185 @@ describe('AutoPackPanel UI integration', () => {
     const after = useAppStore.getState();
     expect(after.layout.showCropMarks).toBe(true);
     expect(after.layout.horizontalGutterMm).toBeGreaterThan(20);
+  });
+});
+
+describe('Multi-image Auto-Pack (mixed own sizes & uniform multi)', () => {
+  it('packs heterogeneous images into minimum sheets with no overlap, respecting gaps and oversized scaling', () => {
+    const plan = computeMultiImageAutoPackPlan({
+      sheetWidthMm: 210,
+      sheetHeightMm: 297,
+      baseMarginsMm: { top: 5, right: 5, bottom: 5, left: 5 },
+      horizontalGapMm: 4,
+      verticalGapMm: 4,
+      allowRotateForMax: true,
+      centerOnSheet: false,
+      items: [
+        { id: 'img-a', widthMm: 90, heightMm: 120 },
+        { id: 'img-b', widthMm: 90, heightMm: 120 },
+        { id: 'img-c', widthMm: 180, heightMm: 80 },
+        { id: 'img-d', widthMm: 60, heightMm: 60 },
+        // Oversized 400x200 image must scale proportionally to fit printable 200x287
+        { id: 'img-huge', widthMm: 400, heightMm: 200 },
+      ],
+    });
+
+    expect(plan.fits).toBe(true);
+    expect(plan.totalItems).toBe(5);
+    expect(plan.slots).toHaveLength(5);
+    // First 4 images easily fit together on sheet 0 (approx height 120 + 4 + 80 = 204 <= 287), huge scales onto next sheet
+    expect(plan.totalSheets).toBeLessThanOrEqual(2);
+
+    const hugeSlot = plan.slots.find((s) => s.pageId === 'img-huge')!;
+    expect(hugeSlot).toBeDefined();
+    expect(hugeSlot.widthMm).toBeLessThanOrEqual(200.01);
+    expect(hugeSlot.heightMm).toBeLessThanOrEqual(287.01);
+    // Smaller images preserve exact original size (not shrunken alongside oversized photo)
+    const smallD = plan.slots.find((s) => s.pageId === 'img-d')!;
+    expect(smallD.widthMm).toBeCloseTo(60, 1);
+    expect(smallD.heightMm).toBeCloseTo(60, 1);
+
+    // Zero overlap on every sheet within printable bounds (slots are relative to marginsMm left/top)
+    for (let sheetIdx = 0; sheetIdx < plan.totalSheets; sheetIdx++) {
+      const sheetSlots = plan.slots.filter((s) => (s.sheetIndex ?? 0) === sheetIdx);
+      for (let i = 0; i < sheetSlots.length; i++) {
+        const a = sheetSlots[i];
+        expect(a.xMm).toBeGreaterThanOrEqual(0);
+        expect(a.yMm).toBeGreaterThanOrEqual(0);
+        expect(a.xMm + a.widthMm).toBeLessThanOrEqual(200.01);
+        expect(a.yMm + a.heightMm).toBeLessThanOrEqual(287.01);
+        for (let j = i + 1; j < sheetSlots.length; j++) {
+          const b = sheetSlots[j];
+          const ox = a.xMm < b.xMm + b.widthMm - 0.01 && a.xMm + a.widthMm > b.xMm + 0.01;
+          const oy = a.yMm < b.yMm + b.heightMm - 0.01 && a.yMm + a.heightMm > b.yMm + 0.01;
+          expect(ox && oy).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('auto-rotates wide images 90° when needed to pack onto fewer sheets', () => {
+    // Two 140x90 images on A4 (200x287): unrotated only 1 per row (140+140>200) -> 2 rows (180 height).
+    // Plus another 140x90: 3*90 + 2*4 = 278 <= 287 fits 3 vertically, whereas 4 items:
+    // Rotated 90° => 90x140 fits 2 side-by-side (90+4+90=184<=200) and 2 rows (140+4+140=284<=287) => 4 on 1 sheet!
+    const items = [
+      { id: 'r1', widthMm: 140, heightMm: 90 },
+      { id: 'r2', widthMm: 140, heightMm: 90 },
+      { id: 'r3', widthMm: 140, heightMm: 90 },
+      { id: 'r4', widthMm: 140, heightMm: 90 },
+    ];
+
+    const noRotate = computeMultiImageAutoPackPlan({
+      sheetWidthMm: 210,
+      sheetHeightMm: 297,
+      baseMarginsMm: { top: 5, right: 5, bottom: 5, left: 5 },
+      horizontalGapMm: 4,
+      verticalGapMm: 4,
+      allowRotateForMax: false,
+      centerOnSheet: false,
+      items,
+    });
+    expect(noRotate.totalSheets).toBe(2);
+
+    const withRotate = computeMultiImageAutoPackPlan({
+      sheetWidthMm: 210,
+      sheetHeightMm: 297,
+      baseMarginsMm: { top: 5, right: 5, bottom: 5, left: 5 },
+      horizontalGapMm: 4,
+      verticalGapMm: 4,
+      allowRotateForMax: true,
+      centerOnSheet: false,
+      items,
+    });
+    expect(withRotate.totalSheets).toBe(1);
+    expect(withRotate.rotatedCount).toBe(4);
+  });
+
+  it('computes imposition sheets and supports store autoPackPageOnSheet (multi-mixed & multi-uniform) + Undo + UI flow', () => {
+    const pA = makePage({ id: 'pa', documentName: 'a.jpg', widthMm: 80, heightMm: 100, selectedForPrint: true, isHighlighted: true });
+    const pB = makePage({ id: 'pb', documentName: 'b.jpg', widthMm: 100, heightMm: 60, selectedForPrint: true, isHighlighted: false });
+    const pC = makePage({ id: 'pc', documentName: 'c.jpg', widthMm: 190, heightMm: 150, selectedForPrint: false, isHighlighted: false });
+
+    useAppStore.setState({
+      activeRibbonTab: 'layout',
+      ribbonCollapsed: false,
+      pages: [pA, pB, pC],
+      activePageId: 'pa',
+      layout: { ...DEFAULT_LAYOUT, paperSize: 'A4', orientation: 'portrait', duplexMode: 'none', rows: 1, cols: 1, customCells: undefined },
+      settings: { ...DEFAULT_SETTINGS, language: 'en', unit: 'mm' },
+      printerMargins: { status: 'unavailable', reason: 'test' },
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    try {
+      act(() =>
+        root.render(
+          React.createElement(Ribbon, {
+            onOpenWatermarkPanel: () => {},
+            onOpenBookletPanel: () => {},
+          })
+        )
+      );
+
+      const modeMixedBtn = container.querySelector<HTMLButtonElement>('[data-auto-pack-mode="multi-mixed"]')!;
+      expect(modeMixedBtn).not.toBeNull();
+      act(() => modeMixedBtn.click());
+
+      expect(container.querySelector('[data-auto-pack-multi-info]')).not.toBeNull();
+      expect(container.querySelector('[data-auto-pack-width]')).toBeNull();
+      const badge = container.querySelector<HTMLElement>('[data-auto-pack-preview-badge]')!;
+      expect(badge.textContent).toContain('3 images');
+
+      const applyBtn = container.querySelector<HTMLButtonElement>('[data-auto-pack-apply]')!;
+      act(() => applyBtn.click());
+
+      const afterMixed = useAppStore.getState();
+      expect(afterMixed.layout.placementMode).toBe('sequential');
+      expect(afterMixed.layout.uniqueScale).toBe(false);
+      expect(afterMixed.layout.customCells?.length).toBe(3);
+      expect(afterMixed.pages.every((p) => p.selectedForPrint)).toBe(true);
+
+      const sheets = computeImpositionSheets(afterMixed.pages, afterMixed.layout);
+      expect(sheets.length).toBeGreaterThanOrEqual(1);
+      const placedIds = sheets.flatMap((s) => s.cells.map((c) => c.page?.id));
+      expect(placedIds).toEqual(expect.arrayContaining(['pa', 'pb', 'pc']));
+
+      // Undo restores pre-pack state
+      act(() => useAppStore.getState().undo());
+      const undone = useAppStore.getState();
+      expect(undone.layout.customCells).toBeUndefined();
+      expect(undone.pages.find((p) => p.id === 'pc')?.selectedForPrint).toBe(false);
+
+      // Direct store multi-uniform call packs all target images sequentially into uniform slots
+      const uniformMulti = useAppStore.getState().autoPackPageOnSheet({
+        mode: 'multi-uniform',
+        pageId: 'pa',
+        targetPageIds: ['pa', 'pb', 'pc'],
+        widthMm: 85,
+        heightMm: 55,
+        lockAspect: false,
+        horizontalGapMm: 4,
+        verticalGapMm: 4,
+        outerMarginMm: 5,
+        allowRotateForMax: true,
+        centerOnSheet: true,
+      });
+      expect(uniformMulti?.fits).toBe(true);
+      const afterUniform = useAppStore.getState();
+      expect(afterUniform.layout.placementMode).toBe('sequential');
+      const uniformSheets = computeImpositionSheets(afterUniform.pages, afterUniform.layout);
+      expect(uniformSheets).toHaveLength(1);
+      expect(uniformSheets[0].cells.filter((c) => c.page).map((c) => c.page?.id)).toEqual([
+        'pa',
+        'pb',
+        'pc',
+      ]);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 });

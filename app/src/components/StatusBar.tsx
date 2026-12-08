@@ -30,7 +30,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({ cursorPos }) => {
     ticketConfig,
     activeSheetIndex,
     zoomPercent,
+    zoomMode,
     setZoomPercent,
+    triggerFitWidth,
   } = useAppStore();
 
   const lang = settings.language;
@@ -197,6 +199,21 @@ export const StatusBar: React.FC<StatusBarProps> = ({ cursorPos }) => {
             className="rounded p-0.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
           >
             <ZoomIn className="h-3 w-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-zoom-fit-width
+            aria-pressed={zoomMode === 'fit-width'}
+            aria-label={isFa ? 'زوم تمام عرض' : 'Fit page width'}
+            title={isFa ? 'زوم تمام عرض (ضلع افقی کامل)' : 'Fit Width (Maximize Horizontal)'}
+            onClick={() => triggerFitWidth()}
+            className={`rounded px-1.5 py-0.5 text-[10px] font-bold transition cursor-pointer ${
+              zoomMode === 'fit-width'
+                ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
+                : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-700'
+            }`}
+          >
+            {isFa ? 'تمام عرض' : 'Fit W'}
           </button>
         </div>
 

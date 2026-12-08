@@ -66,7 +66,9 @@ export function computeCounterSummary(
 
   const cellsPerSheet =
     !layout.booklet?.enabled && layout.customCells && layout.customCells.length > 0
-      ? layout.customCells.length
+      ? layout.customCells.some((s) => s.sheetIndex !== undefined)
+        ? Math.max(1, ...populatedSides.map((side) => side.cells.length))
+        : layout.customCells.length
       : Math.max(1, layout.rows * layout.cols);
 
   const totalInk = selectedPagesList.reduce(

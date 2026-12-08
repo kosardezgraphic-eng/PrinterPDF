@@ -22,3 +22,23 @@ export function fitPageZoom(viewWidth: number, viewHeight: number, paperWidthMm:
   const height = Math.max(1, viewHeight - 48 - 32 - (rulers ? 24 : 0));
   return Math.max(5, Math.min(400, Math.floor(Math.min(width / paperWidthMm, height / paperHeightMm) / PREVIEW_PX_PER_MM * 100)));
 }
+
+/** Maximize zoom so the sheet's horizontal width fills the viewport width cleanly without horizontal overflow. */
+export function fitWidthZoom(
+  viewWidth: number,
+  paperWidthMm: number,
+  rulers: boolean,
+  sheetsAcross = 1
+): number {
+  if (paperWidthMm <= 0 || viewWidth <= 0) return 100;
+  const count = Math.max(1, Math.floor(sheetsAcross));
+  const totalRulers = rulers ? 28 * count : 0;
+  const totalGap = count > 1 ? 32 * (count - 1) : 0;
+  // Workspace horizontal padding (48px) + scrollbar clearance (16px) + rulers + multi-sheet gaps
+  const availWidth = Math.max(1, viewWidth - 48 - 16 - totalRulers - totalGap);
+  const totalPaperWidthMm = paperWidthMm * count;
+  return Math.max(
+    5,
+    Math.min(400, Math.floor((availWidth / totalPaperWidthMm) / PREVIEW_PX_PER_MM * 100))
+  );
+}

@@ -11,6 +11,7 @@ import {
   type CellAlignment,
   type ComputedCellPlacement,
   type ComputedSheetSide,
+  type CustomCellSlot,
   type LayoutSettings,
   type MarginsMm,
   type MeasurementUnit,
@@ -221,6 +222,9 @@ export function computeImpositionSheets(
     !layout.booklet?.enabled && layout.customCells && layout.customCells.length > 0
       ? layout.customCells
       : null;
+  const hasExplicitSheetSlots = Boolean(
+    customSlots?.some((slot) => slot.sheetIndex !== undefined || slot.pageId !== undefined)
+  );
 
   const rows = Math.max(1, Math.min(100, Math.floor(layout.rows)));
   const cols = Math.max(1, Math.min(100, Math.floor(layout.cols)));
@@ -250,8 +254,43 @@ export function computeImpositionSheets(
 
   // Booklet imposition nests page pairs from the outside signature sheet toward the fold.
   const sidePageGroups: Array<Array<{ page: PageItem; globalPageNumber: number } | null>> = [];
+  const sideSlotGroups: Array<CustomCellSlot[] | null> = [];
 
-  if (layout.booklet?.enabled) {
+  if (hasExplicitSheetSlots && customSlots) {
+    const activePageMap = new Map(
+      activePages.map((page, index) => [page.id, { page, globalPageNumber: index + 1 }])
+    );
+    const bySheet = new Map<number, CustomCellSlot[]>();
+    for (const slot of customSlots) {
+      const sheetIdx = Math.max(0, Math.floor(slot.sheetIndex ?? 0));
+      const list = bySheet.get(sheetIdx) ?? [];
+      list.push(slot);
+      bySheet.set(sheetIdx, list);
+    }
+    const sortedSheetIndices = Array.from(bySheet.keys()).sort((a, b) => a - b);
+    let fallbackCursor = 0;
+    for (const sheetIdx of sortedSheetIndices) {
+      const sheetSlots = bySheet.get(sheetIdx) ?? [];
+      const entries: Array<{ page: PageItem; globalPageNumber: number } | null> = [];
+      for (const slot of sheetSlots) {
+        if (slot.pageId) {
+          entries.push(activePageMap.get(slot.pageId) ?? null);
+        } else if (fallbackCursor < activePages.length) {
+          entries.push({
+            page: activePages[fallbackCursor],
+            globalPageNumber: fallbackCursor + 1,
+          });
+          fallbackCursor++;
+        } else {
+          entries.push(null);
+        }
+      }
+      if (entries.some((e) => e !== null)) {
+        sidePageGroups.push(entries);
+        sideSlotGroups.push(sheetSlots);
+      }
+    }
+  } else if (layout.booklet?.enabled) {
     const selected = activePages.map((page, index) => ({ page, globalPageNumber: index + 1 }));
     const signatureSize = layout.booklet.signatureSize || Math.max(4, Math.ceil(selected.length / 4) * 4);
     for (let offset = 0; offset < selected.length; offset += signatureSize) {
@@ -269,7 +308,9 @@ export function computeImpositionSheets(
         const front = layout.booklet.direction === 'rtl' ? [outerRight, outerLeft] : [outerLeft, outerRight];
         const back = layout.booklet.direction === 'rtl' ? [innerRight, innerLeft] : [innerLeft, innerRight];
         sidePageGroups.push(front);
+        sideSlotGroups.push(null);
         sidePageGroups.push(back);
+        sideSlotGroups.push(null);
       }
     }
   } else if (layout.placementMode === 'step-and-repeat') {
@@ -280,6 +321,7 @@ export function computeImpositionSheets(
         globalPageNumber: idx + 1,
       }));
       sidePageGroups.push(repeated);
+      sideSlotGroups.push(customSlots);
     });
   } else {
     // D2: Sequential — each active page occupies one cell
@@ -297,12 +339,14 @@ export function computeImpositionSheets(
         }
       }
       sidePageGroups.push(slice);
+      sideSlotGroups.push(customSlots);
     }
   }
 
   // If Duplex is enabled and total sides is odd, add an empty back side so front/back pairs are complete
   if (layout.duplexMode !== 'none' && sidePageGroups.length % 2 !== 0) {
     sidePageGroups.push(Array.from({ length: cellsPerSide }, () => null));
+    sideSlotGroups.push(hasExplicitSheetSlots ? [] : customSlots);
   }
 
   const sheets: ComputedSheetSide[] = [];
@@ -312,10 +356,11 @@ export function computeImpositionSheets(
     const sheetNumber = isDuplex ? Math.floor(sideIdx / 2) + 1 : sideIdx + 1;
     const side: 'front' | 'back' = isDuplex && sideIdx % 2 === 1 ? 'back' : 'front';
     const sideMargins = getEffectiveSideMarginsMm(layout, side);
+    const activeSlots = sideSlotGroups[sideIdx] ?? customSlots;
 
     // First pass: calculate individual scale factors & rotations
-    const placementTemplates = customSlots
-      ? customSlots.map((slot, idx) => ({
+    const placementTemplates = activeSlots
+      ? activeSlots.map((slot, idx) => ({
           cellIndex: idx,
           row: slot.row,
           col: slot.col,

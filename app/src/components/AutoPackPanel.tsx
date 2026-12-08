@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Grid2x2Plus, Link2, Link2Off, Lock, RotateCw, Unlock } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore, type AutoPackMode } from '../store/useAppStore';
 import {
   computeAutoPackPlan,
+  computeMultiImageAutoPackPlan,
   convertUnitToMm,
   getPageDisplayDimensionsMm,
   resolveAutoPackTargetDimensions,
@@ -94,6 +95,15 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
   const [maximizeSpacing, setMaximizeSpacing] = useState(false);
   const [addCutLines, setAddCutLines] = useState(Boolean(layout.showCropMarks));
   const [onlySelectedPage, setOnlySelectedPage] = useState(true);
+  const [packMode, setPackMode] = useState<AutoPackMode>('repeat-single');
+  const [includeAllInMulti, setIncludeAllInMulti] = useState(true);
+
+  const effectivePackMode: AutoPackMode = pages.length > 1 ? packMode : 'repeat-single';
+  const multiTargets = useMemo(() => {
+    if (includeAllInMulti) return pages;
+    const selected = pages.filter((p) => p.selectedForPrint);
+    return selected.length > 0 ? selected : pages;
+  }, [includeAllInMulti, pages]);
 
   const [widthMm, setWidthMm] = useState<number>(sourceDims.widthMm);
   const [heightMm, setHeightMm] = useState<number>(sourceDims.heightMm);
@@ -232,6 +242,41 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
     ]
   );
 
+  const multiPlan = useMemo(() => {
+    if (effectivePackMode !== 'multi-mixed') return null;
+    return computeMultiImageAutoPackPlan({
+      sheetWidthMm: sheetDims.widthMm,
+      sheetHeightMm: sheetDims.heightMm,
+      baseMarginsMm: effectiveBaseMargins,
+      items: multiTargets.map((p) => {
+        const baseRot = p.overrides?.autoPackBaseRotation ?? p.rotation;
+        const dims = getPageDisplayDimensionsMm({ ...p, rotation: baseRot });
+        return { id: p.id, widthMm: dims.widthMm, heightMm: dims.heightMm };
+      }),
+      horizontalGapMm: gapHMm,
+      verticalGapMm: gapVMm,
+      allowRotateForMax,
+      centerOnSheet,
+      maximizeSpacing,
+    });
+  }, [
+    effectivePackMode,
+    sheetDims.widthMm,
+    sheetDims.heightMm,
+    effectiveBaseMargins,
+    multiTargets,
+    gapHMm,
+    gapVMm,
+    allowRotateForMax,
+    centerOnSheet,
+    maximizeSpacing,
+  ]);
+
+  const multiUniformSheetCount = useMemo(() => {
+    if (!plan.fits || plan.totalPerSheet <= 0) return 1;
+    return Math.max(1, Math.ceil(multiTargets.length / plan.totalPerSheet));
+  }, [plan.fits, plan.totalPerSheet, multiTargets.length]);
+
   const handleWidthInput = (raw: string) => {
     setWidthDraft(raw);
     const parsed = Number(raw);
@@ -351,7 +396,11 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
   const handleApply = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     autoPackPageOnSheet({
+      mode: effectivePackMode,
       pageId: resolvedTarget?.id,
+      ...(effectivePackMode !== 'repeat-single'
+        ? { targetPageIds: multiTargets.map((p) => p.id) }
+        : {}),
       widthMm: effectiveWidthMm,
       heightMm: effectiveHeightMm,
       lockAspect: lockAspect || widthBlank || heightBlank,
@@ -362,9 +411,14 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
       centerOnSheet,
       maximizeSpacing,
       addCutLines,
-      onlySelectedPage,
+      onlySelectedPage: effectivePackMode === 'repeat-single' ? onlySelectedPage : false,
     });
   };
+
+  const canApply =
+    effectivePackMode === 'multi-mixed'
+      ? Boolean(multiPlan?.fits && multiTargets.length > 0)
+      : Boolean(resolvedTarget && plan.fits);
 
   const inputClass =
     'w-full rounded-md border border-slate-300 bg-white px-2 py-1 text-xs font-mono text-slate-900 tabular-nums focus:outline-none focus:ring-1 focus:ring-sky-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100';
@@ -389,26 +443,87 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
         <span
           data-auto-pack-preview-badge
           className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-            plan.fits
+            (effectivePackMode === 'multi-mixed' ? multiPlan?.fits : plan.fits)
               ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
               : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
           }`}
         >
-          {plan.fits
-            ? plan.isHybrid
+          {effectivePackMode === 'multi-mixed'
+            ? multiPlan?.fits
               ? isFa
-                ? `${formatLocalizedNumber(plan.totalPerSheet, lang)} عدد (مختلط ۰°+۹۰°)`
-                : `${plan.totalPerSheet}/sheet (Mixed 0°+90°)`
+                ? `${formatLocalizedNumber(multiPlan.totalItems, lang)} تصویر · ${formatLocalizedNumber(multiPlan.totalSheets, lang)} برگ`
+                : `${multiPlan.totalItems} images · ${multiPlan.totalSheets} sheet(s)`
               : isFa
-                ? `${formatLocalizedNumber(plan.cols, lang)}×${formatLocalizedNumber(plan.rows, lang)} = ${formatLocalizedNumber(plan.totalPerSheet, lang)} عدد`
-                : `${plan.cols}×${plan.rows} = ${plan.totalPerSheet}/sheet`
-            : isFa
-              ? 'جا نمی‌شود'
-              : 'Does not fit'}
+                ? 'جا نمی‌شود'
+                : 'Does not fit'
+            : plan.fits
+              ? effectivePackMode === 'multi-uniform'
+                ? isFa
+                  ? `${formatLocalizedNumber(plan.totalPerSheet, lang)} در برگ · ${formatLocalizedNumber(multiUniformSheetCount, lang)} برگ`
+                  : `${plan.totalPerSheet}/sheet · ${multiUniformSheetCount} sheet(s)`
+                : plan.isHybrid
+                  ? isFa
+                    ? `${formatLocalizedNumber(plan.totalPerSheet, lang)} عدد (مختلط ۰°+۹۰°)`
+                    : `${plan.totalPerSheet}/sheet (Mixed 0°+90°)`
+                  : isFa
+                    ? `${formatLocalizedNumber(plan.cols, lang)}×${formatLocalizedNumber(plan.rows, lang)} = ${formatLocalizedNumber(plan.totalPerSheet, lang)} عدد`
+                    : `${plan.cols}×${plan.rows} = ${plan.totalPerSheet}/sheet`
+              : isFa
+                ? 'جا نمی‌شود'
+                : 'Does not fit'}
         </span>
       </div>
 
       {pages.length > 1 && (
+        <div
+          data-auto-pack-mode-group
+          role="group"
+          aria-label={isFa ? 'حالت چیدمان خودکار' : 'Auto-pack mode'}
+          className="grid grid-cols-3 gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5 dark:border-slate-700 dark:bg-slate-900/60"
+        >
+          <button
+            type="button"
+            data-auto-pack-mode="repeat-single"
+            aria-pressed={effectivePackMode === 'repeat-single'}
+            onClick={() => setPackMode('repeat-single')}
+            className={`rounded-md px-1.5 py-1 text-[10px] font-bold transition cursor-pointer ${
+              effectivePackMode === 'repeat-single'
+                ? 'bg-white text-sky-700 shadow-2xs dark:bg-slate-700 dark:text-sky-300'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+            }`}
+          >
+            {isFa ? 'تکرار یک تصویر' : 'Repeat 1'}
+          </button>
+          <button
+            type="button"
+            data-auto-pack-mode="multi-uniform"
+            aria-pressed={effectivePackMode === 'multi-uniform'}
+            onClick={() => setPackMode('multi-uniform')}
+            className={`rounded-md px-1.5 py-1 text-[10px] font-bold transition cursor-pointer ${
+              effectivePackMode === 'multi-uniform'
+                ? 'bg-white text-sky-700 shadow-2xs dark:bg-slate-700 dark:text-sky-300'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+            }`}
+          >
+            {isFa ? 'چند تصویر (هم‌اندازه)' : 'Multi (Same)'}
+          </button>
+          <button
+            type="button"
+            data-auto-pack-mode="multi-mixed"
+            aria-pressed={effectivePackMode === 'multi-mixed'}
+            onClick={() => setPackMode('multi-mixed')}
+            className={`rounded-md px-1.5 py-1 text-[10px] font-bold transition cursor-pointer ${
+              effectivePackMode === 'multi-mixed'
+                ? 'bg-white text-sky-700 shadow-2xs dark:bg-slate-700 dark:text-sky-300'
+                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+            }`}
+          >
+            {isFa ? 'چند تصویر (ابعاد خودشان)' : 'Multi (Own)'}
+          </button>
+        </div>
+      )}
+
+      {pages.length > 1 && effectivePackMode === 'repeat-single' && (
         <label className="flex flex-col gap-0.5 text-[10px] text-slate-600 dark:text-slate-400">
           <span>{isFa ? 'تصویر / صفحه انتخابی:' : 'Target image / page:'}</span>
           <select
@@ -429,7 +544,17 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
         </label>
       )}
 
-      {/* Target Width & Height + Aspect Lock */}
+      {/* Target Width & Height + Aspect Lock (or multi-mixed info banner) */}
+      {pages.length > 1 && effectivePackMode === 'multi-mixed' ? (
+        <div
+          data-auto-pack-multi-info
+          className="rounded-lg border border-sky-200/80 bg-sky-50/70 px-2.5 py-1.5 text-[10px] text-sky-900 dark:border-sky-500/30 dark:bg-sky-950/30 dark:text-sky-200"
+        >
+          {isFa
+            ? `چیدمان هوشمند دوبعدی برای ${formatLocalizedNumber(multiTargets.length, lang)} تصویر با ابعاد واقعی هر تصویر (تصاویر بزرگ‌تر از کاغذ متناسب با صفحه کوچک می‌شوند).`
+            : `2D bin-packing for ${multiTargets.length} images at their own sizes (oversized images scale proportionally to fit).`}
+        </div>
+      ) : (
       <div className="flex items-end gap-1.5">
         <label className="flex min-w-0 flex-1 flex-col gap-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-400">
           <span>{isFa ? `عرض (${unit})` : `Width (${unit})`}</span>
@@ -491,6 +616,7 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
           />
         </label>
       </div>
+      )}
 
       {/* Spacing / Gaps & Outer Margin */}
       <div className="flex items-end gap-1.5">
@@ -613,7 +739,7 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
           <span>{isFa ? 'خط برش' : 'Cut lines'}</span>
         </label>
 
-        {pages.length > 1 && (
+        {pages.length > 1 && effectivePackMode === 'repeat-single' && (
           <label className="flex items-center gap-1 cursor-pointer">
             <input
               type="checkbox"
@@ -624,12 +750,50 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
             <span>{isFa ? 'فقط همین تصویر' : 'This image only'}</span>
           </label>
         )}
+
+        {pages.length > 1 && effectivePackMode !== 'repeat-single' && (
+          <label className="flex items-center gap-1 cursor-pointer">
+            <input
+              type="checkbox"
+              data-auto-pack-include-all
+              checked={includeAllInMulti}
+              onChange={(e) => setIncludeAllInMulti(e.target.checked)}
+              className="accent-sky-500"
+            />
+            <span>
+              {isFa
+                ? `همه تصاویر میز کار (${formatLocalizedNumber(pages.length, lang)})`
+                : `All workspace images (${pages.length})`}
+            </span>
+          </label>
+        )}
       </div>
 
       {/* Summary line + Apply button */}
       <div className="flex items-center justify-between gap-2 pt-0.5">
         <div className="flex items-center gap-1.5 text-[10px] text-slate-600 dark:text-slate-400 tabular-nums">
-          {plan.fits ? (
+          {effectivePackMode === 'multi-mixed' ? (
+            multiPlan?.fits ? (
+              <>
+                <span>
+                  {isFa
+                    ? `${formatLocalizedNumber(multiPlan.totalItems, lang)} تصویر در ${formatLocalizedNumber(multiPlan.totalSheets, lang)} برگ`
+                    : `${multiPlan.totalItems} images on ${multiPlan.totalSheets} sheet(s)`}
+                </span>
+                {multiPlan.rotatedCount > 0 && (
+                  <span className="inline-flex items-center gap-0.5 rounded bg-sky-100 px-1 py-0.5 text-[9px] font-semibold text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
+                    <RotateCw className="h-2.5 w-2.5" aria-hidden="true" />
+                    {isFa ? `${formatLocalizedNumber(multiPlan.rotatedCount, lang)} چرخیده` : `${multiPlan.rotatedCount} rot`}
+                  </span>
+                )}
+                <span>· {formatLocalizedNumber(multiPlan.utilizationPercent, lang)}%</span>
+              </>
+            ) : (
+              <span className="text-amber-700 dark:text-amber-300">
+                {isFa ? 'تصویری برای چیدمان نیست' : 'No images to pack'}
+              </span>
+            )
+          ) : plan.fits ? (
             <>
               <span>
                 {convertMmToUnit(plan.isHybrid ? effectiveWidthMm : plan.cellWidthMm, unit)}×
@@ -660,11 +824,19 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
         <button
           type="submit"
           data-auto-pack-apply
-          disabled={!resolvedTarget || !plan.fits}
+          disabled={!canApply}
           className="flex shrink-0 items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs transition hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
         >
           <Grid2x2Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{isFa ? 'چیدمان بیشینه در صفحه' : 'Pack Max on Sheet'}</span>
+          <span>
+            {effectivePackMode === 'repeat-single'
+              ? isFa
+                ? 'چیدمان بیشینه در صفحه'
+                : 'Pack Max on Sheet'
+              : isFa
+                ? 'چیدمان چند تصویر در صفحه'
+                : 'Pack Images on Sheet'}
+          </span>
         </button>
       </div>
     </form>

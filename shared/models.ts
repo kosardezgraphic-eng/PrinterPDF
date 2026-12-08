@@ -396,6 +396,10 @@ export interface CustomCellSlot {
   heightMm: number;
   /** Additional 90-degree clockwise rotation for this cell */
   rotated90?: boolean;
+  /** Optional 0-based output sheet index when packing heterogeneous multi-image sheets */
+  sheetIndex?: number;
+  /** Optional explicit PageItem id assigned to this slot */
+  pageId?: string;
 }
 
 export interface ComputedCellPlacement {

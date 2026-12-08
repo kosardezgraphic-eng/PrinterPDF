@@ -448,3 +448,417 @@ export function computeAutoPackPlan(input: AutoPackPlanInput): AutoPackPlan {
   };
 }
 
+export interface MultiImageAutoPackItem {
+  id: string;
+  widthMm: number;
+  heightMm: number;
+}
+
+export interface MultiImageAutoPackInput {
+  sheetWidthMm: number;
+  sheetHeightMm: number;
+  baseMarginsMm: MarginsMm;
+  items: MultiImageAutoPackItem[];
+  horizontalGapMm: number;
+  verticalGapMm: number;
+  allowRotateForMax: boolean;
+  centerOnSheet: boolean;
+  maximizeSpacing?: boolean;
+}
+
+export interface MultiImageAutoPackPlan {
+  fits: boolean;
+  totalItems: number;
+  totalSheets: number;
+  slots: CustomCellSlot[];
+  marginsMm: MarginsMm;
+  horizontalGutterMm: number;
+  verticalGutterMm: number;
+  utilizationPercent: number;
+  rotatedCount: number;
+}
+
+interface FreeRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface MultiPlacedItem {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotated90: boolean;
+}
+
+function pruneFreeRects(rects: FreeRect[]): FreeRect[] {
+  const out: FreeRect[] = [];
+  for (let i = 0; i < rects.length; i++) {
+    const a = rects[i];
+    if (a.w < MIN_PACK_ITEM_MM - 0.1 || a.h < MIN_PACK_ITEM_MM - 0.1) continue;
+    let contained = false;
+    for (let j = 0; j < rects.length; j++) {
+      if (i === j) continue;
+      const b = rects[j];
+      if (
+        a.x >= b.x - 1e-4 &&
+        a.y >= b.y - 1e-4 &&
+        a.x + a.w <= b.x + b.w + 1e-4 &&
+        a.y + a.h <= b.y + b.h + 1e-4
+      ) {
+        if (
+          j < i ||
+          a.w < b.w - 1e-4 ||
+          a.h < b.h - 1e-4 ||
+          a.x > b.x + 1e-4 ||
+          a.y > b.y + 1e-4
+        ) {
+          contained = true;
+          break;
+        }
+      }
+    }
+    if (!contained) out.push(a);
+  }
+  return out.length > 350 ? out.slice(0, 350) : out;
+}
+
+function splitAndPruneFreeRects(freeRects: FreeRect[], px: number, py: number, pw: number, ph: number): FreeRect[] {
+  const next: FreeRect[] = [];
+  const pRight = px + pw;
+  const pBottom = py + ph;
+
+  for (const r of freeRects) {
+    const rRight = r.x + r.w;
+    const rBottom = r.y + r.h;
+    if (px >= rRight - 1e-4 || pRight <= r.x + 1e-4 || py >= rBottom - 1e-4 || pBottom <= r.y + 1e-4) {
+      next.push(r);
+      continue;
+    }
+    if (px > r.x + 1e-4) {
+      next.push({ x: r.x, y: r.y, w: px - r.x, h: r.h });
+    }
+    if (pRight < rRight - 1e-4) {
+      next.push({ x: pRight, y: r.y, w: rRight - pRight, h: r.h });
+    }
+    if (py > r.y + 1e-4) {
+      next.push({ x: r.x, y: r.y, w: r.w, h: py - r.y });
+    }
+    if (pBottom < rBottom - 1e-4) {
+      next.push({ x: r.x, y: pBottom, w: r.w, h: rBottom - pBottom });
+    }
+  }
+  return pruneFreeRects(next);
+}
+
+function runMaxRectsPacking(
+  orderedItems: Array<{ id: string; w: number; h: number }>,
+  availW: number,
+  availH: number,
+  gx: number,
+  gy: number,
+  allowRotateForMax: boolean,
+  orientationMode: 'natural' | 'prefer-narrow' | 'prefer-wide' = 'natural'
+): Array<MultiPlacedItem[]> {
+  const binW = availW + gx;
+  const binH = availH + gy;
+  const bins: Array<{ freeRects: FreeRect[]; items: MultiPlacedItem[] }> = [];
+
+  for (const item of orderedItems) {
+    let bestBinIdx = -1;
+    let bestX = 0;
+    let bestY = 0;
+    let bestW = item.w;
+    let bestH = item.h;
+    let bestRot = false;
+    let bestShortSide = Infinity;
+    let bestLongSide = Infinity;
+
+    const candidates: Array<{ w: number; h: number; rotated90: boolean }> = [
+      { w: item.w, h: item.h, rotated90: false },
+    ];
+    if (allowRotateForMax && Math.abs(item.w - item.h) > 0.01) {
+      candidates.push({ w: item.h, h: item.w, rotated90: true });
+    }
+
+    for (let bIdx = 0; bIdx < bins.length; bIdx++) {
+      const bin = bins[bIdx];
+      for (const fr of bin.freeRects) {
+        for (const cand of candidates) {
+          if (cand.w > availW + 1e-3 || cand.h > availH + 1e-3) continue;
+          const reqW = cand.w + gx;
+          const reqH = cand.h + gy;
+          if (reqW <= fr.w + 1e-4 && reqH <= fr.h + 1e-4 && fr.x + cand.w <= availW + 1e-3 && fr.y + cand.h <= availH + 1e-3) {
+            const leftH = Math.abs(fr.w - reqW);
+            const leftV = Math.abs(fr.h - reqH);
+            const shortSide = Math.min(leftH, leftV);
+            const longSide = Math.max(leftH, leftV);
+            const better =
+              bestBinIdx === -1 ||
+              bIdx < bestBinIdx ||
+              (bIdx === bestBinIdx &&
+                (shortSide < bestShortSide - 1e-3 ||
+                  (Math.abs(shortSide - bestShortSide) <= 1e-3 &&
+                    (longSide < bestLongSide - 1e-3 ||
+                      (Math.abs(longSide - bestLongSide) <= 1e-3 &&
+                        (fr.y < bestY - 1e-3 ||
+                          (Math.abs(fr.y - bestY) <= 1e-3 && (!cand.rotated90 && bestRot))))))));
+            if (better) {
+              bestBinIdx = bIdx;
+              bestX = fr.x;
+              bestY = fr.y;
+              bestW = cand.w;
+              bestH = cand.h;
+              bestRot = cand.rotated90;
+              bestShortSide = shortSide;
+              bestLongSide = longSide;
+            }
+          }
+        }
+      }
+      if (bestBinIdx !== -1) break;
+    }
+
+    if (bestBinIdx === -1) {
+      let cand0: { w: number; h: number; rotated90: boolean } = {
+        w: item.w,
+        h: item.h,
+        rotated90: false,
+      };
+      if (allowRotateForMax && Math.abs(item.w - item.h) > 0.01) {
+        const fitsUnrot = item.w <= availW + 1e-3 && item.h <= availH + 1e-3;
+        const fitsRot = item.h <= availW + 1e-3 && item.w <= availH + 1e-3;
+        if (!fitsUnrot && fitsRot) {
+          cand0 = { w: item.h, h: item.w, rotated90: true };
+        } else if (fitsRot && orientationMode === 'prefer-narrow' && item.w > item.h) {
+          cand0 = { w: item.h, h: item.w, rotated90: true };
+        } else if (fitsRot && orientationMode === 'prefer-wide' && item.h > item.w) {
+          cand0 = { w: item.h, h: item.w, rotated90: true };
+        }
+      }
+      const freeRects = splitAndPruneFreeRects(
+        [{ x: 0, y: 0, w: binW, h: binH }],
+        0,
+        0,
+        cand0.w + gx,
+        cand0.h + gy
+      );
+      bins.push({
+        freeRects,
+        items: [{ id: item.id, x: 0, y: 0, w: cand0.w, h: cand0.h, rotated90: cand0.rotated90 }],
+      });
+    } else {
+      const targetBin = bins[bestBinIdx];
+      targetBin.items.push({
+        id: item.id,
+        x: bestX,
+        y: bestY,
+        w: bestW,
+        h: bestH,
+        rotated90: bestRot,
+      });
+      targetBin.freeRects = splitAndPruneFreeRects(
+        targetBin.freeRects,
+        bestX,
+        bestY,
+        bestW + gx,
+        bestH + gy
+      );
+    }
+  }
+
+  return bins.map((b) => b.items);
+}
+
+/**
+ * Packs multiple heterogeneous images (each with its own size/aspect) onto the fewest sheets
+ * using 2D MaxRects bin packing with optional 90-degree rotation, margins, gaps, and centering.
+ */
+export function computeMultiImageAutoPackPlan(input: MultiImageAutoPackInput): MultiImageAutoPackPlan {
+  const baseMargins: MarginsMm = {
+    top: Math.max(0, Number.isFinite(input.baseMarginsMm.top) ? input.baseMarginsMm.top : 0),
+    right: Math.max(0, Number.isFinite(input.baseMarginsMm.right) ? input.baseMarginsMm.right : 0),
+    bottom: Math.max(0, Number.isFinite(input.baseMarginsMm.bottom) ? input.baseMarginsMm.bottom : 0),
+    left: Math.max(0, Number.isFinite(input.baseMarginsMm.left) ? input.baseMarginsMm.left : 0),
+  };
+
+  const sheetW = Math.max(10, input.sheetWidthMm);
+  const sheetH = Math.max(10, input.sheetHeightMm);
+  const availW = Math.max(10, sheetW - baseMargins.left - baseMargins.right);
+  const availH = Math.max(10, sheetH - baseMargins.top - baseMargins.bottom);
+  const gx = Math.max(0, Math.min(200, Number.isFinite(input.horizontalGapMm) ? input.horizontalGapMm : 0));
+  const gy = Math.max(0, Math.min(200, Number.isFinite(input.verticalGapMm) ? input.verticalGapMm : 0));
+
+  if (input.items.length === 0) {
+    return {
+      fits: false,
+      totalItems: 0,
+      totalSheets: 0,
+      slots: [],
+      marginsMm: baseMargins,
+      horizontalGutterMm: round2(gx),
+      verticalGutterMm: round2(gy),
+      utilizationPercent: 0,
+      rotatedCount: 0,
+    };
+  }
+
+  // Normalize each image's dimensions so oversized images scale down proportionally to fit printable bounds.
+  const normalized = input.items.map((item) => {
+    const rawW = clampDim(Number.isFinite(item.widthMm) ? item.widthMm : MIN_PACK_ITEM_MM);
+    const rawH = clampDim(Number.isFinite(item.heightMm) ? item.heightMm : MIN_PACK_ITEM_MM);
+    const fits0 = rawW <= availW + 0.01 && rawH <= availH + 0.01;
+    const fits90 = input.allowRotateForMax && rawH <= availW + 0.01 && rawW <= availH + 0.01;
+    if (fits0 || fits90) {
+      return { id: item.id, w: round2(rawW), h: round2(rawH) };
+    }
+    const scale0 = Math.min(availW / rawW, availH / rawH);
+    const scale90 = input.allowRotateForMax ? Math.min(availW / rawH, availH / rawW) : 0;
+    const bestScale = Math.max(0.01, Math.max(scale0, scale90));
+    return {
+      id: item.id,
+      w: floor2(rawW * bestScale),
+      h: floor2(rawH * bestScale),
+    };
+  });
+
+  const orderings: Array<Array<{ id: string; w: number; h: number }>> = [
+    normalized,
+    normalized.slice().sort((a, b) => Math.max(b.w, b.h) - Math.max(a.w, a.h) || b.w * b.h - a.w * a.h),
+    normalized.slice().sort((a, b) => b.w * b.h - a.w * a.h || Math.max(b.w, b.h) - Math.max(a.w, a.h)),
+    normalized.slice().sort((a, b) => b.h - a.h || b.w - a.w),
+  ];
+
+  let bestBins: Array<MultiPlacedItem[]> = [];
+  let bestScore = { sheets: Infinity, lastUsedH: Infinity, rotCount: Infinity };
+  const orientationModes: Array<'natural' | 'prefer-narrow' | 'prefer-wide'> =
+    input.allowRotateForMax ? ['natural', 'prefer-narrow', 'prefer-wide'] : ['natural'];
+
+  for (const ordering of orderings) {
+    for (const orientMode of orientationModes) {
+      const candidateBins = runMaxRectsPacking(
+        ordering,
+        availW,
+        availH,
+        gx,
+        gy,
+        input.allowRotateForMax,
+        orientMode
+      );
+      const lastBin = candidateBins[candidateBins.length - 1] ?? [];
+      const lastUsedH = lastBin.length > 0 ? Math.max(...lastBin.map((p) => p.y + p.h)) : 0;
+      const rotCount = candidateBins.reduce(
+        (sum, bin) => sum + bin.filter((p) => p.rotated90).length,
+        0
+      );
+      const isBetter =
+        candidateBins.length < bestScore.sheets ||
+        (candidateBins.length === bestScore.sheets &&
+          (lastUsedH < bestScore.lastUsedH - 0.5 ||
+            (Math.abs(lastUsedH - bestScore.lastUsedH) <= 0.5 && rotCount < bestScore.rotCount)));
+      if (isBetter) {
+        bestBins = candidateBins;
+        bestScore = { sheets: candidateBins.length, lastUsedH, rotCount };
+      }
+    }
+  }
+
+  const slots: CustomCellSlot[] = [];
+  let globalCellIdx = 0;
+  let totalArea = 0;
+  let rotatedCount = 0;
+
+  for (let sheetIdx = 0; sheetIdx < bestBins.length; sheetIdx++) {
+    let sheetItems = bestBins[sheetIdx].map((p) => ({ ...p }));
+    if (sheetItems.length === 0) continue;
+
+    let usedW = Math.max(...sheetItems.map((p) => p.x + p.w));
+    let usedH = Math.max(...sheetItems.map((p) => p.y + p.h));
+
+    if (input.maximizeSpacing && sheetItems.length > 1) {
+      const positiveX = sheetItems.filter((s) => s.x > 0.01);
+      if (positiveX.length > 0 && availW > usedW) {
+        const maxStartX = Math.max(...positiveX.map((s) => s.x));
+        const maxExpandX = Math.min(
+          ...positiveX.map((s) => (availW - s.w - s.x) / (s.x / maxStartX))
+        );
+        const expandX = Math.max(0, floor2(Math.min(availW - usedW, maxExpandX)));
+        if (expandX > 0) {
+          sheetItems = sheetItems.map((s) => ({
+            ...s,
+            x: round2(s.x + expandX * (s.x / maxStartX)),
+          }));
+          usedW = round2(Math.max(...sheetItems.map((s) => s.x + s.w)));
+        }
+      }
+
+      const positiveY = sheetItems.filter((s) => s.y > 0.01);
+      if (positiveY.length > 0 && availH > usedH) {
+        const maxStartY = Math.max(...positiveY.map((s) => s.y));
+        const maxExpandY = Math.min(
+          ...positiveY.map((s) => (availH - s.h - s.y) / (s.y / maxStartY))
+        );
+        const expandY = Math.max(0, floor2(Math.min(availH - usedH, maxExpandY)));
+        if (expandY > 0) {
+          sheetItems = sheetItems.map((s) => ({
+            ...s,
+            y: round2(s.y + expandY * (s.y / maxStartY)),
+          }));
+          usedH = round2(Math.max(...sheetItems.map((s) => s.y + s.h)));
+        }
+      }
+    }
+
+    if (input.centerOnSheet) {
+      const hasMaxSpacingX = Boolean(input.maximizeSpacing && sheetItems.some((s) => s.x > 0.01));
+      const hasMaxSpacingY = Boolean(input.maximizeSpacing && sheetItems.some((s) => s.y > 0.01));
+      const shiftX = hasMaxSpacingX ? 0 : Math.max(0, round2((availW - usedW) / 2));
+      const shiftY = hasMaxSpacingY ? 0 : Math.max(0, round2((availH - usedH) / 2));
+      if (shiftX > 0 || shiftY > 0) {
+        sheetItems = sheetItems.map((s) => ({
+          ...s,
+          x: round2(s.x + shiftX),
+          y: round2(s.y + shiftY),
+        }));
+      }
+    }
+
+    for (let colIdx = 0; colIdx < sheetItems.length; colIdx++) {
+      const p = sheetItems[colIdx];
+      totalArea += p.w * p.h;
+      if (p.rotated90) rotatedCount++;
+      slots.push({
+        cellIndex: globalCellIdx++,
+        row: sheetIdx,
+        col: colIdx,
+        xMm: round2(p.x),
+        yMm: round2(p.y),
+        widthMm: round2(p.w),
+        heightMm: round2(p.h),
+        rotated90: p.rotated90,
+        sheetIndex: sheetIdx,
+        pageId: p.id,
+      });
+    }
+  }
+
+  const totalSheets = bestBins.length;
+  const utilizationPercent =
+    Math.round((totalArea / Math.max(1, totalSheets * sheetW * sheetH)) * 1000) / 10;
+
+  return {
+    fits: slots.length > 0,
+    totalItems: normalized.length,
+    totalSheets,
+    slots,
+    marginsMm: baseMargins,
+    horizontalGutterMm: round2(gx),
+    verticalGutterMm: round2(gy),
+    utilizationPercent,
+    rotatedCount,
+  };
+}
+

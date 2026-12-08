@@ -8,6 +8,7 @@ import type {
   BatchJobItem,
   BookmarkItem,
   CellEffectsOverride,
+  CustomCellSlot,
   DuplexMode,
   EffectsSettings,
   LayoutSettings,
@@ -142,7 +143,12 @@ import { computeImpositionSheets, getSheetDimensionsMm, sortCellsByLayer, stripT
 import { ipcBridge, selectOptimalPrinter } from '../engine/ipcBridge';
 import { adjustScriptRanges, setScriptRange } from '../engine/textFormatting';
 import { buildBatchExecutionPlan, nUpToRowsCols } from '../engine/batchService';
-import { computeAutoPackPlan, type AutoPackPlan } from '../engine/autoPack';
+import {
+  computeAutoPackPlan,
+  computeMultiImageAutoPackPlan,
+  getPageDisplayDimensionsMm,
+  type AutoPackPlan,
+} from '../engine/autoPack';
 import type {
   MergeAlignment,
   MergeCrossAxisMode,
@@ -206,8 +212,12 @@ function yieldBackgroundTurn(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+export type AutoPackMode = 'repeat-single' | 'multi-uniform' | 'multi-mixed';
+
 export interface AutoPackRequest {
   pageId?: string;
+  mode?: AutoPackMode;
+  targetPageIds?: string[];
   widthMm: number;
   heightMm: number;
   lockAspect: boolean;
@@ -216,7 +226,7 @@ export interface AutoPackRequest {
   outerMarginMm: number;
   allowRotateForMax: boolean;
   centerOnSheet: boolean;
-  onlySelectedPage: boolean;
+  onlySelectedPage?: boolean;
   maximizeSpacing?: boolean;
   addCutLines?: boolean;
 }
@@ -675,6 +685,7 @@ interface AppState {
   isMergingPages: boolean;
   showPreflight: boolean;
   fitPageNonce: number;
+  fitWidthNonce: number;
   pdfExportOptions: PdfExportOptions;
   pdfPreviewModal: PdfPreviewModalState | null;
   isGeneratingPdfPreview: boolean;
@@ -688,6 +699,7 @@ interface AppState {
   sidebarReveal: { pageId: string; occurrenceKey?: string } | null;
   previewPageRequest: { pageId: string } | null;
   zoomPercent: number;
+  zoomMode: 'fit-width' | 'manual';
   viewMode: PreviewViewMode;
   showRulers: boolean;
   snapEnabled: boolean;
@@ -1022,6 +1034,7 @@ interface AppState {
   setCanvasTool: (tool: CanvasTool) => void;
   setShowPreflight: (show: boolean) => void;
   triggerFitPage: () => void;
+  triggerFitWidth: () => void;
   setWorkspaceDrawer: (drawer: WorkspaceDrawerState) => void;
   setSidebarTab: (tab: 'pages' | 'bookmarks') => void;
   setSidebarWidthPx: (widthPx: number) => void;
@@ -1029,7 +1042,8 @@ interface AppState {
   setActiveSheetIndex: (idx: number) => void;
   setPosterPreviewMode: (mode: 'master' | 'tiles') => void;
   setActivePosterTileIndex: (idx: number) => void;
-  setZoomPercent: (zoom: number) => void;
+  setZoomPercent: (zoom: number, mode?: 'fit-width' | 'manual') => void;
+  setZoomMode: (mode: 'fit-width' | 'manual') => void;
   setViewMode: (mode: PreviewViewMode) => void;
   setShowRulers: (show: boolean) => void;
   setSnapEnabled: (enabled: boolean) => void;
@@ -1478,6 +1492,7 @@ export const useAppStore = create<AppState>((set, get) => {
     isMergingPages: false,
     showPreflight: false,
     fitPageNonce: 0,
+    fitWidthNonce: 0,
     pdfExportOptions: { imageHandling: 'preserve', compression: 'lossless' },
     pdfPreviewModal: null,
     isGeneratingPdfPreview: false,
@@ -1491,6 +1506,7 @@ export const useAppStore = create<AppState>((set, get) => {
     sidebarReveal: null,
     previewPageRequest: null,
     zoomPercent: 100,
+    zoomMode: 'fit-width',
     viewMode: 'single',
     showRulers: true,
     snapEnabled: true,
@@ -1721,6 +1737,7 @@ export const useAppStore = create<AppState>((set, get) => {
         layout: { ...get().layout, cellOverrides: {} },
         activeSheetIndex: 0,
         previewPageRequest: null,
+        zoomMode: 'fit-width',
       });
       clearCrispPreviewCache();
       pushUndo('پاک‌سازی میز کار', 'Clear Workspace', before, captureSnapshot(get()));
@@ -4162,21 +4179,9 @@ export const useAppStore = create<AppState>((set, get) => {
 
     autoPackPageOnSheet: (request) => {
       const state = get();
-      const targetPage =
-        (request.pageId ? state.pages.find((p) => p.id === request.pageId) : undefined) ??
-        (state.activePageId ? state.pages.find((p) => p.id === state.activePageId) : undefined) ??
-        state.pages.find((p) => p.isHighlighted) ??
-        state.pages.find((p) => p.selectedForPrint) ??
-        state.pages[0];
-
       const lang = state.settings.language;
-      if (!targetPage) {
-        state.addToast({
-          type: 'warning',
-          title: lang === 'fa' ? 'ابتدا یک تصویر یا صفحه وارد کنید' : 'Import an image or page first',
-        });
-        return null;
-      }
+      const resolvedMode: AutoPackMode =
+        request.mode ?? (request.onlySelectedPage ? 'repeat-single' : 'repeat-single');
 
       const activePrinter = state.printers.find((p) => p.name === state.selectedPrinterName);
       const minMargins = resolvePrinterMinMargins(state.printerMargins, activePrinter);
@@ -4192,6 +4197,277 @@ export const useAppStore = create<AppState>((set, get) => {
         ? { ...state.layout, booklet: { ...state.layout.booklet, enabled: false } }
         : state.layout;
       const sheetDims = getSheetDimensionsMm(layoutForSheet);
+
+      if (resolvedMode === 'multi-mixed') {
+        const requestedIds = request.targetPageIds?.length
+          ? new Set(request.targetPageIds)
+          : null;
+        const selectedPages = requestedIds
+          ? state.pages.filter((p) => requestedIds.has(p.id))
+          : state.pages.filter((p) => p.selectedForPrint);
+        const packTargets =
+          selectedPages.length > 0 ? selectedPages : state.pages;
+
+        if (packTargets.length === 0) {
+          state.addToast({
+            type: 'warning',
+            title: lang === 'fa' ? 'ابتدا چند تصویر یا صفحه وارد کنید' : 'Import images or pages first',
+          });
+          return null;
+        }
+
+        const multiPlan = computeMultiImageAutoPackPlan({
+          sheetWidthMm: sheetDims.widthMm,
+          sheetHeightMm: sheetDims.heightMm,
+          baseMarginsMm,
+          items: packTargets.map((p) => {
+            const baseRot: PageRotation = p.overrides?.autoPackBaseRotation ?? p.rotation;
+            const dims = getPageDisplayDimensionsMm({ ...p, rotation: baseRot });
+            return {
+              id: p.id,
+              widthMm: dims.widthMm,
+              heightMm: dims.heightMm,
+            };
+          }),
+          horizontalGapMm: request.horizontalGapMm,
+          verticalGapMm: request.verticalGapMm,
+          allowRotateForMax: request.allowRotateForMax,
+          centerOnSheet: request.centerOnSheet,
+          maximizeSpacing: request.maximizeSpacing,
+        });
+
+        if (!multiPlan.fits || multiPlan.slots.length === 0) {
+          state.addToast({
+            type: 'warning',
+            title:
+              lang === 'fa'
+                ? 'امکان چیدمان تصاویر با ابعاد فعلی در شیت وجود ندارد'
+                : 'Cannot fit the images within printable sheet dimensions',
+          });
+          return null;
+        }
+
+        const before = captureSnapshot(state);
+        const targetIdSet = new Set(packTargets.map((p) => p.id));
+
+        set((curr) => ({
+          pages: curr.pages.map((page) => {
+            const inBatch = targetIdSet.has(page.id);
+            const baseRot: PageRotation = page.overrides?.autoPackBaseRotation ?? page.rotation;
+            if (!inBatch) {
+              return page.selectedForPrint ? { ...page, selectedForPrint: false } : page;
+            }
+            return {
+              ...page,
+              rotation: baseRot,
+              selectedForPrint: true,
+              overrides: {
+                ...page.overrides,
+                autoPackBaseRotation: baseRot,
+                transform: undefined,
+              },
+            };
+          }),
+          layout: {
+            ...curr.layout,
+            booklet: curr.layout.booklet
+              ? { ...curr.layout.booklet, enabled: false }
+              : curr.layout.booklet,
+            rows: 1,
+            cols: 1,
+            placementMode: 'sequential',
+            scaleMode: 'fit',
+            uniqueScale: false,
+            autoRotateToFit: false,
+            marginMode: 'custom',
+            marginsMm: multiPlan.marginsMm,
+            horizontalGutterMm: multiPlan.horizontalGutterMm,
+            verticalGutterMm: multiPlan.verticalGutterMm,
+            customCells: multiPlan.slots,
+            cellOverrides: undefined,
+            ...(request.addCutLines !== undefined ? { showCropMarks: request.addCutLines } : {}),
+          },
+          lastCustomMarginsMm: multiPlan.marginsMm,
+          activePageId: packTargets[0].id,
+          activeSheetIndex: 0,
+        }));
+
+        pushUndo(
+          `چیدمان هوشمند ${multiPlan.totalItems} تصویر در ${multiPlan.totalSheets} برگ`,
+          `Auto-pack ${multiPlan.totalItems} mixed images on ${multiPlan.totalSheets} sheet(s)`,
+          before,
+          captureSnapshot(get())
+        );
+
+        get().addToast({
+          type: 'success',
+          title:
+            lang === 'fa'
+              ? `${multiPlan.totalItems} تصویر مختلف در ${multiPlan.totalSheets} برگ با بیشینه فضا چیده شد`
+              : `Packed ${multiPlan.totalItems} different images across ${multiPlan.totalSheets} sheet(s)`,
+        });
+
+        const avgW =
+          multiPlan.slots.reduce((s, slot) => s + slot.widthMm, 0) / multiPlan.slots.length;
+        const avgH =
+          multiPlan.slots.reduce((s, slot) => s + slot.heightMm, 0) / multiPlan.slots.length;
+        return {
+          fits: true,
+          rows: 1,
+          cols: multiPlan.slots.length,
+          totalPerSheet: multiPlan.slots.length,
+          rotated90: multiPlan.rotatedCount > 0,
+          isHybrid: true,
+          slots: multiPlan.slots,
+          cellWidthMm: Math.round(avgW * 100) / 100,
+          cellHeightMm: Math.round(avgH * 100) / 100,
+          horizontalGutterMm: multiPlan.horizontalGutterMm,
+          verticalGutterMm: multiPlan.verticalGutterMm,
+          marginsMm: multiPlan.marginsMm,
+          utilizationPercent: multiPlan.utilizationPercent,
+        };
+      }
+
+      if (resolvedMode === 'multi-uniform') {
+        const requestedIds = request.targetPageIds?.length
+          ? new Set(request.targetPageIds)
+          : null;
+        const selectedPages = requestedIds
+          ? state.pages.filter((p) => requestedIds.has(p.id))
+          : state.pages.filter((p) => p.selectedForPrint);
+        const packTargets =
+          selectedPages.length > 0 ? selectedPages : state.pages;
+
+        if (packTargets.length === 0) {
+          state.addToast({
+            type: 'warning',
+            title: lang === 'fa' ? 'ابتدا چند تصویر یا صفحه وارد کنید' : 'Import images or pages first',
+          });
+          return null;
+        }
+
+        const plan = computeAutoPackPlan({
+          sheetWidthMm: sheetDims.widthMm,
+          sheetHeightMm: sheetDims.heightMm,
+          baseMarginsMm,
+          itemWidthMm: request.widthMm,
+          itemHeightMm: request.heightMm,
+          horizontalGapMm: request.horizontalGapMm,
+          verticalGapMm: request.verticalGapMm,
+          allowRotateForMax: request.allowRotateForMax,
+          centerOnSheet: request.centerOnSheet,
+          maximizeSpacing: request.maximizeSpacing,
+        });
+
+        if (!plan.fits) {
+          state.addToast({
+            type: 'warning',
+            title:
+              lang === 'fa'
+                ? 'ابعاد انتخاب‌شده از فضای قابل چاپ شیت بزرگ‌تر است'
+                : 'Selected item dimensions exceed the printable sheet area',
+          });
+          return plan;
+        }
+
+        const before = captureSnapshot(state);
+        const targetIdSet = new Set(packTargets.map((p) => p.id));
+        const customSlots: CustomCellSlot[] | undefined =
+          plan.isHybrid && plan.slots?.length
+            ? plan.slots
+            : plan.rotated90
+              ? Array.from({ length: plan.rows * plan.cols }, (_, idx) => {
+                  const r = Math.floor(idx / plan.cols);
+                  const c = idx % plan.cols;
+                  return {
+                    cellIndex: idx,
+                    row: r,
+                    col: c,
+                    xMm: Math.round(c * (plan.cellWidthMm + plan.horizontalGutterMm) * 100) / 100,
+                    yMm: Math.round(r * (plan.cellHeightMm + plan.verticalGutterMm) * 100) / 100,
+                    widthMm: plan.cellWidthMm,
+                    heightMm: plan.cellHeightMm,
+                    rotated90: true,
+                  };
+                })
+              : undefined;
+
+        const sheetCount = Math.max(1, Math.ceil(packTargets.length / Math.max(1, plan.totalPerSheet)));
+
+        set((curr) => ({
+          pages: curr.pages.map((page) => {
+            const inBatch = targetIdSet.has(page.id);
+            const baseRot: PageRotation = page.overrides?.autoPackBaseRotation ?? page.rotation;
+            if (!inBatch) {
+              return page.selectedForPrint ? { ...page, selectedForPrint: false } : page;
+            }
+            return {
+              ...page,
+              rotation: baseRot,
+              selectedForPrint: true,
+              overrides: {
+                ...page.overrides,
+                autoPackBaseRotation: baseRot,
+                transform: undefined,
+              },
+            };
+          }),
+          layout: {
+            ...curr.layout,
+            booklet: curr.layout.booklet
+              ? { ...curr.layout.booklet, enabled: false }
+              : curr.layout.booklet,
+            rows: plan.rows,
+            cols: plan.cols,
+            placementMode: 'sequential',
+            scaleMode: request.lockAspect ? 'fit' : 'fill',
+            uniqueScale: false,
+            autoRotateToFit: false,
+            marginMode: 'custom',
+            marginsMm: plan.marginsMm,
+            horizontalGutterMm: plan.horizontalGutterMm,
+            verticalGutterMm: plan.verticalGutterMm,
+            customCells: customSlots,
+            cellOverrides: undefined,
+            ...(request.addCutLines !== undefined ? { showCropMarks: request.addCutLines } : {}),
+          },
+          lastCustomMarginsMm: plan.marginsMm,
+          activePageId: packTargets[0].id,
+          activeSheetIndex: 0,
+        }));
+
+        pushUndo(
+          `چیدمان ${packTargets.length} تصویر با ابعاد یکسان (${plan.totalPerSheet} در برگ)`,
+          `Auto-pack ${packTargets.length} images (${plan.totalPerSheet}/sheet)`,
+          before,
+          captureSnapshot(get())
+        );
+
+        get().addToast({
+          type: 'success',
+          title:
+            lang === 'fa'
+              ? `${packTargets.length} تصویر مختلف در ${sheetCount} برگ (${plan.totalPerSheet} تا در هر برگ) چیده شد`
+              : `Packed ${packTargets.length} images across ${sheetCount} sheet(s) (${plan.totalPerSheet}/sheet)`,
+        });
+
+        return plan;
+      }
+
+      const targetPage =
+        (request.pageId ? state.pages.find((p) => p.id === request.pageId) : undefined) ??
+        (state.activePageId ? state.pages.find((p) => p.id === state.activePageId) : undefined) ??
+        state.pages.find((p) => p.isHighlighted) ??
+        state.pages.find((p) => p.selectedForPrint) ??
+        state.pages[0];
+
+      if (!targetPage) {
+        state.addToast({
+          type: 'warning',
+          title: lang === 'fa' ? 'ابتدا یک تصویر یا صفحه وارد کنید' : 'Import an image or page first',
+        });
+        return null;
+      }
 
       const plan = computeAutoPackPlan({
         sheetWidthMm: sheetDims.widthMm,
@@ -6766,6 +7042,7 @@ export const useAppStore = create<AppState>((set, get) => {
         set((s) => ({
           spoolerJobs: mergedJobs,
           showPrintModal: false,
+          quickPrintCopies: 1,
           printProgress:
             activePrintRunId === runId && s.printProgress
               ? {
@@ -8945,6 +9222,11 @@ export const useAppStore = create<AppState>((set, get) => {
     },
     setShowPreflight: (show) => set({ showPreflight: show }),
     triggerFitPage: () => set((state) => ({ fitPageNonce: state.fitPageNonce + 1 })),
+    triggerFitWidth: () =>
+      set((state) => ({
+        zoomMode: 'fit-width',
+        fitWidthNonce: state.fitWidthNonce + 1,
+      })),
     setWorkspaceDrawer: (drawer) => set({ workspaceDrawer: drawer }),
     setSidebarTab: (tab) => set({ sidebarTab: tab }),
     setSidebarWidthPx: (widthPx) => {
@@ -8967,8 +9249,12 @@ export const useAppStore = create<AppState>((set, get) => {
           state.posterPreviewMode !== mode ? state.fitPageNonce + 1 : state.fitPageNonce,
       })),
     setActivePosterTileIndex: (idx) => set({ activePosterTileIndex: Math.max(0, idx) }),
-    setZoomPercent: (zoom) =>
-      set({ zoomPercent: Math.max(5, Math.min(400, Math.round(zoom))) }),
+    setZoomPercent: (zoom, mode = 'manual') =>
+      set({
+        zoomPercent: Math.max(5, Math.min(400, Math.round(zoom))),
+        zoomMode: mode,
+      }),
+    setZoomMode: (mode) => set({ zoomMode: mode }),
     setViewMode: (mode) => set({ viewMode: mode }),
     setShowRulers: (show) => set({ showRulers: show }),
     setSnapEnabled: (enabled) => set({ snapEnabled: enabled }),

@@ -58,7 +58,7 @@ import {
   type AlignDirection,
   type AlignReferenceMode,
 } from '../engine/alignEngine';
-import { fitPageZoom, isAtWheelEdge, PREVIEW_PX_PER_MM, wheelSheetStep } from '../engine/viewNavigation';
+import { fitPageZoom, fitWidthZoom, isAtWheelEdge, PREVIEW_PX_PER_MM, wheelSheetStep } from '../engine/viewNavigation';
 import {
   formatPageNumberLabel,
   resolveTextMacros,
@@ -102,6 +102,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     activePosterTileIndex,
     previewPageRequest,
     zoomPercent,
+    zoomMode,
     viewMode,
     showRulers,
     snapEnabled,
@@ -145,9 +146,11 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     showPreflight,
     setShowPreflight,
     fitPageNonce,
+    fitWidthNonce,
     setActiveSheetIndex,
     focusPageFromPreview,
     setZoomPercent,
+    triggerFitWidth,
     importFiles,
     importFromClipboard,
     addImageOverlayFiles,
@@ -513,13 +516,57 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     const viewport = viewportRef.current;
     const sheet = sheets[safeSheetIdx];
     if (!viewport || !sheet || viewport.clientWidth <= 0 || viewport.clientHeight <= 0) return;
-    setZoomPercent(fitPageZoom(viewport.clientWidth, viewport.clientHeight, sheet.widthMm, sheet.heightMm, showRulers));
+    setZoomPercent(
+      fitPageZoom(viewport.clientWidth, viewport.clientHeight, sheet.widthMm, sheet.heightMm, showRulers),
+      'manual'
+    );
     setPan({ x: 0, y: 0 });
   };
+  const applyFitWidth = useCallback(() => {
+    const viewport = viewportRef.current;
+    const sheet = sheets[safeSheetIdx] ?? sheets[0];
+    if (!viewport || !sheet || viewport.clientWidth <= 0) return;
+    const isDoubleSideBySide =
+      viewMode === 'double' && visibleSheets.length >= 2 && viewport.clientWidth >= 768;
+    const nextZoom = fitWidthZoom(
+      viewport.clientWidth,
+      sheet.widthMm,
+      showRulers && viewMode !== 'grid',
+      isDoubleSideBySide ? 2 : 1
+    );
+    if (useAppStore.getState().zoomPercent !== nextZoom) {
+      setZoomPercent(nextZoom, 'fit-width');
+    }
+  }, [sheets, safeSheetIdx, viewMode, visibleSheets.length, showRulers, setZoomPercent]);
+
+  useLayoutEffect(() => {
+    if (zoomMode !== 'fit-width' || sheets.length === 0) return;
+    applyFitWidth();
+  }, [zoomMode, sheets.length, applyFitWidth]);
+
+  useEffect(() => {
+    if (zoomMode !== 'fit-width' || sheets.length === 0) return;
+    const viewport = viewportRef.current;
+    if (!viewport || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (useAppStore.getState().zoomMode === 'fit-width') {
+        applyFitWidth();
+      }
+    });
+    observer.observe(viewport);
+    return () => observer.disconnect();
+  }, [zoomMode, sheets.length, applyFitWidth]);
+
   useEffect(() => {
     if (fitPageNonce > 0) fitPage();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitPageNonce]);
+  useEffect(() => {
+    if (fitWidthNonce > 0) {
+      setPan({ x: 0, y: 0 });
+      applyFitWidth();
+    }
+  }, [fitWidthNonce, applyFitWidth]);
 
   const renderSingleSheet = (sheetSide: ComputedSheetSide, idxInList: number) => {
     const isPosterMasterSheet = Boolean(sheetSide.cells[0]?.posterMaster);
@@ -3250,6 +3297,19 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
               >
                 <RotateCcw className="h-3.5 w-3.5 text-amber-500 dark:text-amber-400 shrink-0" aria-hidden="true" />
                 <span>{lang === 'fa' ? 'بازنشانی به حاشیه پرینتر' : 'Reset printer margins'}</span>
+              </button>
+              <button
+                role="menuitem"
+                type="button"
+                className="flex w-full items-center gap-2 rounded px-3 py-2 text-start hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                onClick={() => {
+                  setPan({ x: 0, y: 0 });
+                  triggerFitWidth();
+                  setSheetContextMenu(null);
+                }}
+              >
+                <Maximize2 className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                <span>{lang === 'fa' ? 'تمام عرض صفحه' : 'Fit to page width'}</span>
               </button>
               <button
                 role="menuitem"

@@ -186,4 +186,99 @@ describe('QuickBar Copies control', () => {
     expect(submitSpy).toHaveBeenCalledTimes(1);
     expect(submitSpy.mock.calls[0]?.[0]?.copies).toBe(5);
   });
+
+  it('resets quickPrintCopies back to 1 after a print job completes and syncs QuickBar input, while preserving on error', async () => {
+    const { ipcBridge } = await import('./ipcBridge');
+    const pdfService = await import('./pdfService');
+
+    vi.spyOn(pdfService, 'exportImposedPdf').mockResolvedValue(new Uint8Array([37, 80, 68, 70]));
+    vi.spyOn(pdfService, 'renderPdfToSheetPngs').mockResolvedValue([new Uint8Array([137, 80, 78, 71])]);
+    vi.spyOn(ipcBridge, 'listSpoolerJobs').mockResolvedValue([]);
+    vi.spyOn(ipcBridge, 'reportTaskProgress').mockImplementation(() => {});
+
+    const ipcSubmitSpy = vi.spyOn(ipcBridge, 'submitPrintJob').mockResolvedValue({
+      jobId: 77,
+      printerName: samplePrinter.name,
+      documentTitle: 'Test Job',
+      userName: 'tester',
+      status: 'Printing',
+      totalPages: 1,
+      pagesPrinted: 0,
+      sizeBytes: 1024,
+      priority: 1,
+      submittedAt: new Date().toISOString(),
+    });
+
+    act(() => root.render(React.createElement(QuickBar)));
+    act(() => useAppStore.getState().setQuickPrintCopies(7));
+
+    const copiesInput = host.querySelector<HTMLInputElement>('[data-quick-copies-input]');
+    expect(copiesInput?.value).toBe('7');
+
+    await act(async () => {
+      await useAppStore.getState().submitPrintJob({
+        printerName: samplePrinter.name,
+        jobTitle: 'Test Job',
+        paperSize: 'A4',
+        paperName: 'A4',
+        paperWidthMm: 210,
+        paperHeightMm: 297,
+        orientation: 'portrait',
+        duplexMode: 'none',
+        tray: 'Auto Select',
+        dpi: 600,
+        mediaType: 'Plain Paper',
+        quality: 'normal',
+        colorMode: 'color',
+        copies: 7,
+        collate: true,
+        borderless: false,
+        pageRangeMode: 'all-selected',
+        customRangeText: '',
+        oddEvenFilter: 'all',
+        reverseOrder: false,
+        scaleMode: 'fit',
+        silent: false,
+      });
+    });
+
+    expect(ipcSubmitSpy).toHaveBeenCalledTimes(1);
+    expect(ipcSubmitSpy.mock.calls[0]?.[0]?.copies).toBe(7);
+    expect(useAppStore.getState().quickPrintCopies).toBe(1);
+    expect(copiesInput?.value).toBe('1');
+
+    // Error during print submission preserves user-entered copy count for retry
+    act(() => useAppStore.getState().setQuickPrintCopies(4));
+    ipcSubmitSpy.mockRejectedValueOnce(new Error('Spooler offline'));
+
+    await act(async () => {
+      await useAppStore.getState().submitPrintJob({
+        printerName: samplePrinter.name,
+        jobTitle: 'Retry Job',
+        paperSize: 'A4',
+        paperName: 'A4',
+        paperWidthMm: 210,
+        paperHeightMm: 297,
+        orientation: 'portrait',
+        duplexMode: 'none',
+        tray: 'Auto Select',
+        dpi: 600,
+        mediaType: 'Plain Paper',
+        quality: 'normal',
+        colorMode: 'color',
+        copies: 4,
+        collate: true,
+        borderless: false,
+        pageRangeMode: 'all-selected',
+        customRangeText: '',
+        oddEvenFilter: 'all',
+        reverseOrder: false,
+        scaleMode: 'fit',
+        silent: false,
+      });
+    });
+
+    expect(useAppStore.getState().quickPrintCopies).toBe(4);
+    expect(copiesInput?.value).toBe('4');
+  });
 });
