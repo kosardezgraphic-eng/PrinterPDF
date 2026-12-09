@@ -225,6 +225,7 @@ export interface AutoPackRequest {
   verticalGapMm: number;
   outerMarginMm: number;
   allowRotateForMax: boolean;
+  allowMixedOrientation?: boolean;
   centerOnSheet: boolean;
   onlySelectedPage?: boolean;
   maximizeSpacing?: boolean;
@@ -1159,9 +1160,55 @@ function syncBookmarksWithPages(
   bookmarks: BookmarkItem[],
   options?: { dropEmptyForRemovedIds?: Set<string> }
 ): BookmarkItem[] {
+  if (bookmarks.length === 0) return [];
+  const bmById = new Map<string, BookmarkItem>();
+  const bmLookup = bookmarks.map((bm) => {
+    bmById.set(bm.id, bm);
+    return {
+      bm,
+      pageIdSet: bm.pageIds && bm.pageIds.length > 0 ? new Set(bm.pageIds) : null,
+      docIdSet: bm.documentIds && bm.documentIds.length > 0 ? new Set(bm.documentIds) : null,
+    };
+  });
+  const membersByBmId = new Map<string, { members: PageItem[]; firstIdx: number; docIdSet: Set<string>; pageIdSet: Set<string> }>();
+  for (let i = 0; i < pages.length; i++) {
+    const page = pages[i];
+    let owner: BookmarkItem | undefined;
+    if (page.bookmarkId) {
+      owner = bmById.get(page.bookmarkId);
+    }
+    if (!owner) {
+      for (const entry of bmLookup) {
+        if (entry.pageIdSet) {
+          if (entry.pageIdSet.has(page.id)) {
+            owner = entry.bm;
+            break;
+          }
+        } else if (entry.docIdSet) {
+          if (entry.docIdSet.has(page.documentId)) {
+            owner = entry.bm;
+            break;
+          }
+        } else if (entry.bm.documentId === page.documentId) {
+          owner = entry.bm;
+          break;
+        }
+      }
+    }
+    if (!owner) continue;
+    let bucket = membersByBmId.get(owner.id);
+    if (!bucket) {
+      bucket = { members: [], firstIdx: i, docIdSet: new Set<string>(), pageIdSet: new Set<string>() };
+      membersByBmId.set(owner.id, bucket);
+    }
+    bucket.members.push(page);
+    bucket.docIdSet.add(page.documentId);
+    bucket.pageIdSet.add(page.id);
+  }
+
   return bookmarks.flatMap((bm) => {
-    const members = pages.filter((p) => resolvePageBookmark(p, bookmarks)?.id === bm.id);
-    if (members.length === 0) {
+    const bucket = membersByBmId.get(bm.id);
+    if (!bucket || bucket.members.length === 0) {
       if (
         options?.dropEmptyForRemovedIds &&
         (bm.pageIds?.some((id) => options.dropEmptyForRemovedIds!.has(id)) ||
@@ -1179,21 +1226,20 @@ function syncBookmarksWithPages(
         },
       ];
     }
-    const memberDocIds = Array.from(new Set(members.map((m) => m.documentId)));
-    const firstIdx = pages.findIndex((p) => p.id === members[0].id);
+    const memberDocIds = Array.from(bucket.docIdSet);
     const nextTarget =
-      bm.targetPageId && members.some((m) => m.id === bm.targetPageId)
+      bm.targetPageId && bucket.pageIdSet.has(bm.targetPageId)
         ? bm.targetPageId
-        : members[0].id;
+        : bucket.members[0].id;
     return [
       {
         ...bm,
-        documentId: memberDocIds.includes(bm.documentId) ? bm.documentId : memberDocIds[0],
+        documentId: bucket.docIdSet.has(bm.documentId) ? bm.documentId : memberDocIds[0],
         documentIds: memberDocIds,
-        pageIds: members.map((m) => m.id),
+        pageIds: bucket.members.map((m) => m.id),
         targetPageId: nextTarget,
-        pageIndex: Math.max(0, firstIdx),
-        itemCount: members.length,
+        pageIndex: Math.max(0, bucket.firstIdx),
+        itemCount: bucket.members.length,
       },
     ];
   });
@@ -4355,6 +4401,7 @@ export const useAppStore = create<AppState>((set, get) => {
           horizontalGapMm: request.horizontalGapMm,
           verticalGapMm: request.verticalGapMm,
           allowRotateForMax: request.allowRotateForMax,
+          allowMixedOrientation: request.allowMixedOrientation,
           centerOnSheet: request.centerOnSheet,
           maximizeSpacing: request.maximizeSpacing,
         });
@@ -4478,6 +4525,7 @@ export const useAppStore = create<AppState>((set, get) => {
         horizontalGapMm: request.horizontalGapMm,
         verticalGapMm: request.verticalGapMm,
         allowRotateForMax: request.allowRotateForMax,
+        allowMixedOrientation: request.allowMixedOrientation,
         centerOnSheet: request.centerOnSheet,
         maximizeSpacing: request.maximizeSpacing,
       });
@@ -7465,6 +7513,7 @@ export const useAppStore = create<AppState>((set, get) => {
         selectedOverlayIds: firstNumbering ? [firstNumbering.id] : nextOverlays[0] ? [nextOverlays[0].id] : [],
         activePageId: generatedPages[0]?.id ?? null,
         activeSheetIndex: 0,
+        viewMode: metrics.effectiveSheetCount > 4 ? 'single' : state.viewMode,
         previewPageRequest: generatedPages[0] ? { pageId: generatedPages[0].id } : null,
         textEdit: null,
         eraseTool: 'off',

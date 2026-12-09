@@ -5,14 +5,19 @@ import {
   ArrowRight,
   ArrowUp,
   Check,
+  Eye,
+  FolderOpen,
   GripVertical,
+  LayoutGrid,
   LayoutList,
   Move,
   Plus,
   RotateCcw,
   Search,
   Trash2,
+  Wand2,
   X,
+  Zap,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import {
@@ -37,6 +42,17 @@ export interface RibbonCustomizeModalProps {
 }
 
 type CatalogFilter = 'all' | 'hidden' | RibbonItemGroup;
+
+const MENU_TAB_ICONS: Record<
+  RibbonMenuId,
+  React.ComponentType<{ className?: string }>
+> = {
+  file: FolderOpen,
+  layout: LayoutGrid,
+  tools: Wand2,
+  view: Eye,
+  quick: Zap,
+};
 
 export const RibbonCustomizeModal: React.FC<RibbonCustomizeModalProps> = ({
   open,
@@ -195,7 +211,9 @@ export const RibbonCustomizeModal: React.FC<RibbonCustomizeModalProps> = ({
             {isFa ? 'ترتیب تب‌های منو:' : 'Category Tab Order:'}
           </span>
           <div className="flex flex-wrap items-center gap-1.5">
-            {ribbonMenuConfig.categoryOrder.map((catId, index) => (
+            {ribbonMenuConfig.categoryOrder.map((catId, index) => {
+              const CatIcon = MENU_TAB_ICONS[catId];
+              return (
               <div
                 key={catId}
                 draggable
@@ -214,6 +232,7 @@ export const RibbonCustomizeModal: React.FC<RibbonCustomizeModalProps> = ({
                 className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold shadow-2xs dark:border-slate-700 dark:bg-slate-800 cursor-grab"
               >
                 <GripVertical className="h-3 w-3 text-slate-400 shrink-0" aria-hidden="true" />
+                <CatIcon className="h-3 w-3 text-slate-500 dark:text-slate-300 shrink-0" aria-hidden="true" />
                 <span>{categoryLabel(catId)}</span>
                 <button
                   type="button"
@@ -236,7 +255,8 @@ export const RibbonCustomizeModal: React.FC<RibbonCustomizeModalProps> = ({
                   {isFa ? <ArrowLeft className="h-3 w-3" /> : <ArrowRight className="h-3 w-3" />}
                 </button>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 
@@ -248,6 +268,7 @@ export const RibbonCustomizeModal: React.FC<RibbonCustomizeModalProps> = ({
           {ALL_RIBBON_MENU_IDS.map((menuId) => {
             const active = selectedMenu === menuId;
             const count = ribbonMenuConfig.menus[menuId]?.length ?? 0;
+            const MenuIcon = MENU_TAB_ICONS[menuId];
             return (
               <button
                 key={menuId}
@@ -261,6 +282,7 @@ export const RibbonCustomizeModal: React.FC<RibbonCustomizeModalProps> = ({
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
                 }`}
               >
+                <MenuIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{menuLabel(menuId)}</span>
                 <span
                   className={`rounded-full px-1.5 py-0 text-[10px] tabular-nums ${

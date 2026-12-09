@@ -181,7 +181,9 @@ function computeAlignedOffset(
 
 /** Stable for sequential pages and independently addressable repeat-grid occurrences. */
 export function cellOccurrenceKey(pageId: string, mode: LayoutSettings['placementMode'], row: number, col: number): string {
-  return JSON.stringify(mode === 'step-and-repeat' ? [mode, pageId, row, col] : [mode, pageId]);
+  return mode === 'step-and-repeat'
+    ? `["step-and-repeat",${JSON.stringify(pageId)},${row},${col}]`
+    : `["${mode}",${JSON.stringify(pageId)}]`;
 }
 export function sortCellsByLayer(cells: ComputedCellPlacement[]): ComputedCellPlacement[] {
   return cells.slice().sort((a, b) => (a.zIndex ?? a.cellIndex) - (b.zIndex ?? b.cellIndex) || a.cellIndex - b.cellIndex);
@@ -351,16 +353,9 @@ export function computeImpositionSheets(
 
   const sheets: ComputedSheetSide[] = [];
 
-  sidePageGroups.forEach((group, sideIdx) => {
-    const isDuplex = layout.duplexMode !== 'none';
-    const sheetNumber = isDuplex ? Math.floor(sideIdx / 2) + 1 : sideIdx + 1;
-    const side: 'front' | 'back' = isDuplex && sideIdx % 2 === 1 ? 'back' : 'front';
-    const sideMargins = getEffectiveSideMarginsMm(layout, side);
-    const activeSlots = sideSlotGroups[sideIdx] ?? customSlots;
-
-    // First pass: calculate individual scale factors & rotations
-    const placementTemplates = activeSlots
-      ? activeSlots.map((slot, idx) => ({
+  const buildDefaultTemplates = (sideMargins: { top: number; left: number }) =>
+    customSlots
+      ? customSlots.map((slot, idx) => ({
           cellIndex: idx,
           row: slot.row,
           col: slot.col,
@@ -384,6 +379,38 @@ export function computeImpositionSheets(
           cellHeightMm,
           rotated90: false,
         }));
+
+  type PlacementTemplate = ReturnType<typeof buildDefaultTemplates>[number];
+  let cachedFrontTemplates: PlacementTemplate[] | null = null;
+  let cachedBackTemplates: PlacementTemplate[] | null = null;
+
+  sidePageGroups.forEach((group, sideIdx) => {
+    const isDuplex = layout.duplexMode !== 'none';
+    const sheetNumber = isDuplex ? Math.floor(sideIdx / 2) + 1 : sideIdx + 1;
+    const side: 'front' | 'back' = isDuplex && sideIdx % 2 === 1 ? 'back' : 'front';
+    const sideMargins = getEffectiveSideMarginsMm(layout, side);
+    const activeSlots = sideSlotGroups[sideIdx] ?? customSlots;
+
+    // First pass: reuse placement templates for standard/shared grids across all sheets
+    let placementTemplates: PlacementTemplate[];
+    if (activeSlots && activeSlots !== customSlots) {
+      placementTemplates = activeSlots.map((slot, idx) => ({
+        cellIndex: idx,
+        row: slot.row,
+        col: slot.col,
+        cellXMm: sideMargins.left + slot.xMm,
+        cellYMm: sideMargins.top + slot.yMm,
+        cellWidthMm: Math.max(5, slot.widthMm),
+        cellHeightMm: Math.max(5, slot.heightMm),
+        rotated90: Boolean(slot.rotated90),
+      }));
+    } else if (side === 'back') {
+      if (!cachedBackTemplates) cachedBackTemplates = buildDefaultTemplates(sideMargins);
+      placementTemplates = cachedBackTemplates;
+    } else {
+      if (!cachedFrontTemplates) cachedFrontTemplates = buildDefaultTemplates(sideMargins);
+      placementTemplates = cachedFrontTemplates;
+    }
 
     const rawPlacements = placementTemplates.map((slot) => {
       const entry = group[slot.cellIndex] ?? null;
@@ -479,13 +506,14 @@ export function computeImpositionSheets(
     });
 
     // D2: If uniqueScale is enabled, unify all populated cells on the sheet to the minimum scale factor
-    const populatedScales = rawPlacements
-      .filter((p) => p.page !== null)
-      .map((p) => p.scaleFactor);
-    const unifiedScale =
-      layout.uniqueScale && populatedScales.length > 0
-        ? Math.min(...populatedScales)
-        : null;
+    let unifiedScale: number | null = null;
+    if (layout.uniqueScale) {
+      for (const placement of rawPlacements) {
+        if (placement.page !== null && (unifiedScale === null || placement.scaleFactor < unifiedScale)) {
+          unifiedScale = placement.scaleFactor;
+        }
+      }
+    }
 
     const cells: ComputedCellPlacement[] = rawPlacements.map((item) => {
       if (!item.page) {

@@ -141,6 +141,9 @@ describe('TopToolRibbon & ToolPanel routing', () => {
     for (const cat of ['file', 'layout', 'tools', 'view'] as const) {
       const tabBtn = container.querySelector<HTMLButtonElement>(`[data-ribbon-category="${cat}"]`)!;
       expect(tabBtn).not.toBeNull();
+      const tabIcon = tabBtn.querySelector(`[data-ribbon-tab-icon="${cat}"]`);
+      expect(tabIcon).not.toBeNull();
+      expect(tabIcon?.tagName.toLowerCase()).toBe('svg');
       act(() => tabBtn.click());
       expect(tabBtn.getAttribute('aria-selected')).toBe('true');
       expect(tabBtn.getAttribute('data-ribbon-tab-theme')).toBe(cat);

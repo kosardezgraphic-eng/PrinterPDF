@@ -178,6 +178,16 @@ const RIBBON_CATEGORY_THEMES: Record<RibbonCategoryId, RibbonCategoryTheme> = {
   },
 };
 
+const RIBBON_CATEGORY_ICONS: Record<
+  RibbonCategoryId,
+  React.ComponentType<{ className?: string }>
+> = {
+  file: FolderOpen,
+  layout: LayoutGrid,
+  tools: Wand2,
+  view: Eye,
+};
+
 const DIVIDER_BEFORE_BY_CATEGORY: Partial<Record<RibbonCategoryId, Set<RibbonItemId>>> = {
   file: new Set<RibbonItemId>(['add-files', 'open-project', 'pdf']),
   layout: new Set<RibbonItemId>(['booklet']),
@@ -1833,6 +1843,7 @@ export const TopToolRibbon: React.FC = () => {
           {categories.map((cat, idx) => {
             const active = activeCategory === cat.id;
             const theme = RIBBON_CATEGORY_THEMES[cat.id];
+            const CatIcon = RIBBON_CATEGORY_ICONS[cat.id];
             return (
               <button
                 key={cat.id}
@@ -1864,9 +1875,10 @@ export const TopToolRibbon: React.FC = () => {
                   inlineEditMode ? 'border border-dashed border-sky-400/70' : ''
                 } ${active ? theme.tabActive : theme.tabIdle}`}
               >
-                <span
+                <CatIcon
                   aria-hidden="true"
-                  className={`h-2 w-2 rounded-full shrink-0 ${active ? 'bg-white' : theme.dotIdle}`}
+                  data-ribbon-tab-icon={cat.id}
+                  className="h-3.5 w-3.5 shrink-0"
                 />
                 <span>{cat.label}</span>
               </button>

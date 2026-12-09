@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   ComputedCellPlacement,
   ComputedSheetSide,
@@ -32,7 +32,7 @@ interface PageThumbnailProps {
 }
 
 /** Show the content and all sheet/page edits inside the same bounds used by the sheet preview. */
-export function PageThumbnail({
+export const PageThumbnail = memo(function PageThumbnail({
   page,
   cell,
   effects,
@@ -291,4 +291,4 @@ export function PageThumbnail({
       </div>
     </div>
   );
-}
+});

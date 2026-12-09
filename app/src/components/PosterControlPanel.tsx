@@ -16,6 +16,7 @@ import {
   posterOccurrenceKey,
 } from '../engine/posterTiling';
 import { resolvePrinterMinMargins } from '../engine/sheetInteraction';
+import { QuickGridPicker } from './QuickGridPicker';
 
 const TARGET_POSTER_SIZES: PaperSizeId[] = ['A0', 'A1', 'A2', 'A3', 'B4', 'Custom'];
 const SHEET_PAPER_SIZES: PaperSizeId[] = ['A4', 'A3', 'A5', 'B4', 'Letter', 'Legal', 'Custom'];
@@ -454,39 +455,66 @@ export function PosterControlPanel({ onClose }: { onClose: () => void }) {
         )}
 
         {poster.sizingMode === 'grid' && (
-          <div className="grid grid-cols-2 gap-2">
-            <label className={labelCls}>
-              <span className="text-slate-600 dark:text-slate-400">
-                {isFa ? 'تعداد ستون (افقی)' : 'Columns (across)'}
+          <div className="space-y-2">
+            <div className="grid grid-cols-3 gap-2">
+              <label className={labelCls}>
+                <span className="text-slate-600 dark:text-slate-400">
+                  {isFa ? 'تعداد ستون (افقی)' : 'Columns (across)'}
+                </span>
+                <input
+                  type="number"
+                  data-poster-cols-input
+                  min={1}
+                  max={20}
+                  value={poster.cols}
+                  onChange={(e) =>
+                    patchPoster({ cols: Math.max(1, Math.min(20, Math.floor(Number(e.target.value) || 1))) })
+                  }
+                  className={inputCls}
+                />
+              </label>
+              <label className={labelCls}>
+                <span className="text-slate-600 dark:text-slate-400">
+                  {isFa ? 'تعداد ردیف (عمودی)' : 'Rows (down)'}
+                </span>
+                <input
+                  type="number"
+                  data-poster-rows-input
+                  min={1}
+                  max={20}
+                  value={poster.rows}
+                  onChange={(e) =>
+                    patchPoster({ rows: Math.max(1, Math.min(20, Math.floor(Number(e.target.value) || 1))) })
+                  }
+                  className={inputCls}
+                />
+              </label>
+              <div className={labelCls} data-poster-total-cells>
+                <span className="text-slate-600 dark:text-slate-400">
+                  {isFa ? 'تعداد کل' : 'Total'}
+                </span>
+                <div
+                  dir="ltr"
+                  className="flex h-[30px] items-center justify-center rounded-lg border border-sky-200 bg-sky-50/80 px-2 text-xs font-bold text-sky-700 tabular-nums dark:border-sky-500/35 dark:bg-sky-500/15 dark:text-sky-300"
+                >
+                  {poster.rows * poster.cols}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10.5px] font-medium text-slate-500 dark:text-slate-400">
+                {isFa ? 'انتخاب سریع جدول:' : 'Quick table grid:'}
               </span>
-              <input
-                type="number"
-                data-poster-cols-input
-                min={1}
-                max={20}
-                value={poster.cols}
-                onChange={(e) =>
-                  patchPoster({ cols: Math.max(1, Math.min(20, Math.floor(Number(e.target.value) || 1))) })
-                }
-                className={inputCls}
+              <QuickGridPicker
+                rows={poster.rows}
+                cols={poster.cols}
+                maxRows={8}
+                maxCols={10}
+                compact
+                language={language}
+                onSelect={(r, c) => patchPoster({ rows: r, cols: c })}
               />
-            </label>
-            <label className={labelCls}>
-              <span className="text-slate-600 dark:text-slate-400">
-                {isFa ? 'تعداد ردیف (عمودی)' : 'Rows (down)'}
-              </span>
-              <input
-                type="number"
-                data-poster-rows-input
-                min={1}
-                max={20}
-                value={poster.rows}
-                onChange={(e) =>
-                  patchPoster({ rows: Math.max(1, Math.min(20, Math.floor(Number(e.target.value) || 1))) })
-                }
-                className={inputCls}
-              />
-            </label>
+            </div>
           </div>
         )}
 

@@ -38,6 +38,8 @@ import {
   findDriverPaperOptionForPreset,
   isPrintConfigMatchingRecommendation,
 } from '../engine/paperSizeRecommendation';
+import { formatLocalizedNumber } from '../i18n/shamsi';
+import { QuickGridPicker } from './QuickGridPicker';
 
 const DEFAULT_BOOKLET: BookletSettings = {
   enabled: false,
@@ -907,12 +909,22 @@ export const PageSetupModal: React.FC = () => {
 
                 {/* Grid, Scale & Duplex */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3 dark:border-slate-800 dark:bg-slate-950/50">
-                  <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
-                    <Layers className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-                    <span>{isFa ? 'ماتریس چیدمان، مقیاس و چاپ دورو' : 'Matrix Grid, Scaling & Duplex'}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-200">
+                      <Layers className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                      <span>{isFa ? 'ماتریس چیدمان، مقیاس و چاپ دورو' : 'Matrix Grid, Scaling & Duplex'}</span>
+                    </div>
+                    <QuickGridPicker
+                      rows={booklet.enabled ? 1 : draft.rows}
+                      cols={booklet.enabled ? 2 : draft.cols}
+                      disabled={booklet.enabled}
+                      compact
+                      language={settings.language}
+                      onSelect={(r, c) => setDraft((prev) => ({ ...prev, rows: r, cols: c }))}
+                    />
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                     <label className="block space-y-1">
                       <span className="text-[11px] text-slate-600 dark:text-slate-400">{isFa ? 'ردیف‌ها (Rows)' : 'Rows'}</span>
                       <input
@@ -947,6 +959,17 @@ export const PageSetupModal: React.FC = () => {
                         className={inputClass}
                       />
                     </label>
+                    <div className="block space-y-1" data-pagesetup-total-cells>
+                      <span className="block text-[11px] text-slate-600 dark:text-slate-400">
+                        {isFa ? 'تعداد کل سلول' : 'Total cells'}
+                      </span>
+                      <div
+                        dir="ltr"
+                        className="flex h-[34px] items-center justify-center rounded-xl border border-sky-200 bg-sky-50/80 px-2 text-xs font-bold text-sky-700 tabular-nums dark:border-sky-500/35 dark:bg-sky-500/15 dark:text-sky-300"
+                      >
+                        {formatLocalizedNumber((booklet.enabled ? 1 : draft.rows) * (booklet.enabled ? 2 : draft.cols), settings.language)}
+                      </div>
+                    </div>
                     <label className="block space-y-1">
                       <span className="text-[11px] text-slate-600 dark:text-slate-400">{isFa ? 'حالت مقیاس (Scale)' : 'Scale Mode'}</span>
                       <select

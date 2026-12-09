@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   Calculator,
@@ -94,7 +94,13 @@ export const ModalsAndToasts: React.FC = () => {
 
   const lang = settings.language;
   const isFa = lang === 'fa';
-  const summary = computeCounterSummary(documents, pages, layout, settings);
+  const summary = useMemo(
+    () =>
+      showCounterModal
+        ? computeCounterSummary(documents, pages, layout, settings)
+        : computeCounterSummary([], [], layout, settings),
+    [showCounterModal, documents, pages, layout, settings]
+  );
 
   useEffect(() => {
     if (!pdfPreviewModal && !showShortcutsModal && !showSaveAsModal) return;
@@ -249,15 +255,21 @@ export const ModalsAndToasts: React.FC = () => {
     activeProfile?.borderless,
   ]);
 
-  const sheetDims = getSheetDimensionsMm(layout);
-  const sheets = computeImpositionSheets(pages, layout);
-  const manualDuplexInfo = computeManualDuplexPasses(sheets, layout.duplexMode);
+  const sheetDims = useMemo(() => getSheetDimensionsMm(layout), [layout]);
+  const sheets = useMemo(
+    () => (showPrintModal ? computeImpositionSheets(pages, layout) : []),
+    [showPrintModal, pages, layout]
+  );
+  const manualDuplexInfo = useMemo(
+    () => computeManualDuplexPasses(sheets, layout.duplexMode),
+    [sheets, layout.duplexMode]
+  );
   const printAutoPortraitEnabled = isPrinterAutoPortraitDuplexEnabled(
     settings,
     selectedPrinter?.name
   );
-  const cellsMostlyRotatedLandscape = (() => {
-    if (layout.rows !== 1 || layout.cols !== 1 || layout.booklet?.enabled || layout.poster) {
+  const cellsMostlyRotatedLandscape = useMemo(() => {
+    if (!showPrintModal || layout.rows !== 1 || layout.cols !== 1 || layout.booklet?.enabled || layout.poster) {
       return false;
     }
     let landscapeCount = 0;
@@ -271,7 +283,7 @@ export const ModalsAndToasts: React.FC = () => {
       }
     }
     return totalCount > 0 && landscapeCount * 2 >= totalCount;
-  })();
+  }, [showPrintModal, sheets, layout.rows, layout.cols, layout.booklet?.enabled, layout.poster]);
   const printAutoPortraitPlan = resolveAutoPortraitDuplexPlan({
     sheetWidthMm: sheetDims.widthMm,
     sheetHeightMm: sheetDims.heightMm,
@@ -279,7 +291,10 @@ export const ModalsAndToasts: React.FC = () => {
     autoPortraitDuplex: printAutoPortraitEnabled,
     cellsRotatedLandscape: cellsMostlyRotatedLandscape,
   });
-  const pdfRecommendation = detectPdfPaperRecommendation(documents, pages);
+  const pdfRecommendation = useMemo(
+    () => (showPrintModal ? detectPdfPaperRecommendation(documents, pages) : null),
+    [showPrintModal, documents, pages]
+  );
   const selectedPaperOption = paperOptions.find(
     (o) => o.name === selectedPaperName || String(o.id) === selectedPaperName
   );

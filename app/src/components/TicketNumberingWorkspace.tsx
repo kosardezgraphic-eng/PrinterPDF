@@ -51,6 +51,8 @@ import {
   resolveTicketSlotAlignPercent,
   type AlignDirection,
 } from '../engine/alignEngine';
+import { formatLocalizedNumber } from '../i18n/shamsi';
+import { QuickGridPicker } from './QuickGridPicker';
 
 type TicketDrawTool = 'select' | 'perforation' | 'cut';
 type TicketAlignRef = 'cell' | 'sheet' | 'others';
@@ -794,8 +796,8 @@ export const TicketNumberingWorkspace: React.FC = () => {
               })}
             </div>
 
-            <div className="mt-2 grid grid-cols-4 gap-1.5 text-[11px]">
-              <label className="block">
+            <div className="mt-2 flex flex-wrap items-end gap-1.5 text-[11px]">
+              <label className="min-w-[54px] flex-1 block">
                 <span className="mb-0.5 block text-slate-500">{isFa ? 'ردیف' : 'Rows'}</span>
                 <input
                   type="number"
@@ -809,7 +811,7 @@ export const TicketNumberingWorkspace: React.FC = () => {
                   className={inputClass}
                 />
               </label>
-              <label className="block">
+              <label className="min-w-[54px] flex-1 block">
                 <span className="mb-0.5 block text-slate-500">{isFa ? 'ستون' : 'Cols'}</span>
                 <input
                   type="number"
@@ -823,6 +825,29 @@ export const TicketNumberingWorkspace: React.FC = () => {
                   className={inputClass}
                 />
               </label>
+              <div className="min-w-[46px] block" data-ticket-total-cells>
+                <span className="mb-0.5 block text-slate-500">{isFa ? 'تعداد کل' : 'Total'}</span>
+                <div
+                  dir="ltr"
+                  className="flex h-[30px] items-center justify-center rounded-lg border border-sky-200 bg-sky-50/80 px-2 text-xs font-bold text-sky-700 tabular-nums dark:border-sky-500/35 dark:bg-sky-500/15 dark:text-sky-300"
+                >
+                  {formatLocalizedNumber(ticketConfig.rows * ticketConfig.cols, lang)}
+                </div>
+              </div>
+              <div className="block">
+                <span className="mb-0.5 block text-slate-500">{isFa ? 'انتخاب سریع' : 'Quick'}</span>
+                <QuickGridPicker
+                  rows={ticketConfig.rows}
+                  cols={ticketConfig.cols}
+                  maxRows={8}
+                  maxCols={8}
+                  compact
+                  language={lang}
+                  onSelect={(r, c) => updateTicketConfig({ rows: r, cols: c })}
+                />
+              </div>
+            </div>
+            <div className="mt-1.5 grid grid-cols-2 gap-1.5 text-[11px]">
               <label className="block">
                 <span className="mb-0.5 block text-slate-500">{isFa ? 'فاصله افقی' : 'H-Gap'}</span>
                 <input

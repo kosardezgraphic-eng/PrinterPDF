@@ -88,6 +88,8 @@ export interface AutoPackPlanInput {
   horizontalGapMm: number;
   verticalGapMm: number;
   allowRotateForMax: boolean;
+  /** Mix 0° and 90° strips on the same sheet for maximum count; false enforces a uniform regular grid. */
+  allowMixedOrientation?: boolean;
   centerOnSheet: boolean;
   /** Distribute fitted pieces across the full printable area so spacing between neighbors is maximized. */
   maximizeSpacing?: boolean;
@@ -252,7 +254,8 @@ export function computeAutoPackPlan(input: AutoPackPlanInput): AutoPackPlan {
   }
 
   // 2) Hybrid mixed-orientation 2-zone & 3-zone guillotine partitions
-  if (input.allowRotateForMax && Math.abs(w0 - h0) > 0.01 && availW > 0 && availH > 0) {
+  const allowMixed = (input.allowMixedOrientation ?? true) && input.allowRotateForMax;
+  if (allowMixed && Math.abs(w0 - h0) > 0.01 && availW > 0 && availH > 0) {
     for (const baseRotated of [false, true]) {
       const bw = baseRotated ? h0 : w0;
       const bh = baseRotated ? w0 : h0;

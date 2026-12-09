@@ -91,6 +91,7 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
   const [lockAspect, setLockAspect] = useState(true);
   const [syncGaps, setSyncGaps] = useState(true);
   const [allowRotateForMax, setAllowRotateForMax] = useState(true);
+  const [allowMixedOrientation, setAllowMixedOrientation] = useState(true);
   const [centerOnSheet, setCenterOnSheet] = useState(true);
   const [maximizeSpacing, setMaximizeSpacing] = useState(false);
   const [addCutLines, setAddCutLines] = useState(Boolean(layout.showCropMarks));
@@ -225,6 +226,7 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
         horizontalGapMm: gapHMm,
         verticalGapMm: gapVMm,
         allowRotateForMax,
+        allowMixedOrientation,
         centerOnSheet,
         maximizeSpacing,
       }),
@@ -237,6 +239,7 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
       gapHMm,
       gapVMm,
       allowRotateForMax,
+      allowMixedOrientation,
       centerOnSheet,
       maximizeSpacing,
     ]
@@ -408,6 +411,7 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
       verticalGapMm: gapVMm,
       outerMarginMm,
       allowRotateForMax,
+      allowMixedOrientation,
       centerOnSheet,
       maximizeSpacing,
       addCutLines,
@@ -707,6 +711,31 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
           <span>{isFa ? 'چرخش ۹۰° برای بیشترین تعداد' : 'Auto-rotate 90°'}</span>
         </label>
 
+        <label
+          className={`flex items-center gap-1 ${
+            !allowRotateForMax || effectivePackMode === 'multi-mixed'
+              ? 'opacity-50 cursor-not-allowed'
+              : 'cursor-pointer'
+          }`}
+          title={
+            isFa
+              ? 'در صورت فعال بودن، برای جا شدن بیشترین تعداد، ترکیبی از عمودی و افقی چیده می‌شود؛ در غیر این صورت چیدمان به‌صورت جدولی عادی است.'
+              : 'When checked, mixes vertical and horizontal orientations for maximum count; otherwise packs in a regular uniform grid.'
+          }
+        >
+          <input
+            type="checkbox"
+            data-auto-pack-mixed-orientation
+            checked={allowRotateForMax && allowMixedOrientation}
+            disabled={!allowRotateForMax || effectivePackMode === 'multi-mixed'}
+            onChange={(e) => setAllowMixedOrientation(e.target.checked)}
+            className="accent-sky-500"
+          />
+          <span>
+            {isFa ? 'بیشترین تعداد (ترکیب عمودی و افقی)' : 'Max count (mixed 0°+90°)'}
+          </span>
+        </label>
+
         <label className="flex items-center gap-1 cursor-pointer">
           <input
             type="checkbox"
@@ -831,8 +860,12 @@ export const AutoPackPanel: React.FC<AutoPackPanelProps> = ({ compact = false })
           <span>
             {effectivePackMode === 'repeat-single'
               ? isFa
-                ? 'چیدمان بیشینه در صفحه'
-                : 'Pack Max on Sheet'
+                ? allowRotateForMax && allowMixedOrientation
+                  ? 'چیدمان بیشینه در صفحه'
+                  : 'چیدمان جدولی در صفحه'
+                : allowRotateForMax && allowMixedOrientation
+                  ? 'Pack Max on Sheet'
+                  : 'Pack Grid on Sheet'
               : isFa
                 ? 'چیدمان چند تصویر در صفحه'
                 : 'Pack Images on Sheet'}

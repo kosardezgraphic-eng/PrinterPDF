@@ -232,6 +232,46 @@ describe('Auto-Pack geometry engine', () => {
     expect(flyerPlan.isHybrid).toBe(true);
     expect(flyerPlan.totalPerSheet).toBe(6);
     expect(flyerPlan.slots).toHaveLength(6);
+
+    // When allowMixedOrientation is false while allowRotateForMax is true, enforce a normal regular grid (no mixed 0°+90°)
+    const regularCardsGrid = computeAutoPackPlan({
+      sheetWidthMm: 210,
+      sheetHeightMm: 297,
+      baseMarginsMm: { top: 5, right: 5, bottom: 5, left: 5 },
+      itemWidthMm: 85,
+      itemHeightMm: 55,
+      horizontalGapMm: 2,
+      verticalGapMm: 2,
+      allowRotateForMax: true,
+      allowMixedOrientation: false,
+      centerOnSheet: true,
+    });
+    expect(regularCardsGrid.fits).toBe(true);
+    expect(regularCardsGrid.isHybrid).toBe(false);
+    expect(regularCardsGrid.cols).toBe(2);
+    expect(regularCardsGrid.rows).toBe(5);
+    expect(regularCardsGrid.totalPerSheet).toBe(10);
+    expect(regularCardsGrid.slots).toBeUndefined();
+
+    // Regular grid still allows rotating ALL items uniformly 90° when that fits more than 0° (e.g. 130x190mm => 1x2=2)
+    const regularUniformRotated = computeAutoPackPlan({
+      sheetWidthMm: 210,
+      sheetHeightMm: 297,
+      baseMarginsMm: { top: 5, right: 5, bottom: 5, left: 5 },
+      itemWidthMm: 130,
+      itemHeightMm: 190,
+      horizontalGapMm: 3,
+      verticalGapMm: 3,
+      allowRotateForMax: true,
+      allowMixedOrientation: false,
+      centerOnSheet: true,
+    });
+    expect(regularUniformRotated.fits).toBe(true);
+    expect(regularUniformRotated.isHybrid).toBe(false);
+    expect(regularUniformRotated.rotated90).toBe(true);
+    expect(regularUniformRotated.cols).toBe(1);
+    expect(regularUniformRotated.rows).toBe(2);
+    expect(regularUniformRotated.totalPerSheet).toBe(2);
   });
 });
 
@@ -582,6 +622,38 @@ describe('AutoPackPanel UI integration', () => {
     const after = useAppStore.getState();
     expect(after.layout.showCropMarks).toBe(true);
     expect(after.layout.horizontalGutterMm).toBeGreaterThan(20);
+  });
+
+  it('toggles between mixed vertical+horizontal max-count mode and normal regular grid via UI option', () => {
+    const widthInput = container.querySelector<HTMLInputElement>('[data-auto-pack-width]')!;
+    const heightInput = container.querySelector<HTMLInputElement>('[data-auto-pack-height]')!;
+    const lockBtn = container.querySelector<HTMLButtonElement>('[data-auto-pack-lock-aspect]')!;
+    const gapHInput = container.querySelector<HTMLInputElement>('[data-auto-pack-gap-h]')!;
+    const marginInput = container.querySelector<HTMLInputElement>('[data-auto-pack-margin]')!;
+    const badge = container.querySelector<HTMLElement>('[data-auto-pack-preview-badge]')!;
+    const mixedCheckbox = container.querySelector<HTMLInputElement>('[data-auto-pack-mixed-orientation]')!;
+    const applyBtn = container.querySelector<HTMLButtonElement>('[data-auto-pack-apply]')!;
+
+    expect(mixedCheckbox).not.toBeNull();
+    expect(mixedCheckbox.checked).toBe(true);
+
+    act(() => lockBtn.click());
+    setInput(marginInput, '5');
+    setInput(gapHInput, '2');
+    setInput(widthInput, '85');
+    setInput(heightInput, '55');
+    expect(badge.textContent).toContain('11/sheet (Mixed 0°+90°)');
+
+    // Turn off mixed vertical+horizontal max-count -> normal 2x5 regular grid = 10/sheet
+    act(() => mixedCheckbox.click());
+    expect(mixedCheckbox.checked).toBe(false);
+    expect(badge.textContent).toContain('2×5 = 10/sheet');
+
+    act(() => applyBtn.click());
+    const state = useAppStore.getState();
+    expect(state.layout.rows).toBe(5);
+    expect(state.layout.cols).toBe(2);
+    expect(state.layout.customCells).toBeUndefined();
   });
 });
 

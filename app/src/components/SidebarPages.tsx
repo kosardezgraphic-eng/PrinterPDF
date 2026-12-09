@@ -3,6 +3,7 @@ import {
   FileText,
   Bookmark,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Trash2,
   RotateCw,
@@ -52,6 +53,8 @@ interface ContextMenuState {
   y: number;
   pageId: string;
 }
+
+const SIDEBAR_GROUP_PAGE_WINDOW = 48;
 
 export const SidebarPages: React.FC = () => {
   const {
@@ -153,23 +156,34 @@ export const SidebarPages: React.FC = () => {
   const [mergeMatchEdge, setMergeMatchEdge] = useState(false);
   const [mergeKeepOriginals, setMergeKeepOriginals] = useState(false);
 
+  const [groupWindowStarts, setGroupWindowStarts] = useState<Record<string, number>>({});
+  const [groupJumpDrafts, setGroupJumpDrafts] = useState<Record<string, string>>({});
+
   // Split repeated document/bookmark headers into consecutive runs so the visible order
   // always matches the global output order, including cross-document and cross-bookmark transfers.
   const pageRuns = useMemo(() => {
     const docs = new Map(documents.map((doc) => [doc.id, doc]));
     const bmById = new Map(bookmarks.map((bm) => [bm.id, bm]));
+    const bmEntries = bookmarks.map((bm) => ({
+      bm,
+      pageIdSet: bm.pageIds && bm.pageIds.length > 0 ? new Set(bm.pageIds) : null,
+      docIdSet: bm.documentIds && bm.documentIds.length > 0 ? new Set(bm.documentIds) : null,
+    }));
     const resolveBookmark = (page: PageItem): BookmarkItem | undefined => {
       if (page.bookmarkId) {
         const explicit = bmById.get(page.bookmarkId);
         if (explicit) return explicit;
       }
-      return bookmarks.find((bm) =>
-        bm.pageIds && bm.pageIds.length > 0
-          ? bm.pageIds.includes(page.id)
-          : bm.documentIds && bm.documentIds.length > 0
-            ? bm.documentIds.includes(page.documentId)
-            : bm.documentId === page.documentId
-      );
+      for (const entry of bmEntries) {
+        if (entry.pageIdSet) {
+          if (entry.pageIdSet.has(page.id)) return entry.bm;
+        } else if (entry.docIdSet) {
+          if (entry.docIdSet.has(page.documentId)) return entry.bm;
+        } else if (entry.bm.documentId === page.documentId) {
+          return entry.bm;
+        }
+      }
+      return undefined;
     };
 
     const runs: {
@@ -177,6 +191,7 @@ export const SidebarPages: React.FC = () => {
       bookmark: BookmarkItem | undefined;
       documentId: string;
       docIds: string[];
+      seenDocIds: Set<string>;
       docsList: SourceDocument[];
       doc: SourceDocument | undefined;
       name: string;
@@ -198,6 +213,7 @@ export const SidebarPages: React.FC = () => {
           bookmark: bm,
           documentId: page.documentId,
           docIds: [],
+          seenDocIds: new Set<string>(),
           docsList: [],
           doc,
           name: bm?.title ?? doc?.batchGroupTitle ?? doc?.name ?? page.documentName,
@@ -206,11 +222,13 @@ export const SidebarPages: React.FC = () => {
         };
         runs.push(run);
       }
-      if (doc && !run.docIds.includes(doc.id)) {
+      if (doc && !run.seenDocIds.has(doc.id)) {
+        run.seenDocIds.add(doc.id);
         run.docIds.push(doc.id);
         run.docsList.push(doc);
         run.totalFileSize += doc.fileSize;
-      } else if (!doc && !run.docIds.includes(page.documentId)) {
+      } else if (!doc && !run.seenDocIds.has(page.documentId)) {
+        run.seenDocIds.add(page.documentId);
         run.docIds.push(page.documentId);
       }
       run.items.push({ page, globalIdx });
@@ -246,13 +264,28 @@ export const SidebarPages: React.FC = () => {
 
   useLayoutEffect(() => {
     if (!sidebarReveal || sidebarTab !== 'pages') return;
+    for (let r = 0; r < pageRuns.length; r++) {
+      const run = pageRuns[r];
+      if (run.items.length <= SIDEBAR_GROUP_PAGE_WINDOW) continue;
+      const idxInRun = run.items.findIndex((item) => item.page.id === sidebarReveal.pageId);
+      if (idxInRun >= 0) {
+        const instanceKey = `${run.runKey}#${r}`;
+        const targetStart = Math.floor(idxInRun / SIDEBAR_GROUP_PAGE_WINDOW) * SIDEBAR_GROUP_PAGE_WINDOW;
+        setGroupWindowStarts((prev) => {
+          const current = prev[instanceKey] ?? 0;
+          if (idxInRun >= current && idxInRun < current + SIDEBAR_GROUP_PAGE_WINDOW) return prev;
+          return { ...prev, [instanceKey]: targetStart };
+        });
+        break;
+      }
+    }
     const list = listRef.current, item = thumbnailRefs.current.get(sidebarReveal.pageId);
     if (!list || !item) return;
     // Scroll only the sidebar, never the main preview viewport.
     const bounds = list.getBoundingClientRect(), itemBounds = item.getBoundingClientRect();
     if (itemBounds.top < bounds.top) list.scrollTop += itemBounds.top - bounds.top;
     else if (itemBounds.bottom > bounds.bottom) list.scrollTop += itemBounds.bottom - bounds.bottom;
-  }, [sidebarReveal, sidebarTab]);
+  }, [sidebarReveal, sidebarTab, pageRuns]);
 
   const lang = settings.language;
   const tr = t(lang);
@@ -802,18 +835,115 @@ export const SidebarPages: React.FC = () => {
                     </button>
                   </div>
 
-                  {/* Thumbnails inside Document Group */}
-                  {!isCollapsed && (
-                    <div
-                      className="grid gap-2 p-2"
-                      style={{
-                        gridTemplateColumns: `repeat(auto-fill, minmax(${Math.max(88, sidebarThumbnailSizePx + 14)}px, 1fr))`,
-                      }}
-                    >
-                      {docPages.map(({ page, globalIdx }) => {
-                        const placement = sidebarReveal?.pageId === page.id && sidebarReveal.occurrenceKey
-                          ? placements.byOccurrence.get(sidebarReveal.occurrenceKey) ?? placements.byPage.get(page.id)
-                          : placements.byPage.get(page.id);
+                  {/* Thumbnails inside Document Group (windowed for large batches so Studio stays snappy) */}
+                  {!isCollapsed && (() => {
+                    const isPaginated = docPages.length > SIDEBAR_GROUP_PAGE_WINDOW;
+                    const maxWindowStart = isPaginated
+                      ? Math.floor((docPages.length - 1) / SIDEBAR_GROUP_PAGE_WINDOW) * SIDEBAR_GROUP_PAGE_WINDOW
+                      : 0;
+                    const rawStart = groupWindowStarts[groupInstanceKey] ?? 0;
+                    const windowStart = isPaginated
+                      ? Math.min(maxWindowStart, Math.max(0, Math.floor(rawStart / SIDEBAR_GROUP_PAGE_WINDOW) * SIDEBAR_GROUP_PAGE_WINDOW))
+                      : 0;
+                    const visibleDocPages = isPaginated
+                      ? docPages.slice(windowStart, windowStart + SIDEBAR_GROUP_PAGE_WINDOW)
+                      : docPages;
+                    const rangeFrom = windowStart + 1;
+                    const rangeTo = Math.min(docPages.length, windowStart + SIDEBAR_GROUP_PAGE_WINDOW);
+                    const jumpToGroupPage = (rawInput: string) => {
+                      const parsed = Number.parseInt(rawInput, 10);
+                      if (!Number.isFinite(parsed)) return;
+                      const clampedIdx = Math.max(0, Math.min(docPages.length - 1, parsed - 1));
+                      const targetStart = Math.floor(clampedIdx / SIDEBAR_GROUP_PAGE_WINDOW) * SIDEBAR_GROUP_PAGE_WINDOW;
+                      setGroupWindowStarts((prev) => ({ ...prev, [groupInstanceKey]: targetStart }));
+                      const target = docPages[clampedIdx];
+                      if (target) {
+                        highlightPage(target.page.id, false, false);
+                        requestPreviewPage(target.page.id);
+                      }
+                    };
+                    return (
+                      <>
+                        {isPaginated && (
+                          <div
+                            data-sidebar-group-pagination={groupInstanceKey}
+                            className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 bg-sky-50/70 px-2 py-1.5 text-[10px] text-slate-700 dark:border-slate-800 dark:bg-sky-950/30 dark:text-slate-200"
+                          >
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                data-sidebar-page-prev
+                                disabled={windowStart <= 0}
+                                onClick={() =>
+                                  setGroupWindowStarts((prev) => ({
+                                    ...prev,
+                                    [groupInstanceKey]: Math.max(0, windowStart - SIDEBAR_GROUP_PAGE_WINDOW),
+                                  }))
+                                }
+                                title={lang === 'fa' ? 'بخش قبلی صفحات' : 'Previous page batch'}
+                                className="rounded border border-slate-300 bg-white p-0.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                              >
+                                {lang === 'fa' ? <ChevronRight className="h-3 w-3" /> : <ChevronLeft className="h-3 w-3" />}
+                              </button>
+                              <span dir="ltr" className="font-bold tabular-nums px-0.5">
+                                {formatLocalizedNumber(rangeFrom, lang)}–{formatLocalizedNumber(rangeTo, lang)} / {formatLocalizedNumber(docPages.length, lang)}
+                              </span>
+                              <button
+                                type="button"
+                                data-sidebar-page-next
+                                disabled={windowStart >= maxWindowStart}
+                                onClick={() =>
+                                  setGroupWindowStarts((prev) => ({
+                                    ...prev,
+                                    [groupInstanceKey]: Math.min(maxWindowStart, windowStart + SIDEBAR_GROUP_PAGE_WINDOW),
+                                  }))
+                                }
+                                title={lang === 'fa' ? 'بخش بعدی صفحات' : 'Next page batch'}
+                                className="rounded border border-slate-300 bg-white p-0.5 text-slate-700 hover:bg-slate-100 disabled:opacity-35 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                              >
+                                {lang === 'fa' ? <ChevronLeft className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                              </button>
+                            </div>
+                            <form
+                              className="flex items-center gap-1"
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                jumpToGroupPage(groupJumpDrafts[groupInstanceKey] ?? '');
+                              }}
+                            >
+                              <input
+                                type="number"
+                                min={1}
+                                max={docPages.length}
+                                data-sidebar-page-jump
+                                aria-label={lang === 'fa' ? 'پرش به شماره صفحه' : 'Jump to page number'}
+                                placeholder={lang === 'fa' ? 'شماره...' : 'Page #'}
+                                value={groupJumpDrafts[groupInstanceKey] ?? ''}
+                                onChange={(e) =>
+                                  setGroupJumpDrafts((prev) => ({ ...prev, [groupInstanceKey]: e.target.value }))
+                                }
+                                className="w-14 rounded border border-slate-300 bg-white px-1 py-0.5 text-[10px] text-slate-900 tabular-nums dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                              />
+                              <button
+                                type="submit"
+                                data-sidebar-page-jump-btn
+                                className="rounded bg-sky-600 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-sky-500 cursor-pointer"
+                              >
+                                {lang === 'fa' ? 'برو' : 'Go'}
+                              </button>
+                            </form>
+                          </div>
+                        )}
+                        <div
+                          className="grid gap-2 p-2"
+                          style={{
+                            gridTemplateColumns: `repeat(auto-fill, minmax(${Math.max(88, sidebarThumbnailSizePx + 14)}px, 1fr))`,
+                          }}
+                        >
+                          {visibleDocPages.map(({ page, globalIdx }) => {
+                            const placement = sidebarReveal?.pageId === page.id && sidebarReveal.occurrenceKey
+                              ? placements.byOccurrence.get(sidebarReveal.occurrenceKey) ?? placements.byPage.get(page.id)
+                              : placements.byPage.get(page.id);
                         return (
                           <div
                             key={page.id}
@@ -974,8 +1104,10 @@ export const SidebarPages: React.FC = () => {
                           </div>
                         );
                       })}
-                    </div>
-                  )}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
               );
             })}

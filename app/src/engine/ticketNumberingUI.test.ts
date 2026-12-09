@@ -3,6 +3,8 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TicketNumberingWorkspace } from '../components/TicketNumberingWorkspace';
+import { SidebarPages } from '../components/SidebarPages';
+import { PreviewWorkspace } from '../components/PreviewWorkspace';
 import { createDefaultTicketConfig } from './ticketNumbering';
 import { DEFAULT_LAYOUT, DEFAULT_SETTINGS, useAppStore } from '../store/useAppStore';
 
@@ -248,5 +250,71 @@ describe('TicketNumberingWorkspace interactive UI', () => {
     });
     const slot2Centered = useAppStore.getState().ticketConfig.numberSlots.find((s) => s.id === slot2Id)!;
     expect(slot2Centered.xPercent).toBeCloseTo((100 - slot2Centered.widthPercent) / 2, 1);
+  });
+
+  it('keeps Studio lightweight on large ticket batches (1200 tickets / 300 sheets) via single viewMode and windowed pagination', () => {
+    act(() => {
+      useAppStore.setState({ viewMode: 'continuous' });
+      useAppStore.getState().updateTicketConfig({
+        rows: 2,
+        cols: 2,
+        quantityMode: 'sheets',
+        sheetCount: 300,
+      });
+    });
+
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-ticket-generate-studio]')!.click();
+    });
+
+    const state = useAppStore.getState();
+    expect(state.appMode).toBe('studio');
+    expect(state.pages).toHaveLength(1200);
+    expect(state.viewMode).toBe('single');
+
+    const studioHost = document.createElement('div');
+    document.body.appendChild(studioHost);
+    const studioRoot = createRoot(studioHost);
+    try {
+      act(() => {
+        studioRoot.render(
+          React.createElement(
+            'div',
+            null,
+            React.createElement(SidebarPages),
+            React.createElement(PreviewWorkspace)
+          )
+        );
+      });
+
+      const sidebarThumbs = studioHost.querySelectorAll('[data-page-id]');
+      expect(sidebarThumbs.length).toBeLessThanOrEqual(48);
+      expect(sidebarThumbs.length).toBe(48);
+      expect(studioHost.querySelector('[data-sidebar-group-pagination]')).not.toBeNull();
+
+      // Jump to page 900 inside the paginated sidebar group
+      const jumpInput = studioHost.querySelector<HTMLInputElement>('[data-sidebar-page-jump]')!;
+      const jumpForm = jumpInput.closest('form')!;
+      act(() => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(jumpInput, '900');
+        jumpInput.dispatchEvent(new Event('input', { bubbles: true }));
+        jumpForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      });
+      const page900Id = useAppStore.getState().pages[899].id;
+      expect(studioHost.querySelector(`[data-page-id="${page900Id}"]`)).not.toBeNull();
+
+      // Switch to continuous view -> preview remains windowed at <= 24 sheets
+      act(() => {
+        useAppStore.getState().setViewMode('continuous');
+      });
+      expect(studioHost.querySelector('[data-preview-sheet-window]')).not.toBeNull();
+      expect(studioHost.querySelectorAll('[data-sheet-index]').length).toBeLessThanOrEqual(24);
+    } finally {
+      act(() => {
+        studioRoot.unmount();
+      });
+      studioHost.remove();
+    }
   });
 });

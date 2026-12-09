@@ -17,6 +17,8 @@ const newId=()=>globalThis.crypto?.randomUUID?.()??`overlay-${Date.now()}-${Math
 /** The editable geometry lives on the overlay itself for every kind. */
 const targetOf=(p:OverlayPlacement)=>'text' in p ? p.text : 'image' in p ? p.image : p.shape;
 
+const loadedOverlayFontKeys = new Set<string>();
+
 function TextCanvas({item,width,height,pxPerMm,thumbnailMode=false}:{item:PageOverlayText;width:number;height:number;pxPerMm:number;thumbnailMode?:boolean}) {
  const ref=useRef<HTMLCanvasElement>(null);
  useEffect(()=>{
@@ -26,22 +28,28 @@ function TextCanvas({item,width,height,pxPerMm,thumbnailMode=false}:{item:PageOv
     const ctx=canvas.getContext('2d');if(ctx)drawOverlayText(ctx,item,canvas.width,canvas.height,pxPerMm*dpr/MM_TO_PT);
   };
   const family = item.fontFamily.replace(/["\\]/g, '').trim();
-  if (document.fonts?.load && family) {
+  const fontSpec = `${item.italic ? 'italic ' : ''}${item.bold ? 'bold' : 'normal'} 18px "${family}"`;
+  const fontCacheKey = `${item.italic ? 'i' : 'n'}:${item.bold ? 'b' : 'r'}:${family}`;
+  const sampleText = item.text || 'اABC123';
+  if (loadedOverlayFontKeys.has(fontCacheKey) || !document.fonts?.load || !family) {
+    draw();
+  } else if (document.fonts.check?.(fontSpec, sampleText)) {
+    loadedOverlayFontKeys.add(fontCacheKey);
+    draw();
+  } else {
     try {
       void Promise.resolve(
-        document.fonts.load(
-          `${item.italic ? 'italic ' : ''}${item.bold ? 'bold' : 'normal'} 18px "${family}"`,
-          item.text || 'اABC123'
-        )
-      ).then(draw, draw);
+        document.fonts.load(fontSpec, sampleText)
+      ).then(() => {
+        loadedOverlayFontKeys.add(fontCacheKey);
+        draw();
+      }, draw);
     } catch {
       draw();
     }
-  } else {
-    draw();
   }
   return ()=>{canceled=true;};
- },[item,width,height,pxPerMm]);
+ },[item,width,height,pxPerMm,thumbnailMode]);
  return <canvas ref={ref} style={{width:'100%',height:'100%',display:'block',opacity:item.opacity}} aria-hidden="true"/>;
 }
 /** The box a picture paints in, in millimetres: what the eraser's percentages and the mask's viewBox share. */
@@ -658,7 +666,10 @@ export function TextOverlayLayer({sheet,totalSheets,pages,pageIndices,pxPerMm,en
   }
   return ids;
  },[effectiveOverlays,selected,selectedIds]);
- const rawPlacements=overlayPlacements(sheet,totalSheets,pages,effectiveOverlays,pageIndices);
+ const rawPlacements=useMemo(
+  ()=>effectiveOverlays.length===0?[]:overlayPlacements(sheet,totalSheets,pages,effectiveOverlays,pageIndices),
+  [sheet,totalSheets,pages,effectiveOverlays,pageIndices]
+ );
  const placements=useMemo(()=>{
   if(!thumbnailMode||(!thumbnailPageId&&!thumbnailOccurrenceKey))return rawPlacements;
   return rawPlacements.filter(p=>{

@@ -37,6 +37,7 @@ import {
   ClipboardPaste,
 } from 'lucide-react';
 import { MatrixSizeFields } from './MatrixSizeFields';
+import { QuickGridPicker } from './QuickGridPicker';
 import { AutoPackPanel } from './AutoPackPanel';
 import { SegmentedControl } from './SegmentedControl';
 import { CrossMarginWidget } from './CrossMarginWidget';
@@ -348,7 +349,13 @@ export const Ribbon: React.FC<RibbonProps> = ({
           {/* 2. PAGE LAYOUT / IMPOSITION TAB (D1 - D5) */}
           {activeRibbonTab === 'layout' && (
             <>
-              <MatrixSizeFields rows={layout.rows} cols={layout.cols} language={lang} onChange={setNUpMatrix} />
+              <div className="flex flex-wrap items-end gap-2 border-e border-slate-200 pe-3 dark:border-slate-800">
+                <MatrixSizeFields rows={layout.rows} cols={layout.cols} language={lang} onChange={setNUpMatrix} />
+                <div className="flex flex-col gap-1 text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                  <span>{lang === 'fa' ? 'جدول سریع' : 'Quick grid'}</span>
+                  <QuickGridPicker rows={layout.rows} cols={layout.cols} language={lang} onSelect={setNUpMatrix} />
+                </div>
+              </div>
 
               <AutoPackPanel compact={!panelMode} />
 

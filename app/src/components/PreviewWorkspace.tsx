@@ -392,10 +392,18 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     viewport.scrollTop = pending.edge === 'top' ? 0 : Math.max(0, viewport.scrollHeight - viewport.clientHeight);
   }, [safeSheetIdx, viewMode, sheets.length]);
 
-  // Determine which sheets to render based on viewMode
+  // Determine which sheets to render based on viewMode (window large multi-sheet jobs to keep DOM responsive)
+  const PREVIEW_MULTI_SHEET_WINDOW = 24;
+  const isMultiSheetView = viewMode === 'grid' || viewMode === 'continuous';
+  const multiSheetWindowStart =
+    isMultiSheetView && sheets.length > PREVIEW_MULTI_SHEET_WINDOW
+      ? Math.floor(safeSheetIdx / PREVIEW_MULTI_SHEET_WINDOW) * PREVIEW_MULTI_SHEET_WINDOW
+      : 0;
   const visibleSheets: ComputedSheetSide[] =
-    viewMode === 'grid' || viewMode === 'continuous'
-      ? sheets
+    isMultiSheetView
+      ? sheets.length > PREVIEW_MULTI_SHEET_WINDOW
+        ? sheets.slice(multiSheetWindowStart, multiSheetWindowStart + PREVIEW_MULTI_SHEET_WINDOW)
+        : sheets
       : viewMode === 'double'
         ? sheets.slice(safeSheetIdx, safeSheetIdx + 2)
         : sheets.slice(safeSheetIdx, safeSheetIdx + 1);
@@ -2533,7 +2541,37 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
               viewMode === 'grid' ? 'flex-wrap' : viewMode === 'continuous' ? 'flex-col' : 'flex-col md:flex-row'
             }`}
           >
-            {visibleSheets.map((sheet, idx) => renderSingleSheet(sheet, idx))}
+            {isMultiSheetView && sheets.length > PREVIEW_MULTI_SHEET_WINDOW && (
+              <div
+                data-preview-sheet-window
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-300/80 bg-white/95 px-3 py-1.5 text-xs font-bold text-slate-700 shadow-xs dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-200"
+              >
+                <button
+                  type="button"
+                  data-preview-window-prev
+                  disabled={multiSheetWindowStart <= 0}
+                  onClick={() => activateSheet(Math.max(0, multiSheetWindowStart - PREVIEW_MULTI_SHEET_WINDOW))}
+                  className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 cursor-pointer"
+                >
+                  {lang === 'fa' ? 'بسته قبلی' : 'Prev batch'}
+                </button>
+                <span dir="ltr" className="tabular-nums">
+                  {formatLocalizedNumber(multiSheetWindowStart + 1, lang)}–
+                  {formatLocalizedNumber(Math.min(sheets.length, multiSheetWindowStart + visibleSheets.length), lang)} /{' '}
+                  {formatLocalizedNumber(sheets.length, lang)}
+                </span>
+                <button
+                  type="button"
+                  data-preview-window-next
+                  disabled={multiSheetWindowStart + PREVIEW_MULTI_SHEET_WINDOW >= sheets.length}
+                  onClick={() => activateSheet(Math.min(sheets.length - 1, multiSheetWindowStart + PREVIEW_MULTI_SHEET_WINDOW))}
+                  className="rounded border border-slate-300 bg-slate-50 px-2 py-0.5 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 cursor-pointer"
+                >
+                  {lang === 'fa' ? 'بسته بعدی' : 'Next batch'}
+                </button>
+              </div>
+            )}
+            {visibleSheets.map((sheet) => renderSingleSheet(sheet, sheet.sideIndex - 1))}
           </div>
         )}
       </div>

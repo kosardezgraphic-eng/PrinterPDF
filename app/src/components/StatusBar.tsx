@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { Contrast, Calendar, ZoomIn, ZoomOut, Boxes, Hash } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { t } from '../i18n/translations';
@@ -38,8 +38,11 @@ export const StatusBar: React.FC<StatusBarProps> = ({ cursorPos }) => {
   const lang = settings.language;
   const isFa = lang === 'fa';
   const tr = t(lang);
-  const summary = computeCounterSummary(documents, pages, layout, settings);
-  const sheetDims = getSheetDimensionsMm(layout);
+  const summary = useMemo(
+    () => computeCounterSummary(documents, pages, layout, settings),
+    [documents, pages, layout, settings]
+  );
+  const sheetDims = useMemo(() => getSheetDimensionsMm(layout), [layout]);
   const selectedPrinter = printers.find((p) => p.name === selectedPrinterName);
 
   const highlightedIdx = pages.findIndex((p) => p.isHighlighted);
