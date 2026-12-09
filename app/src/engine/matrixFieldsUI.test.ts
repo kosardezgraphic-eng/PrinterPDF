@@ -78,4 +78,60 @@ describe('matrix size inputs', () => {
     expect(container.querySelector('[data-matrix-total-cells]')?.textContent).toContain('24');
     expect(document.querySelector('[data-quick-grid-popover]')).toBeNull();
   });
+  it('displays cell width and height in Page Layout only when in table/grid mode', () => {
+    expect(container.querySelector('[data-grid-cell-dimensions]')).toBeNull();
+
+    act(() => {
+      useAppStore.setState({
+        layout: {
+          ...DEFAULT_LAYOUT,
+          paperSize: 'A4',
+          orientation: 'portrait',
+          rows: 2,
+          cols: 2,
+          marginsMm: { top: 0, right: 0, bottom: 0, left: 0 },
+          horizontalGutterMm: 0,
+          verticalGutterMm: 0,
+        },
+        settings: { ...DEFAULT_SETTINGS, language: 'en', unit: 'mm' },
+      });
+    });
+
+    const cellDim = container.querySelector('[data-grid-cell-dimensions]');
+    expect(cellDim?.textContent).toContain('105×148.5 mm');
+
+    act(() => {
+      useAppStore.setState((s) => ({
+        layout: {
+          ...s.layout,
+          marginsMm: { top: 10, right: 10, bottom: 10, left: 10 },
+          horizontalGutterMm: 10,
+          verticalGutterMm: 7,
+        },
+        settings: { ...s.settings, unit: 'cm' },
+      }));
+    });
+
+    expect(container.querySelector('[data-grid-cell-dimensions]')?.textContent).toContain('9×13.5 cm');
+
+    act(() => {
+      useAppStore.setState((s) => ({
+        layout: {
+          ...s.layout,
+          booklet: {
+            enabled: true,
+            direction: 'rtl',
+            signatureSize: 0,
+            spineWidthMm: 4,
+            creepMm: 0.2,
+            duplexMode: 'short-edge',
+            outerMarginMm: 10,
+            compensateCreep: true,
+          },
+        },
+      }));
+    });
+
+    expect(container.querySelector('[data-grid-cell-dimensions]')).toBeNull();
+  });
 });

@@ -104,6 +104,56 @@ export function getSheetDimensionsMm(layout: LayoutSettings): {
 }
 
 /**
+ * Returns the physical cell width & height (in mm) when the layout is in a uniform
+ * multi-cell table/grid mode (not 1×1, not booklet/poster, and not mixed-size hybrid slots).
+ */
+export function getUniformGridCellSizeMm(layout: LayoutSettings): {
+  widthMm: number;
+  heightMm: number;
+} | null {
+  if (layout.booklet?.enabled || layout.poster?.enabled) {
+    return null;
+  }
+
+  const rows = Math.max(1, Math.min(100, Math.floor(layout.rows)));
+  const cols = Math.max(1, Math.min(100, Math.floor(layout.cols)));
+  if (rows <= 1 && cols <= 1) {
+    return null;
+  }
+
+  if (layout.customCells && layout.customCells.length > 0) {
+    const first = layout.customCells[0];
+    const allUniform = layout.customCells.every(
+      (slot) =>
+        Math.abs(slot.widthMm - first.widthMm) <= 0.2 &&
+        Math.abs(slot.heightMm - first.heightMm) <= 0.2
+    );
+    if (!allUniform) {
+      return null;
+    }
+    return { widthMm: first.widthMm, heightMm: first.heightMm };
+  }
+
+  const { widthMm: sheetW, heightMm: sheetH } = getSheetDimensionsMm(layout);
+  const printableW = Math.max(
+    10,
+    sheetW - Math.max(0, layout.marginsMm.left) - Math.max(0, layout.marginsMm.right)
+  );
+  const printableH = Math.max(
+    10,
+    sheetH - Math.max(0, layout.marginsMm.top) - Math.max(0, layout.marginsMm.bottom)
+  );
+  const totalHGutter = Math.max(0, cols - 1) * Math.max(0, layout.horizontalGutterMm);
+  const totalVGutter = Math.max(0, rows - 1) * Math.max(0, layout.verticalGutterMm);
+  const minCellMm = rows > 20 || cols > 20 ? 0.5 : 5;
+
+  return {
+    widthMm: Math.max(minCellMm, (printableW - totalHGutter) / cols),
+    heightMm: Math.max(minCellMm, (printableH - totalVGutter) / rows),
+  };
+}
+
+/**
  * Generates ordered (row, col) coordinates for a grid of rows × cols
  * according to the selected SheetOrderMode (LTR, RTL, Column-wise, or Spiral).
  */

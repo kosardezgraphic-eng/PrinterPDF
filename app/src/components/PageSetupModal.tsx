@@ -28,9 +28,11 @@ import {
   marginsRoughlyEqual,
 } from '../engine/marginPresets';
 import {
+  convertMmToUnit,
   getDuplexFlipAxis,
   getEffectiveSideMarginsMm,
   getSheetDimensionsMm,
+  getUniformGridCellSizeMm,
 } from '../engine/layoutEngine';
 import { clampMarginsToMin, resolvePrinterMinMargins } from '../engine/sheetInteraction';
 import {
@@ -914,14 +916,33 @@ export const PageSetupModal: React.FC = () => {
                       <Layers className="h-4 w-4 text-sky-600 dark:text-sky-400" aria-hidden="true" />
                       <span>{isFa ? 'ماتریس چیدمان، مقیاس و چاپ دورو' : 'Matrix Grid, Scaling & Duplex'}</span>
                     </div>
-                    <QuickGridPicker
-                      rows={booklet.enabled ? 1 : draft.rows}
-                      cols={booklet.enabled ? 2 : draft.cols}
-                      disabled={booklet.enabled}
-                      compact
-                      language={settings.language}
-                      onSelect={(r, c) => setDraft((prev) => ({ ...prev, rows: r, cols: c }))}
-                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(() => {
+                        const cellSizeMm = getUniformGridCellSizeMm(
+                          booklet.enabled ? { ...draft, booklet } : draft
+                        );
+                        if (!cellSizeMm) return null;
+                        return (
+                          <span
+                            data-pagesetup-cell-dimensions
+                            dir="ltr"
+                            className="inline-flex h-[30px] items-center rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 font-mono text-[11px] font-bold text-emerald-700 tabular-nums whitespace-nowrap dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300"
+                            title={isFa ? 'عرض × ارتفاع هر سلول جدول' : 'Width × Height of each table cell'}
+                          >
+                            {convertMmToUnit(cellSizeMm.widthMm, settings.unit)}×
+                            {convertMmToUnit(cellSizeMm.heightMm, settings.unit)} {settings.unit}
+                          </span>
+                        );
+                      })()}
+                      <QuickGridPicker
+                        rows={booklet.enabled ? 1 : draft.rows}
+                        cols={booklet.enabled ? 2 : draft.cols}
+                        disabled={booklet.enabled}
+                        compact
+                        language={settings.language}
+                        onSelect={(r, c) => setDraft((prev) => ({ ...prev, rows: r, cols: c }))}
+                      />
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">

@@ -48,7 +48,12 @@ import { GlobalScopeBar } from './GlobalScopeBar';
 import { useAppStore, type RibbonTabId } from '../store/useAppStore';
 import { DEFAULT_SHADOW_BALANCE, resolvePageEffects, resolvePageShadowBalance } from '../engine/effectsPipeline';
 import { resolvePrinterMinMargins } from '../engine/sheetInteraction';
-import { cellOccurrenceKey, getSheetDimensionsMm } from '../engine/layoutEngine';
+import {
+  cellOccurrenceKey,
+  convertMmToUnit,
+  getSheetDimensionsMm,
+  getUniformGridCellSizeMm,
+} from '../engine/layoutEngine';
 import { t } from '../i18n/translations';
 import { formatLocalizedNumber } from '../i18n/shamsi';
 import {
@@ -157,6 +162,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
   const tr = t(lang);
   const selectedPrinter = printers.find((printer) => printer.name === selectedPrinterName);
   const sheetDims = getSheetDimensionsMm(layout);
+  const gridCellSizeMm = getUniformGridCellSizeMm(layout);
   const marginMinimums = resolvePrinterMinMargins(printerMargins, selectedPrinter) ?? {
     top: 0, right: 0, bottom: 0, left: 0,
   };
@@ -355,6 +361,21 @@ export const Ribbon: React.FC<RibbonProps> = ({
                   <span>{lang === 'fa' ? 'جدول سریع' : 'Quick grid'}</span>
                   <QuickGridPicker rows={layout.rows} cols={layout.cols} language={lang} onSelect={setNUpMatrix} />
                 </div>
+                {gridCellSizeMm && (
+                  <div
+                    data-grid-cell-dimensions
+                    className="flex flex-col gap-1 text-[10px] font-semibold text-slate-600 dark:text-slate-400"
+                  >
+                    <span>{lang === 'fa' ? 'ابعاد هر سلول' : 'Cell size'}</span>
+                    <div
+                      dir="ltr"
+                      title={lang === 'fa' ? 'عرض × ارتفاع هر سلول جدول' : 'Width × Height of each table cell'}
+                      className="flex h-[30px] items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 font-mono text-[11px] font-bold text-emerald-700 tabular-nums whitespace-nowrap dark:border-emerald-500/35 dark:bg-emerald-500/15 dark:text-emerald-300"
+                    >
+                      {convertMmToUnit(gridCellSizeMm.widthMm, settings.unit)}×{convertMmToUnit(gridCellSizeMm.heightMm, settings.unit)} {settings.unit}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <AutoPackPanel compact={!panelMode} />
