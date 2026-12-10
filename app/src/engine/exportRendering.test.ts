@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createCanvas, loadImage } from '@napi-rs/canvas';
+import { Path2D, createCanvas, loadImage } from '@napi-rs/canvas';
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFStream, decodePDFRawStream, rgb } from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PageItem, PageOverlay, SourceDocument } from '@shared/models';
@@ -35,7 +35,8 @@ class NodeTestCanvasFactory {
 }
 
 async function render(bytes: Uint8Array) {
-  (globalThis as unknown as { pdfjsWorker: unknown }).pdfjsWorker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
+  (globalThis as unknown as { pdfjsWorker: unknown; Path2D: unknown }).pdfjsWorker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
+  (globalThis as unknown as { Path2D: unknown }).Path2D = Path2D;
   const task = pdfjs.getDocument({ data: new Uint8Array(bytes), CanvasFactory: NodeTestCanvasFactory as never });
   try {
     const pdf = await task.promise; const pdfPage = await pdf.getPage(1); const viewport = pdfPage.getViewport({scale: 1});
@@ -303,102 +304,216 @@ describe('real output rendering', () => {
     expect(outputWith.data).toEqual(outputWithout.data);
   });
 
-  it('embeds text overlay raster images into the PDF at the matching sheet location', async () => {
+  async function extractPdfTextAndOps(bytes: Uint8Array, pageIndexZero = 0) {
+    (globalThis as unknown as { pdfjsWorker: unknown }).pdfjsWorker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
+    const pdf = await PDFDocument.load(bytes);
+    const pageOut = pdf.getPage(pageIndexZero);
+    const contents = pageOut.node.Contents();
+    let decoded = '';
+    if (contents instanceof PDFArray) {
+      decoded = Array.from({ length: contents.size() }, (_, i) =>
+        new TextDecoder().decode(decodePDFRawStream(pdf.context.lookup(contents.get(i)) as PDFRawStream).decode())
+      ).join('\n');
+    } else if (contents) {
+      decoded = new TextDecoder().decode(decodePDFRawStream(pdf.context.lookup(contents) as PDFRawStream).decode());
+    }
+    const task = pdfjs.getDocument({ data: new Uint8Array(bytes), CanvasFactory: NodeTestCanvasFactory as never });
+    let extracted = '';
+    try {
+      const doc = await task.promise;
+      const p = await doc.getPage(pageIndexZero + 1);
+      const tc = await p.getTextContent();
+      extracted = tc.items.map((it) => ('str' in it ? it.str : '')).join(' ');
+    } finally {
+      await task.destroy();
+    }
+    return { pdf, pageOut, decoded, extracted };
+  }
+
+  it('embeds text overlays as true vector PDF fonts at the matching sheet location (zero image XObjects)', async () => {
     const source=await PDFDocument.create();source.addPage([100,100]);
     const original={id:'d',fileType:'pdf',rawBytes:await source.save()} as SourceDocument;
-    const overlay={id:'t',kind:'text' as const,target:'sheet' as const,targetScope:'all' as const,targetPageIds:[],targetSheetIndex:1,xPercent:25,yPercent:25,widthPercent:50,heightPercent:50,opacity:1,rotation:0,text:'hello',fontSize:18,fontFamily:'Arial',color:'#000000',backgroundColor:'#ff0000',bold:false,italic:false,underline:false,align:'left' as const};
-    const ctx={clearRect:vi.fn(),fillRect:vi.fn(),fillText:vi.fn(),measureText:()=>({width:0})};
-    const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRfoAAAAASUVORK5CYII=';
-    const fakeDocument={createElement:(name:string)=>{if(name!=='canvas')throw new Error('Unexpected element');return {width:1,height:1,getContext:()=>ctx,toDataURL:()=>png};}};
-    vi.stubGlobal('document',fakeDocument);
-    try {
-      const bytes=await exportImposedPdf({documents:[original],pages:[{...page(0),widthMm:100*ptToMm}],layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:getDefaultPageNumberSettings(),overlays:[overlay],userName:'test'});
-      const pdf=await PDFDocument.load(bytes);const pageOut=pdf.getPage(0);const objects=pageOut.node.Resources()?.lookup(PDFName.of('XObject'),PDFDict);
-      expect(objects?.keys().length).toBe(1);expect(ctx.fillText).toHaveBeenCalledWith('hello',0,0,expect.any(Number));
-      const contents=pageOut.node.Contents() as PDFArray;
-      const decoded=Array.from({length:contents.size()},(_,i)=>new TextDecoder().decode(decodePDFRawStream(pdf.context.lookup(contents.get(i)) as PDFRawStream).decode())).join('\n');
-      expect(decoded).toMatch(/1 0 0 1 24\.\d+ 24\.\d+ cm/);expect(decoded).toMatch(/49\.\d+ 0 0 49\.\d+/);
-    } finally {vi.unstubAllGlobals();}
+    const overlay={id:'t',kind:'text' as const,target:'sheet' as const,targetScope:'all' as const,targetPageIds:[],targetSheetIndex:1,xPercent:25,yPercent:25,widthPercent:50,heightPercent:50,opacity:1,rotation:0,text:'hello',fontSize:18,fontFamily:'Arial',color:'#000000',backgroundColor:'#ff0000',bold:false,italic:false,underline:true,align:'left' as const};
+    const bytes=await exportImposedPdf({documents:[original],pages:[{...page(0),widthMm:100*ptToMm}],layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:{...getDefaultPageNumberSettings(),enabled:false},overlays:[overlay],userName:'test'});
+    const { pageOut, decoded, extracted } = await extractPdfTextAndOps(bytes, 0);
+    // Zero raster Image XObjects for text overlays; text is emitted in /Font + BT ... ET vector operators
+    let imageXObjects = 0;
+    const xobjects = pageOut.node.Resources()?.lookup(PDFName.of('XObject'), PDFDict);
+    if (xobjects) {
+      for (const k of xobjects.keys()) {
+        const st = xobjects.lookup(k, PDFStream);
+        if (st?.dict.get(PDFName.of('Subtype'))?.toString() === '/Image') imageXObjects++;
+      }
+    }
+    expect(imageXObjects).toBe(0);
+    const fontsDict = pageOut.node.Resources()?.lookup(PDFName.of('Font'), PDFDict);
+    expect(fontsDict?.keys().length ?? 0).toBeGreaterThanOrEqual(1);
+    expect(decoded).toMatch(/1 0 0 1 24\.\d+ 24\.\d+ cm/);
+    expect(decoded).toContain('BT');
+    expect(decoded).toContain('ET');
+    expect(extracted).toContain('hello');
+    // Verify red vector background and dark text glyphs render visibly
+    const img = await render(bytes);
+    const bgSample = pixel(img, 30, 68);
+    expect(bgSample[0]).toBeGreaterThan(220);
+    expect(bgSample[1]).toBeLessThan(30);
+    let darkPixels = 0;
+    for (let y = 26; y < 74; y++) {
+      for (let x = 25; x < 75; x++) {
+        const [r, g, b] = pixel(img, x, y);
+        if (r < 50 && g < 50 && b < 50) darkPixels++;
+      }
+    }
+    expect(darkPixels).toBeGreaterThan(15);
   });
 
   it('uses original page ordering for page-targeted text scopes in PDF export',async()=>{
     const src=await PDFDocument.create();src.addPage([100,100]);src.addPage([100,100]);src.addPage([100,100]);
     const pages=[1,2,3].map(n=>({...page(0),id:`p${n}`,sourcePageNumber:n,widthMm:100*ptToMm,selectedForPrint:n!==1}));
     const text={id:'t',kind:'text' as const,target:'page' as const,targetScope:'even' as const,targetPageIds:[],targetSheetIndex:1,xPercent:25,yPercent:25,widthPercent:50,heightPercent:50,opacity:1,rotation:0,text:'abc',fontSize:18,fontFamily:'Arial',color:'#000000',bold:false,italic:false,underline:false,align:'left' as const};
-    const ctx={clearRect:vi.fn(),fillRect:vi.fn(),fillText:vi.fn(),measureText:()=>({width:0})};
-    const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRfoAAAAASUVORK5CYII=';
-    const fonts={load:vi.fn().mockResolvedValue([])};
-    vi.stubGlobal('document',{fonts,createElement:()=>({width:1,height:1,getContext:()=>ctx,toDataURL:()=>png})});
-    try{
-      const bytes=await exportImposedPdf({documents:[{id:'d',fileType:'pdf',rawBytes:await src.save()} as SourceDocument],pages,allPages:pages,layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:getDefaultPageNumberSettings(),overlays:[text],userName:'test'});
-      const pdf=await PDFDocument.load(bytes);expect(pdf.getPageCount()).toBe(2);
-      expect(pdf.getPage(0).node.Resources()?.lookup(PDFName.of('XObject'),PDFDict)?.keys().length).toBe(1);
-      expect(pdf.getPage(1).node.Resources()?.lookup(PDFName.of('XObject'),PDFDict)?.keys().length??0).toBe(0);
-      expect(fonts.load).toHaveBeenCalledWith(expect.stringContaining('Arial'),'abc');
-    }finally{vi.unstubAllGlobals();}
+    const bytes=await exportImposedPdf({documents:[{id:'d',fileType:'pdf',rawBytes:await src.save()} as SourceDocument],pages,allPages:pages,layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:{...getDefaultPageNumberSettings(),enabled:false},overlays:[text],userName:'test'});
+    const page1 = await extractPdfTextAndOps(bytes, 0);
+    const page2 = await extractPdfTextAndOps(bytes, 1);
+    expect(page1.pdf.getPageCount()).toBe(2);
+    expect(page1.extracted).toContain('abc');
+    expect(page2.extracted.trim()).toBe('');
+    expect(page2.pageOut.node.Resources()?.lookup(PDFName.of('Font'), PDFDict)?.keys().length ?? 0).toBe(0);
   });
 
-  it('resolves dynamic text separately for each PDF page and rejects unsafe formulas',async()=>{
+  it('resolves dynamic text separately for each PDF page as vectors and rejects unsafe formulas',async()=>{
     const src=await PDFDocument.create();src.addPage([100,100]);src.addPage([100,100]);
     const pages=[1,2].map(n=>({...page(0),id:`p${n}`,sourcePageNumber:n,widthMm:100*ptToMm}));
-    const overlay={id:'t',kind:'text' as const,target:'page' as const,targetScope:'all' as const,targetPageIds:[],targetSheetIndex:1,xPercent:25,yPercent:25,widthPercent:50,heightPercent:50,opacity:1,rotation:0,text:'{page}/{total}={=page * 2} {page+1000}',fontSize:18,fontFamily:'Arial',color:'#000',bold:false,italic:false,underline:false,align:'left' as const};
-    const ctx={clearRect:vi.fn(),fillRect:vi.fn(),fillText:vi.fn(),measureText:()=>({width:0})};
-    const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRfoAAAAASUVORK5CYII=';
-    vi.stubGlobal('document',{createElement:()=>({width:1,height:1,getContext:()=>ctx,toDataURL:()=>png})});
-    try{
-      const params={documents:[{id:'d',fileType:'pdf',rawBytes:await src.save()} as SourceDocument],pages,allPages:pages,layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:getDefaultPageNumberSettings(),overlays:[overlay],userName:'test'};
-      await exportImposedPdf(params);
-      expect(ctx.fillText).toHaveBeenCalledWith('1/2=2 1001',0,0,expect.any(Number));
-      expect(ctx.fillText).toHaveBeenCalledWith('2/2=4 1002',0,0,expect.any(Number));
-      await expect(exportImposedPdf({...params,overlays:[{...overlay,text:'{=page / 0}'}]})).rejects.toThrow('Invalid text formula');
-    }finally{vi.unstubAllGlobals();}
+    const overlay={id:'t',kind:'text' as const,target:'page' as const,targetScope:'all' as const,targetPageIds:[],targetSheetIndex:1,xPercent:15,yPercent:25,widthPercent:70,heightPercent:50,opacity:1,rotation:0,text:'{page}/{total}={=page * 2} {page+1000}',fontSize:14,fontFamily:'Arial',color:'#000',bold:false,italic:false,underline:false,align:'left' as const};
+    const params={documents:[{id:'d',fileType:'pdf',rawBytes:await src.save()} as SourceDocument],pages,allPages:pages,layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:{...getDefaultPageNumberSettings(),enabled:false},overlays:[overlay],userName:'test'};
+    const bytes=await exportImposedPdf(params);
+    const p1 = await extractPdfTextAndOps(bytes, 0);
+    const p2 = await extractPdfTextAndOps(bytes, 1);
+    expect(p1.extracted.replace(/\s+/g,' ')).toContain('1/2=2 1001');
+    expect(p2.extracted.replace(/\s+/g,' ')).toContain('2/2=4 1002');
+    await expect(exportImposedPdf({...params,overlays:[{...overlay,text:'{=page / 0}'}]})).rejects.toThrow('Invalid text formula');
   });
 
-  it('rasterizes editable numbering overlays with the same renderer as the preview',async()=>{
+  it('exports editable numbering overlays as vector PDF glyphs without rasterizing Canvas images',async()=>{
     const src=await PDFDocument.create();src.addPage([100,100]);src.addPage([100,100]);src.addPage([100,100]);
     const pages=[1,2,3].map(n=>({...page(0),id:`p${n}`,sourcePageNumber:n,widthMm:100*ptToMm}));
-    const numbering={id:'n',kind:'numbering' as const,enabled:true,target:'page' as const,targetScope:'odd' as const,targetPageIds:[],targetSheetIndex:1,xPercent:30,yPercent:88,widthPercent:40,heightPercent:7,opacity:1,rotation:0,fontSize:14,fontFamily:'Vazirmatn',color:'#000000',bold:false,italic:false,align:'center' as const,format:'english' as const,template:'{page} / {total}',startOffset:1,padZeros:0,customScript:'page+1000'};
-    const ctx={clearRect:vi.fn(),fillRect:vi.fn(),fillText:vi.fn(),measureText:()=>({width:0})};
-    const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRfoAAAAASUVORK5CYII=';
-    vi.stubGlobal('document',{createElement:()=>({width:1,height:1,getContext:()=>ctx,toDataURL:()=>png})});
-    try{
-      const params={documents:[{id:'d',fileType:'pdf',rawBytes:await src.save()} as SourceDocument],pages,allPages:pages,layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:{...getDefaultPageNumberSettings(),enabled:false},overlays:[numbering],userName:'test'};
-      const bytes=await exportImposedPdf(params);const pdf=await PDFDocument.load(bytes);
-      expect(ctx.fillText.mock.calls.map(call=>call[0])).toEqual(['1001 / 3','1003 / 3']);
-      expect(pdf.getPageCount()).toBe(3);
-      expect(pdf.getPage(0).node.Resources()?.lookup(PDFName.of('XObject'),PDFDict)?.keys().length).toBe(1);
-      expect(pdf.getPage(1).node.Resources()?.lookup(PDFName.of('XObject'),PDFDict)?.keys().length??0).toBe(0);
-      await expect(exportImposedPdf({...params,pageNumbering:{...getDefaultPageNumberSettings(),enabled:true},overlays:[{...numbering,customScript:'page-'}]})).rejects.toThrow('Invalid numbering formula');
-    }finally{vi.unstubAllGlobals();}
+    const numbering={id:'n',kind:'numbering' as const,enabled:true,target:'page' as const,targetScope:'odd' as const,targetPageIds:[],targetSheetIndex:1,xPercent:20,yPercent:80,widthPercent:60,heightPercent:14,opacity:1,rotation:0,fontSize:14,fontFamily:'Vazirmatn',color:'#000000',bold:false,italic:false,align:'center' as const,format:'english' as const,template:'{page} / {total}',startOffset:1,padZeros:0,customScript:'page+1000'};
+    const params={documents:[{id:'d',fileType:'pdf',rawBytes:await src.save()} as SourceDocument],pages,allPages:pages,layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:{...getDefaultPageNumberSettings(),enabled:false},overlays:[numbering],userName:'test'};
+    const bytes=await exportImposedPdf(params);
+    const p1 = await extractPdfTextAndOps(bytes, 0);
+    const p2 = await extractPdfTextAndOps(bytes, 1);
+    const p3 = await extractPdfTextAndOps(bytes, 2);
+    expect(p1.pdf.getPageCount()).toBe(3);
+    expect(p1.extracted.replace(/\s+/g, '')).toContain('1001/3');
+    expect(p2.extracted.trim()).toBe('');
+    expect(p3.extracted.replace(/\s+/g, '')).toContain('1003/3');
+    expect(p1.pageOut.node.Resources()?.lookup(PDFName.of('XObject'),PDFDict)?.keys().length ?? 0).toBe(0);
+    await expect(exportImposedPdf({...params,pageNumbering:{...getDefaultPageNumberSettings(),enabled:true},overlays:[{...numbering,customScript:'page-'}]})).rejects.toThrow('Invalid numbering formula');
   });
 
   it('exports the base document plus chosen pages, and restores the base when disabled',async()=>{
     const pages=[1,2,3].map((n)=>({...page(0),id:`p${n}`,documentId:n===1?'a':'b',sourcePageNumber:0,widthMm:100*ptToMm,isBlankPage:true}));
     const overlay={id:'t',kind:'text' as const,target:'page' as const,targetScope:'document' as const,targetDocumentIds:['a'],targetPageIds:[],targetSheetIndex:1,xPercent:25,yPercent:25,widthPercent:50,heightPercent:50,opacity:1,rotation:0,text:'{page+1000}',fontSize:18,fontFamily:'Arial',color:'#000',bold:false,italic:false,underline:false,align:'left' as const,coverageMode:'selected' as const,coveragePageIds:['p3']};
-    const ctx={clearRect:vi.fn(),fillRect:vi.fn(),fillText:vi.fn(),measureText:()=>({width:0})};
-    const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRfoAAAAASUVORK5CYII=';
-    vi.stubGlobal('document',{createElement:()=>({width:1,height:1,getContext:()=>ctx,toDataURL:()=>png})});
-    try{
-      const params={documents:[],pages,allPages:pages,layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:getDefaultPageNumberSettings(),overlays:[overlay],userName:'test'};
-      await exportImposedPdf(params);
-      expect(ctx.fillText.mock.calls.map(call=>call[0])).toEqual(['1001','1003']);
-      ctx.fillText.mockClear();await exportImposedPdf({...params,overlays:[{...overlay,coverageMode:undefined}]});
-      expect(ctx.fillText.mock.calls.map(call=>call[0])).toEqual(['1001']);
-    }finally{vi.unstubAllGlobals();}
+    const params={documents:[],pages,allPages:pages,layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:{...getDefaultPageNumberSettings(),enabled:false},overlays:[overlay],userName:'test'};
+    const bytes1=await exportImposedPdf(params);
+    expect((await extractPdfTextAndOps(bytes1,0)).extracted).toContain('1001');
+    expect((await extractPdfTextAndOps(bytes1,1)).extracted.trim()).toBe('');
+    expect((await extractPdfTextAndOps(bytes1,2)).extracted).toContain('1003');
+    const bytes2=await exportImposedPdf({...params,overlays:[{...overlay,coverageMode:undefined}]});
+    expect((await extractPdfTextAndOps(bytes2,0)).extracted).toContain('1001');
+    expect((await extractPdfTextAndOps(bytes2,2)).extracted.trim()).toBe('');
   });
 
   it('exports only the original page of a new text in a multi-page document unless expanded',async()=>{
     const pages=[1,2,3].map(n=>({...page(0),id:`p${n}`,documentId:'same-document',sourcePageNumber:0,widthMm:100*ptToMm,isBlankPage:true}));
     const overlay={id:'t',kind:'text' as const,target:'page' as const,targetScope:'current' as const,targetPageIds:['p2'],targetSheetIndex:1,xPercent:25,yPercent:25,widthPercent:50,heightPercent:50,opacity:1,rotation:0,text:'{page}',fontSize:18,fontFamily:'Arial',color:'#000',bold:false,italic:false,underline:false,align:'left' as const};
-    const ctx={clearRect:vi.fn(),fillRect:vi.fn(),fillText:vi.fn(),measureText:()=>({width:0})};
-    const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRfoAAAAASUVORK5CYII=';
-    vi.stubGlobal('document',{createElement:()=>({width:1,height:1,getContext:()=>ctx,toDataURL:()=>png})});
-    try{
-      const params={documents:[],pages,allPages:pages,layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:getDefaultPageNumberSettings(),overlays:[overlay],userName:'test'};
-      await exportImposedPdf(params);expect(ctx.fillText.mock.calls.map(call=>call[0])).toEqual(['2']);
-      ctx.fillText.mockClear();await exportImposedPdf({...params,overlays:[{...overlay,coverageMode:'all'}]});expect(ctx.fillText.mock.calls.map(call=>call[0])).toEqual(['1','2','3']);
-      ctx.fillText.mockClear();await exportImposedPdf({...params,overlays:[{...overlay,coverageMode:'selected',coveragePageIds:['p3']}]});expect(ctx.fillText.mock.calls.map(call=>call[0])).toEqual(['2','3']);
-    }finally{vi.unstubAllGlobals();}
+    const params={documents:[],pages,allPages:pages,layout,effects:{...DEFAULT_EFFECTS,enabled:false},watermark:{...getDefaultWatermarkSettings(),enabled:false},pageNumbering:{...getDefaultPageNumberSettings(),enabled:false},overlays:[overlay],userName:'test'};
+    const b1=await exportImposedPdf(params);
+    expect((await extractPdfTextAndOps(b1,0)).extracted.trim()).toBe('');
+    expect((await extractPdfTextAndOps(b1,1)).extracted).toContain('2');
+    expect((await extractPdfTextAndOps(b1,2)).extracted.trim()).toBe('');
+    const bAll=await exportImposedPdf({...params,overlays:[{...overlay,coverageMode:'all'}]});
+    expect((await extractPdfTextAndOps(bAll,0)).extracted).toContain('1');
+    expect((await extractPdfTextAndOps(bAll,1)).extracted).toContain('2');
+    expect((await extractPdfTextAndOps(bAll,2)).extracted).toContain('3');
+    const bSel=await exportImposedPdf({...params,overlays:[{...overlay,coverageMode:'selected',coveragePageIds:['p3']}]});
+    expect((await extractPdfTextAndOps(bSel,0)).extracted.trim()).toBe('');
+    expect((await extractPdfTextAndOps(bSel,1)).extracted).toContain('2');
+    expect((await extractPdfTextAndOps(bSel,2)).extracted).toContain('3');
+  });
+
+  it('renders Persian RTL text, mixed Persian/ASCII digits, bold/italic, vector shapes, and Persian watermarks as true vectors', async () => {
+    const pages: PageItem[] = [{ ...page(0), id: 'rtl-p1', documentId: 'blank', sourcePageNumber: 0, widthMm: 100 * ptToMm, isBlankPage: true }];
+    const persianText: PageOverlay = {
+      id: 'fa-txt',
+      kind: 'text',
+      target: 'sheet',
+      targetScope: 'all',
+      targetPageIds: [],
+      targetSheetIndex: 1,
+      xPercent: 10,
+      yPercent: 10,
+      widthPercent: 80,
+      heightPercent: 25,
+      opacity: 1,
+      rotation: 0,
+      text: 'شماره ۵۰ از 100',
+      fontSize: 16,
+      fontFamily: 'Vazirmatn',
+      color: '#111827',
+      bold: true,
+      italic: true,
+      underline: true,
+      align: 'right',
+    };
+    const vectorShape: PageOverlay = {
+      id: 'vec-star',
+      kind: 'shape',
+      type: 'star',
+      target: 'sheet',
+      targetScope: 'all',
+      targetPageIds: [],
+      targetSheetIndex: 1,
+      xPercent: 25,
+      yPercent: 50,
+      widthPercent: 50,
+      heightPercent: 35,
+      opacity: 1,
+      rotation: 0,
+      fillColor: '#2563eb',
+      strokeColor: '#1e3a8a',
+      strokeWidth: 1.5,
+      strokeStyle: 'solid',
+      borderRadius: 4,
+    };
+    const bytes = await exportImposedPdf({
+      documents: [],
+      pages,
+      allPages: pages,
+      layout,
+      effects: { ...DEFAULT_EFFECTS, enabled: false },
+      watermark: { ...getDefaultWatermarkSettings(), enabled: true, text: 'محرمانه', opacity: 0.35, fontFamily: 'Vazirmatn' },
+      pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
+      overlays: [vectorShape, persianText],
+      userName: 'test',
+    });
+    const { pageOut, decoded, extracted } = await extractPdfTextAndOps(bytes, 0);
+    // Entire sheet (Persian RTL text, mixed Persian/English numerals, Persian watermark, and star shape) uses ZERO bitmap images!
+    expect(pageOut.node.Resources()?.lookup(PDFName.of('XObject'), PDFDict)?.keys().length ?? 0).toBe(0);
+    expect(decoded).toContain('BT');
+    expect(extracted).toContain('50'.replace('50', '۵'));
+    expect(extracted).toContain('100');
+    // Blue star shape vector pixels + dark Persian text pixels both render onto the page
+    const img = await render(bytes);
+    const centerBlue = pixel(img, 50, 67);
+    expect(centerBlue[2]).toBeGreaterThan(200);
+    let darkTextPixels = 0;
+    for (let y = 10; y < 35; y++) {
+      for (let x = 10; x < 90; x++) {
+        const [r, g, b] = pixel(img, x, y);
+        if (r < 80 && g < 80 && b < 80) darkTextPixels++;
+      }
+    }
+    expect(darkTextPixels).toBeGreaterThan(20);
   });
 
 class TestOffscreenCanvas {

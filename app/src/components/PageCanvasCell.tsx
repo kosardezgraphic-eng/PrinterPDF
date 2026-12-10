@@ -672,6 +672,8 @@ export function PageCanvasCell({
     width: effectiveDisplay.width,
     height: effectiveDisplay.height,
     hostRef: contentRef,
+    rotation: effectivePageRotation,
+    cropBoxOverride: showFullUncropped ? undefined : cell.cropBoxMm,
   });
   const pageEraseBox = {
     width: display.width,

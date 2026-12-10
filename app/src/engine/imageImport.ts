@@ -45,9 +45,17 @@ export async function readFileAsDataUrl(file:File):Promise<string>{
         decodedPageToDataUrl,
         detectUniversalImageFormat,
       } = await import('./universalImageDecoder');
+      const { detectImageColorProfileFromBytes } = await import('./iccColorEngine');
       const bytes = new Uint8Array(ab);
       const fmt = detectUniversalImageFormat(bytes, file.name ?? '', file.type ?? '');
-      if (fmt === 'tiff' || fmt === 'psd' || fmt === 'heic') {
+      let shouldDecodeManaged = fmt === 'tiff' || fmt === 'psd' || fmt === 'heic';
+      if (!shouldDecodeManaged && (fmt === 'jpeg' || fmt === 'png' || fmt === 'webp')) {
+        const detected = await detectImageColorProfileFromBytes(bytes, fmt);
+        shouldDecodeManaged =
+          detected.sourceColorSpace === 'CMYK' ||
+          Boolean(detected.parsed && !detected.parsed.isStandardSrgb);
+      }
+      if (shouldDecodeManaged) {
         const pages = await decodeUniversalImageToPages(bytes, file.name ?? 'image', file.type ?? '');
         if (pages[0]) return decodedPageToDataUrl(pages[0]);
       }

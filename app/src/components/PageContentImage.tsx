@@ -23,7 +23,56 @@ const isJsdomEnv = (): boolean =>
 
 const BALANCED_PREVIEW_CACHE_MAX = 48;
 const balancedPreviewCache = new Map<string, string>();
-const MAX_PREVIEW_SIDE_PX = 1200;
+const MAX_PREVIEW_SIDE_PX = 2600;
+const MIN_BALANCED_PREVIEW_SIDE_PX = 960;
+
+const RASTER_CACHE_MAX_ENTRIES = 32;
+const RASTER_CACHE_MAX_BYTES = 48 * 1024 * 1024;
+interface RasterPreviewCacheEntry {
+  url: string;
+  bytes: number;
+}
+const rasterPreviewCache = new Map<string, RasterPreviewCacheEntry>();
+let rasterPreviewCacheBytes = 0;
+
+/**
+ * Computes the true uncropped, unrotated CSS box dimensions that `pageImageStyle` draws into,
+ * so cropped or rotated PDFs/images request full-detail resolution instead of stretching small bitmaps.
+ */
+export function crispContentCssSize(
+  page: PageItem,
+  width: number,
+  height: number,
+  rotation: PageRotation = 0,
+  cropBoxOverride?: PagePerPageOverrides['cropBoxMm']
+): { width: number; height: number } {
+  if (!(width > 0) || !(height > 0)) return { width: 0, height: 0 };
+  const crop = rotateInsets(pageCropFractions(page, cropBoxOverride), rotation);
+  const remainW = Math.max(0.05, 1 - crop.left - crop.right);
+  const remainH = Math.max(0.05, 1 - crop.top - crop.bottom);
+  const fullW = width / remainW;
+  const fullH = height / remainH;
+  const ninety = rotation % 180 !== 0;
+  return { width: ninety ? fullH : fullW, height: ninety ? fullW : fullH };
+}
+
+/**
+ * Picks an adaptive device-pixel side bucket (between `minSide` and `maxSide`) matched to display
+ * dimensions × DPR so zoomed sheets stay sharp without bloating thumbnail memory.
+ */
+export function adaptiveRasterTargetSide(
+  cssWidth: number,
+  cssHeight: number,
+  devicePixelRatio = 1,
+  minSide = MIN_BALANCED_PREVIEW_SIDE_PX,
+  maxSide = MAX_PREVIEW_SIDE_PX,
+  step = 256
+): number {
+  const dpr = Math.min(2, Math.max(1, Number.isFinite(devicePixelRatio) ? devicePixelRatio : 1));
+  const raw = Math.max(1, Math.max(cssWidth, cssHeight) * dpr);
+  const bucketed = Math.ceil(raw / step) * step;
+  return Math.min(maxSide, Math.max(minSide, bucketed));
+}
 
 function hashSrcKey(src: string): string {
   let h = 2166136261;
@@ -53,19 +102,55 @@ function setCachedBalancedPreview(key: string, value: string): void {
   balancedPreviewCache.set(key, value);
 }
 
+function getCachedRasterPreview(key: string): string | undefined {
+  const hit = rasterPreviewCache.get(key);
+  if (!hit) return undefined;
+  rasterPreviewCache.delete(key);
+  rasterPreviewCache.set(key, hit);
+  return hit.url;
+}
+
+function evictRasterPreviewEntry(key: string, entry: RasterPreviewCacheEntry): void {
+  rasterPreviewCache.delete(key);
+  rasterPreviewCacheBytes = Math.max(0, rasterPreviewCacheBytes - entry.bytes);
+  if (entry.url.startsWith('blob:') && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+    URL.revokeObjectURL(entry.url);
+  }
+}
+
+function setCachedRasterPreview(key: string, url: string, bytes: number): void {
+  const existing = rasterPreviewCache.get(key);
+  if (existing) evictRasterPreviewEntry(key, existing);
+  while (
+    rasterPreviewCache.size >= RASTER_CACHE_MAX_ENTRIES ||
+    (rasterPreviewCache.size > 0 && rasterPreviewCacheBytes + bytes > RASTER_CACHE_MAX_BYTES)
+  ) {
+    const oldest = rasterPreviewCache.entries().next().value as [string, RasterPreviewCacheEntry] | undefined;
+    if (!oldest) break;
+    evictRasterPreviewEntry(oldest[0], oldest[1]);
+  }
+  rasterPreviewCache.set(key, { url, bytes });
+  rasterPreviewCacheBytes += bytes;
+}
+
 function useBalancedThumbnailSrc(
   rawSrc: string | undefined,
-  shadowBalance: ShadowBalanceSettings
+  shadowBalance: ShadowBalanceSettings,
+  targetCssWidth: number,
+  targetCssHeight: number
 ): string | undefined {
   const active = Boolean(shadowBalance.enabled && shadowBalance.strength > 0 && rawSrc && !isJsdomEnv());
+  const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
+  const targetMaxSide = adaptiveRasterTargetSide(targetCssWidth, targetCssHeight, dpr);
   const cacheKey = useMemo(
     () =>
       active && rawSrc
-        ? `${hashSrcKey(rawSrc)}|${shadowBalance.strength}|${shadowBalance.radius}|${shadowBalance.whitePoint}|${shadowBalance.textClarity}`
+        ? `${hashSrcKey(rawSrc)}|${targetMaxSide}|${shadowBalance.strength}|${shadowBalance.radius}|${shadowBalance.whitePoint}|${shadowBalance.textClarity}`
         : '',
     [
       active,
       rawSrc,
+      targetMaxSide,
       shadowBalance.strength,
       shadowBalance.radius,
       shadowBalance.whitePoint,
@@ -98,7 +183,7 @@ function useBalancedThumbnailSrc(
         if (cancelled) return;
         const natW = Math.max(1, img.naturalWidth || img.width);
         const natH = Math.max(1, img.naturalHeight || img.height);
-        const scale = Math.min(1, MAX_PREVIEW_SIDE_PX / Math.max(natW, natH));
+        const scale = Math.min(1, targetMaxSide / Math.max(natW, natH));
         const w = Math.max(1, Math.round(natW * scale));
         const h = Math.max(1, Math.round(natH * scale));
         const canvas = document.createElement('canvas');
@@ -106,6 +191,8 @@ function useBalancedThumbnailSrc(
         canvas.height = h;
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
@@ -132,6 +219,7 @@ function useBalancedThumbnailSrc(
     active,
     rawSrc,
     cacheKey,
+    targetMaxSide,
     shadowBalance.enabled,
     shadowBalance.strength,
     shadowBalance.radius,
@@ -144,6 +232,140 @@ function useBalancedThumbnailSrc(
   if (asyncResult?.key === cacheKey) return asyncResult.url;
   if (lastValidRef.current?.rawSrc === rawSrc) return lastValidRef.current.url;
   return rawSrc;
+}
+
+/**
+ * Produces a sharp, memory-bounded mip-sampled bitmap URL when displaying high-megapixel raster
+ * scans significantly smaller than their native pixel dimensions (avoiding blurry single-pass CSS
+ * downscaling and 100 MB GPU textures), while leaving zoomed-in views and SVGs at native pixels.
+ */
+function useOptimizedRasterPreviewSrc(
+  rawSrc: string | undefined,
+  cssWidth: number,
+  cssHeight: number,
+  skip: boolean
+): {
+  src: string | undefined;
+  imgRef: React.RefObject<HTMLImageElement | null>;
+  onNaturalSize: (naturalWidth: number, naturalHeight: number) => void;
+} {
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const [visible, setVisible] = useState(false);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const [asyncResult, setAsyncResult] = useState<{ key: string; url: string } | null>(null);
+
+  const isSvg = Boolean(rawSrc && (rawSrc.startsWith('data:image/svg+xml') || /\.svg(\?|$)/i.test(rawSrc)));
+  const eligible = Boolean(
+    !skip &&
+    !isJsdomEnv() &&
+    !isSvg &&
+    rawSrc &&
+    cssWidth > 0 &&
+    cssHeight > 0 &&
+    typeof createImageBitmap === 'function' &&
+    typeof document !== 'undefined'
+  );
+
+  useEffect(() => {
+    setNaturalSize(null);
+  }, [rawSrc]);
+
+  useEffect(() => {
+    const el = imgRef.current;
+    if (!eligible || !el) return;
+    if (typeof IntersectionObserver !== 'function') {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) setVisible(entry.isIntersecting);
+      },
+      { rootMargin: '200px' }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [eligible, rawSrc]);
+
+  const dpr = typeof window === 'undefined' ? 1 : Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+  const reqW = naturalSize
+    ? Math.min(naturalSize.w, Math.max(128, Math.min(MAX_PREVIEW_SIDE_PX, Math.ceil((cssWidth * dpr) / 128) * 128)))
+    : 0;
+  const reqH = naturalSize
+    ? Math.min(naturalSize.h, Math.max(128, Math.min(MAX_PREVIEW_SIDE_PX, Math.ceil((cssHeight * dpr) / 128) * 128)))
+    : 0;
+  const needsDownsample = Boolean(
+    eligible &&
+    visible &&
+    naturalSize &&
+    naturalSize.w * naturalSize.h > 1_000_000 &&
+    (naturalSize.w > reqW * 1.45 || naturalSize.h > reqH * 1.45)
+  );
+  const cacheKey = needsDownsample && rawSrc ? `${hashSrcKey(rawSrc)}|${reqW}x${reqH}` : '';
+  const syncHit = cacheKey ? getCachedRasterPreview(cacheKey) : undefined;
+
+  useEffect(() => {
+    if (!needsDownsample || !rawSrc || !cacheKey || !naturalSize) return;
+    if (getCachedRasterPreview(cacheKey)) return;
+
+    let cancelled = false;
+    const scale = Math.min(reqW / naturalSize.w, reqH / naturalSize.h);
+    const targetW = Math.max(1, Math.round(naturalSize.w * scale));
+    const targetH = Math.max(1, Math.round(naturalSize.h * scale));
+
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = async () => {
+      if (cancelled) return;
+      try {
+        const bmp = await createImageBitmap(img, {
+          resizeWidth: targetW,
+          resizeHeight: targetH,
+          resizeQuality: 'high',
+        });
+        if (cancelled) {
+          bmp.close();
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          bmp.close();
+          return;
+        }
+        ctx.drawImage(bmp, 0, 0, targetW, targetH);
+        bmp.close();
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/png')
+        );
+        canvas.width = 0;
+        canvas.height = 0;
+        if (!blob || cancelled) return;
+        const objectUrl = URL.createObjectURL(blob);
+        setCachedRasterPreview(cacheKey, objectUrl, targetW * targetH * 4);
+        setAsyncResult({ key: cacheKey, url: objectUrl });
+      } catch {
+        // Fall back transparently to raw source if browser lacks bitmap resize options
+      }
+    };
+    img.src = rawSrc;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [needsDownsample, rawSrc, cacheKey, naturalSize, reqW, reqH]);
+
+  const onNaturalSize = (w: number, h: number) => {
+    if (!eligible || w <= 0 || h <= 0) return;
+    setNaturalSize((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }));
+  };
+
+  if (!needsDownsample) return { src: rawSrc, imgRef, onNaturalSize };
+  if (syncHit) return { src: syncHit, imgRef, onNaturalSize };
+  if (asyncResult?.key === cacheKey) return { src: asyncResult.url, imgRef, onNaturalSize };
+  return { src: rawSrc, imgRef, onNaturalSize };
 }
 
 /** Identical crop and rotation mapping for the canvas and its sidebar preview. */
@@ -303,10 +525,25 @@ export function PageContentImage({ page, effects, rotation, width, height, cellE
 }) {
   const { filterStyle, svgFilterId, svgFilterSpec } = useExactPageFilter(page, effects, cellEffects);
   const shadowBalance = resolvePageShadowBalance(page, effects, cellEffects);
-  const effectiveSrc = useBalancedThumbnailSrc(
-    page.isBlankPage && page.sourcePageNumber === 0 ? undefined : page.thumbnailDataUrl,
-    shadowBalance
+  const contentBox = useMemo(
+    () => crispContentCssSize(page, width, height, rotation, cropBoxOverride),
+    [page, width, height, rotation, cropBoxOverride]
   );
+  const rawSrc = page.isBlankPage && page.sourcePageNumber === 0 ? undefined : page.thumbnailDataUrl;
+  const balancedSrc = useBalancedThumbnailSrc(
+    rawSrc,
+    shadowBalance,
+    contentBox.width,
+    contentBox.height
+  );
+  const shadowActive = Boolean(shadowBalance.enabled && shadowBalance.strength > 0);
+  const optimized = useOptimizedRasterPreviewSrc(
+    balancedSrc,
+    contentBox.width,
+    contentBox.height,
+    shadowActive
+  );
+  const effectiveSrc = shadowActive ? balancedSrc : optimized.src;
   if (width <= 0 || height <= 0) return null;
   const pageOpacity =
     typeof page.overrides?.opacity === 'number' &&
@@ -330,14 +567,26 @@ export function PageContentImage({ page, effects, rotation, width, height, cellE
   return (
     <>
       {svgFilterId && svgFilterSpec && <SvgEffectFilterDef id={svgFilterId} spec={svgFilterSpec} />}
-      <img draggable={false} src={effectiveSrc} alt="" aria-hidden="true"
+      <img
+        ref={optimized.imgRef}
+        draggable={false}
+        decoding="async"
+        src={effectiveSrc}
+        onLoad={(e) => {
+          if (effectiveSrc === rawSrc) {
+            optimized.onNaturalSize(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight);
+          }
+        }}
+        alt=""
+        aria-hidden="true"
         data-shadow-balanced={shadowBalance.enabled ? 'true' : undefined}
         style={{
           ...pageImageStyle(page, rotation, width, height, cropBoxOverride),
           filter: filterStyle,
           ...(pageOpacity !== undefined ? { opacity: pageOpacity } : {}),
         }}
-        className="max-w-none select-none pointer-events-none" />
+        className="max-w-none select-none pointer-events-none"
+      />
     </>
   );
 }

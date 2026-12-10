@@ -34,12 +34,14 @@ import type {
   SourceDocument,
   WatermarkSettings,
 } from '@shared/models';
-import { drawOverlayText, textPlacements } from './textOverlays';
+import { textPlacements } from './textOverlays';
+import { drawVectorTextOverlay, drawVectorTextString } from './vectorPdfText';
 import { imagePlacements, imageDrawRect, shapePlacements } from './overlayPlacements';
 import { MM_PER_PT, shapeColorComponents, shapeCommands, shapeDashPattern, shapeHasFill, shapeSvgPath } from './shapes';
 import { rasterizeOverlayImage } from './imageImport';
 import { eraseSignature } from './imageErase';
 import { inspectJpeg, inspectPng, planPictureEmbedding } from './imageFormat';
+import { formatColorProfileLabel } from './iccColorEngine';
 import { computeImpositionSheets, sortCellsByLayer, stripTrailingEmptyDuplexSides } from './layoutEngine';
 import { normalizeAngle, pageCropFractions, rotateInsets } from './pageGeometry';
 import { applyEffectsToRgbaBuffer, mergePageAndCellOverrides, resolvePageEffects, type ResolvedPageEffects } from './effectsPipeline';
@@ -318,116 +320,6 @@ function buildResolvedEffectsKey(r: ResolvedPageEffects): string {
   ].join(':');
 }
 
-function parseCssColorRgba(color: string): { r: number; g: number; b: number; alpha: number } | null {
-  const trimmed = color.trim();
-  if (!trimmed || trimmed === 'transparent') return null;
-  if (trimmed.startsWith('#')) {
-    const hex = trimmed.slice(1);
-    if (/^[0-9a-f]{3}$/i.test(hex)) {
-      return {
-        r: parseInt(hex[0] + hex[0], 16) / 255,
-        g: parseInt(hex[1] + hex[1], 16) / 255,
-        b: parseInt(hex[2] + hex[2], 16) / 255,
-        alpha: 1,
-      };
-    }
-    if (/^[0-9a-f]{6}$/i.test(hex)) {
-      return {
-        r: parseInt(hex.slice(0, 2), 16) / 255,
-        g: parseInt(hex.slice(2, 4), 16) / 255,
-        b: parseInt(hex.slice(4, 6), 16) / 255,
-        alpha: 1,
-      };
-    }
-    if (/^[0-9a-f]{8}$/i.test(hex)) {
-      return {
-        r: parseInt(hex.slice(0, 2), 16) / 255,
-        g: parseInt(hex.slice(2, 4), 16) / 255,
-        b: parseInt(hex.slice(4, 6), 16) / 255,
-        alpha: parseInt(hex.slice(6, 8), 16) / 255,
-      };
-    }
-    return null;
-  }
-  const rgbMatch = trimmed.match(
-    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)(?:\s*[,/]\s*(\d*(?:\.\d+)?%?))?\s*\)$/i
-  );
-  if (rgbMatch) {
-    const r = Math.max(0, Math.min(255, Number(rgbMatch[1]))) / 255;
-    const g = Math.max(0, Math.min(255, Number(rgbMatch[2]))) / 255;
-    const b = Math.max(0, Math.min(255, Number(rgbMatch[3]))) / 255;
-    let alpha = 1;
-    if (rgbMatch[4] !== undefined) {
-      alpha = rgbMatch[4].endsWith('%')
-        ? Math.max(0, Math.min(100, Number(rgbMatch[4].slice(0, -1)))) / 100
-        : Math.max(0, Math.min(1, Number(rgbMatch[4])));
-    }
-    return { r, g, b, alpha };
-  }
-  return null;
-}
-
-type VisualTextToken =
-  | { kind: 'glyph'; text: string; isRtl: boolean }
-  | { kind: 'space'; text: string };
-
-const ANY_DIGIT_REGEX = /[0-9\u06F0-\u06F9\u0660-\u0669]/;
-const DIGIT_RUN_ONLY_REGEX = /^[0-9\u06F0-\u06F9\u0660-\u0669]+$/;
-const RTL_UNSAFE_DECOMPOSE_REGEX = /[A-Za-z()[\]{}<>\u200E\u200F\u202A-\u202E\u2066-\u2069]/;
-const RTL_NON_LETTER_ADJ_BEFORE_DIGIT =
-  /[^\s\u0621-\u064A\u0671-\u06D50-9\u06F0-\u06F9\u0660-\u0669][0-9\u06F0-\u06F9\u0660-\u0669]/;
-const RTL_NON_LETTER_ADJ_AFTER_DIGIT =
-  /[0-9\u06F0-\u06F9\u0660-\u0669][^\s\u0621-\u064A\u0671-\u06D50-9\u06F0-\u06F9\u0660-\u0669]/;
-const RTL_TOKEN_SPLIT_REGEX =
-  /(\s+|[0-9\u06F0-\u06F9\u0660-\u0669]+|[^\s0-9\u06F0-\u06F9\u0660-\u0669]+)/g;
-const LTR_TOKEN_SPLIT_REGEX = /(\s+|[0-9\u06F0-\u06F9\u0660-\u0669]|[^\s0-9\u06F0-\u06F9\u0660-\u0669]+)/g;
-
-function decomposeVisualTextTokens(text: string): VisualTextToken[] | null {
-  if (!text || !ANY_DIGIT_REGEX.test(text)) return null;
-  const hasRtl = /[\u0590-\u08ff]/.test(text);
-  if (!hasRtl) {
-    const out: VisualTextToken[] = [];
-    const parts = text.match(LTR_TOKEN_SPLIT_REGEX);
-    if (!parts || parts.length === 0) return null;
-    for (const part of parts) {
-      if (/^\s+$/.test(part)) {
-        out.push({ kind: 'space', text: part });
-      } else {
-        out.push({ kind: 'glyph', text: part, isRtl: false });
-      }
-    }
-    return out;
-  }
-
-  if (
-    RTL_UNSAFE_DECOMPOSE_REGEX.test(text) ||
-    RTL_NON_LETTER_ADJ_BEFORE_DIGIT.test(text) ||
-    RTL_NON_LETTER_ADJ_AFTER_DIGIT.test(text)
-  ) {
-    return null;
-  }
-
-  const parts = text.match(RTL_TOKEN_SPLIT_REGEX);
-  if (!parts || parts.length === 0) return null;
-
-  const out: VisualTextToken[] = [];
-  // Visual left-to-right order in an RTL base paragraph reverses logical segment order,
-  // while digits inside each number run remain left-to-right.
-  for (let i = parts.length - 1; i >= 0; i--) {
-    const part = parts[i];
-    if (/^\s+$/.test(part)) {
-      out.push({ kind: 'space', text: part });
-    } else if (DIGIT_RUN_ONLY_REGEX.test(part)) {
-      for (let d = 0; d < part.length; d++) {
-        out.push({ kind: 'glyph', text: part[d], isRtl: false });
-      }
-    } else {
-      out.push({ kind: 'glyph', text: part, isRtl: true });
-    }
-  }
-  return out;
-}
-
 export interface ImportErrorItem {
   fileName: string;
   reasonFa: string;
@@ -677,6 +569,7 @@ export async function importFilesBatch(
             pageCount: 1,
             createdAt: new Date().toISOString(),
             rawBytes: activeBytes,
+            ...(dPage.colorProfileInfo ? { colorProfileInfo: dPage.colorProfileInfo } : {}),
             ...(preDeskewRawBytes
               ? { preDeskewRawBytes, preDeskewMimeType }
               : {}),
@@ -692,6 +585,8 @@ export async function importFilesBatch(
                 }
               : undefined;
 
+          const colorLabel = formatColorProfileLabel(dPage.colorProfileInfo, 'fa') || dPage.colorSpace;
+
           pages.push({
             id: pageId,
             documentId: docId,
@@ -704,11 +599,12 @@ export async function importFilesBatch(
             isHighlighted: i === 0 && pIdx === 0,
             isBlankPage: false,
             colorProfile: dPage.colorSpace === 'Grayscale' ? 'grayscale' : 'color',
+            ...(dPage.colorProfileInfo ? { colorProfileInfo: dPage.colorProfileInfo } : {}),
             inkCoveragePercent: 34.5,
             thumbnailDataUrl: previewUrl,
             previewLines: [
               `تصویر ورودی (${dPage.formatLabel}): ${docDisplayName}`,
-              `${activeW}×${activeH} px · ${dPage.colorSpace}${dPage.dpiX ? ` · ${dPage.dpiX} DPI` : ''}${
+              `${activeW}×${activeH} px · ${colorLabel}${dPage.dpiX ? ` · ${dPage.dpiX} DPI` : ''}${
                 deskewInfo?.applied ? ` · تراز خودکار ${deskewInfo.angleDeg > 0 ? '+' : ''}${deskewInfo.angleDeg.toFixed(1)}°` : ''
               }`,
             ],
@@ -1068,7 +964,6 @@ export async function exportImposedPdf(params: {
   outPdf.setCreator('PrintStudio Pro v1.0');
   outPdf.setProducer('PrintStudio Pro Vector Imposition Engine (pdf-lib)');
 
-  const font = await outPdf.embedFont(StandardFonts.Helvetica);
   const boldFont = await outPdf.embedFont(StandardFonts.HelveticaBold);
 
   // Compute imposition sheets first so unused documents are never parsed or embedded into outPdf
@@ -1172,11 +1067,6 @@ export async function exportImposedPdf(params: {
   }
 
   const totalSides = Math.max(1, sheets.length);
-  const textImages = new Map<string, Awaited<ReturnType<typeof outPdf.embedPng>>>();
-  const textTokenCache = new Map<
-    string,
-    { image: Awaited<ReturnType<typeof outPdf.embedPng>>; advPx: number; padPx: number; tokW: number }
-  >();
   const shapeSvgPathCache = new Map<string, string>();
   const pdfPageBaseDims = new Map<string, { width: number; height: number }>();
   const picturePlanCache = new Map<string, ReturnType<typeof planPictureEmbedding>>();
@@ -1186,7 +1076,6 @@ export async function exportImposedPdf(params: {
   const embeddedSourcePdfPages = new Map<string, Awaited<ReturnType<typeof outPdf.embedPages>>[number]>();
   const loadedPdfJsTasks = new Map<string, ReturnType<PdfJsModule['getDocument']>>();
   const loadedPdfJsDocs = new Map<string, Promise<PdfJsDocumentProxy>>();
-  const loadedTextFonts = new Set<string>();
 
   const shapeOverlays = overlays.filter((o) => o.kind === 'shape');
   const imageOverlays = overlays.filter((o) => o.kind === 'image');
@@ -1195,43 +1084,17 @@ export async function exportImposedPdf(params: {
   const watermarkActive = watermark.enabled && watermark.text.trim().length > 0;
   const watermarkHasMacros = watermarkActive && watermark.text.includes('{');
   const watermarkHex = watermarkActive && /^#[0-9a-f]{6}$/i.test(watermark.colorHex) ? watermark.colorHex.slice(1) : '0d73bf';
-  const watermarkColor = watermarkActive
-    ? rgb(
-        parseInt(watermarkHex.slice(0, 2), 16) / 255,
-        parseInt(watermarkHex.slice(2, 4), 16) / 255,
-        parseInt(watermarkHex.slice(4, 6), 16) / 255,
-      )
-    : null;
-  const watermarkOptions = watermarkActive && watermarkColor
+  const watermarkRgb = watermarkActive
     ? {
-        size: Math.max(6, Math.min(200, watermark.fontSizePt)),
-        font: watermark.fontFamily === 'Inter' ? font : boldFont,
-        color: watermarkColor,
-        opacity: Math.max(0.05, Math.min(1, watermark.opacity)),
-        rotate: degrees(Math.max(-90, Math.min(90, watermark.rotationDeg))),
+        r: parseInt(watermarkHex.slice(0, 2), 16) / 255,
+        g: parseInt(watermarkHex.slice(2, 4), 16) / 255,
+        b: parseInt(watermarkHex.slice(4, 6), 16) / 255,
       }
     : null;
   const staticWatermarkText =
     watermarkActive && !watermarkHasMacros
-      ? watermark.text.replace(/[^\x20-\x7E]/g, '').trim() || 'PrintStudio Pro'
+      ? watermark.text.trim() || 'PrintStudio Pro'
       : null;
-  let measureCtxCache: CanvasRenderingContext2D | null | undefined;
-  const getMeasureCtx = (): CanvasRenderingContext2D | null => {
-    if (measureCtxCache !== undefined) return measureCtxCache;
-    if (typeof document === 'undefined') {
-      measureCtxCache = null;
-      return null;
-    }
-    try {
-      const mc = document.createElement('canvas');
-      mc.width = 1;
-      mc.height = 1;
-      measureCtxCache = mc.getContext('2d');
-    } catch {
-      measureCtxCache = null;
-    }
-    return measureCtxCache;
-  };
 
   const getPdfJsDoc = (docId: string, rawBytes: Uint8Array): Promise<PdfJsDocumentProxy> => {
     let promise = loadedPdfJsDocs.get(docId);
@@ -1759,10 +1622,10 @@ export async function exportImposedPdf(params: {
       }
     }
 
-    // F1: Watermark on sheet. All visual controls are applied to the exported PDF.
-    if (watermarkActive && watermarkOptions) {
-      let asciiSafeText = staticWatermarkText;
-      if (asciiSafeText === null) {
+    // F1: Watermark on sheet as true vector text supporting both Persian and Latin scripts.
+    if (watermarkActive && watermarkRgb) {
+      let watermarkText = staticWatermarkText;
+      if (watermarkText === null) {
         const firstPage = sheetSide.cells.find((c) => c.page !== null)?.page;
         const resolvedText = resolveTextMacros(watermark.text, {
           pageNumber: firstPage?.sourcePageNumber ?? sIdx + 1,
@@ -1772,37 +1635,64 @@ export async function exportImposedPdf(params: {
           fileName: firstPage?.documentName ?? 'PrintStudio',
           userName,
         });
-        // Standard PDF fonts are ASCII-only here; preserve the configured color and opacity.
-        asciiSafeText = resolvedText.replace(/[^\x20-\x7E]/g, '').trim() || 'PrintStudio Pro';
+        watermarkText = resolvedText.trim() || 'PrintStudio Pro';
       }
+      const wmSize = Math.max(6, Math.min(200, watermark.fontSizePt));
+      const wmOpacity = Math.max(0.05, Math.min(1, watermark.opacity));
+      const wmRotate = Math.max(-90, Math.min(90, watermark.rotationDeg));
+      const wmFamily = watermark.fontFamily || 'Vazirmatn';
+      const wmBold = watermark.fontFamily !== 'Inter';
       if (watermark.tiled) {
         const spacingPt = Math.max(5, watermark.tileSpacingMm) * MM_TO_PT;
         for (let y = spacingPt / 2; y < sheetHeightPt; y += spacingPt) {
           for (let x = spacingPt / 2; x < sheetWidthPt; x += spacingPt) {
-            outPage.drawText(asciiSafeText, { ...watermarkOptions, x, y });
+            await drawVectorTextString(outPdf, outPage, {
+              text: watermarkText,
+              xPt: x,
+              yPt: y,
+              sizePt: wmSize,
+              fontFamily: wmFamily,
+              bold: wmBold,
+              color: watermarkRgb,
+              opacity: wmOpacity,
+              rotateDeg: wmRotate,
+              align: 'center',
+            });
           }
         }
       } else {
-        outPage.drawText(asciiSafeText, {
-          ...watermarkOptions,
-          x: sheetWidthPt * 0.25,
-          y: sheetHeightPt * 0.5,
+        await drawVectorTextString(outPdf, outPage, {
+          text: watermarkText,
+          xPt: sheetWidthPt * 0.5,
+          yPt: sheetHeightPt * 0.5,
+          sizePt: wmSize,
+          fontFamily: wmFamily,
+          bold: wmBold,
+          color: watermarkRgb,
+          opacity: wmOpacity,
+          rotateDeg: wmRotate,
+          align: 'center',
         });
       }
     }
 
-    // F2: Sheet / Bates Numbering on sheet footer
+    // F2: Sheet / Bates Numbering on sheet footer as vector text
     if (pageNumbering.enabled) {
       const label =
         pageNumbering.format === 'bates'
           ? formatPageNumberLabel(pageNumbering, sIdx + 1, totalSides)
           : `Sheet ${sIdx + 1} of ${totalSides}`;
-      outPage.drawText(label, {
-        x: sheetWidthPt / 2 - 35,
-        y: Math.max(12, pageNumbering.marginMm * MM_TO_PT),
-        size: Math.max(8, pageNumbering.fontSizePt),
-        font,
-        color: rgb(0.25, 0.3, 0.38),
+      await drawVectorTextString(outPdf, outPage, {
+        text: label,
+        xPt: sheetWidthPt / 2,
+        yPt: Math.max(12, pageNumbering.marginMm * MM_TO_PT),
+        sizePt: Math.max(8, pageNumbering.fontSizePt),
+        fontFamily: 'Vazirmatn',
+        bold: false,
+        color: { r: 0.25, g: 0.3, b: 0.38 },
+        opacity: 1,
+        rotateDeg: 0,
+        align: 'center',
       });
     }
 
@@ -1862,218 +1752,29 @@ export async function exportImposedPdf(params: {
     if (textOverlays.length > 0) {
       for (const placement of textPlacements(sheetSide, totalSides, allPages, textOverlays, pageIndices)) {
         if (!Number.isFinite(placement.width) || !Number.isFinite(placement.height) || placement.width <= 0 || placement.height <= 0) continue;
-        if (typeof document === 'undefined') throw new Error('Text overlay export requires a Canvas 2D renderer');
-        if (placement.formulaError) throw new Error(`Invalid ${placement.text.kind === 'numbering' ? 'numbering formula or format' : 'text formula'} in overlay ${placement.text.id}`);
-        const item = placement.renderText,
-          w = placement.width * MM_TO_PT,
-          h = placement.height * MM_TO_PT;
-        const scale = Math.min(200 / 72, 4096 / w, 4096 / h);
-
-        if (document.fonts) {
-          const fontSpec = `${item.italic ? 'italic ' : ''}${item.bold ? 'bold' : 'normal'} 18px "${item.fontFamily.replace(/["\\]/g, '')}"`;
-          const uniqueChars = Array.from(new Set(item.text)).sort().join('');
-          const fontKey = `${fontSpec}|${uniqueChars}`;
-          if (!loadedTextFonts.has(fontKey)) {
-            try {
-              await document.fonts.load(fontSpec, uniqueChars);
-            } catch {
-              /* local system fonts may resolve natively */
-            }
-            loadedTextFonts.add(fontKey);
-          }
+        if (placement.formulaError) {
+          throw new Error(`Invalid ${placement.text.kind === 'numbering' ? 'numbering formula or format' : 'text formula'} in overlay ${placement.text.id}`);
         }
-
-        const key = JSON.stringify([item.text, item.fontFamily, item.fontSize, item.color, item.backgroundColor, item.bold, item.italic, item.underline, item.align, item.scriptRanges, item.lineHeight, item.letterSpacingPt, item.wordSpacingPt, w, h]);
-        let wholeImage = textImages.get(key);
-
-        // Reuse cached prefix + digit XObjects for dynamic numbering / digit strings so 1,000+ tickets embed ~11 tiny PNGs instead of 4,000+ PNGs!
-        let drewCachedTokens = false;
-        if (
-          !wholeImage &&
-          item.verticalAlign === 'middle' &&
-          item.align !== 'justify' &&
-          !item.text.includes('\n') &&
-          !(item.scriptRanges?.length) &&
-          !item.underline &&
-          !(item.letterSpacingPt) &&
-          !(item.wordSpacingPt)
-        ) {
-          const tokens = decomposeVisualTextTokens(item.text);
-          const bgColor = item.backgroundColor && item.backgroundColor !== 'transparent' ? parseCssColorRgba(item.backgroundColor) : null;
-          const bgOk = !item.backgroundColor || item.backgroundColor === 'transparent' || bgColor !== null;
-          const measureCtx = bgOk ? getMeasureCtx() : null;
-          if (tokens && measureCtx && typeof measureCtx.measureText === 'function') {
-            const boxPxW = Math.max(1, Math.ceil(w * scale));
-            const boxPxH = Math.max(1, Math.ceil(h * scale));
-            const pxPerPt = scale;
-            const lineHeight = Math.max(0.8, Math.min(3, item.lineHeight ?? 1.25));
-            const requestedSize = Math.max(8, Math.min(80, item.fontSize)) * pxPerPt;
-            const fontPx = item.verticalAlign === 'middle' && boxPxH > 0 ? Math.max(1, Math.min(requestedSize, (boxPxH * 0.88) / lineHeight)) : requestedSize;
-            const insetPx = item.verticalAlign === 'middle' ? Math.min(boxPxW * 0.08, Math.max(fontPx * 0.35, 2 * pxPerPt)) : 0;
-            const maxTextWidthPx = Math.max(1, boxPxW - insetPx * 2);
-            const verticalOffsetPx = item.verticalAlign === 'middle' ? (boxPxH - fontPx * lineHeight) / 2 + fontPx / 2 : 0;
-            const fontStr = `${item.italic ? 'italic ' : ''}${item.bold ? 'bold ' : ''}${fontPx}px "${item.fontFamily.replace(/["\\]/g, '')}", sans-serif`;
-
-            measureCtx.font = fontStr;
-            const refZeroAdv = measureCtx.measureText('0').width;
-            const refZeroZeroAdv = measureCtx.measureText('00').width;
-            if (Number.isFinite(refZeroAdv) && refZeroAdv > 0.5) {
-              const padPx = Math.max(4, Math.ceil(fontPx * 0.25));
-              const resolvedRuns: Array<
-                | { kind: 'space'; widthPx: number }
-                | { kind: 'glyph'; entry: { image: Awaited<ReturnType<typeof outPdf.embedPng>>; advPx: number; padPx: number; tokW: number } }
-              > = [];
-              let totalAdvPx = 0;
-              let allValid = true;
-
-              for (const tok of tokens) {
-                if (tok.kind === 'space') {
-                  const measuredPair = measureCtx.measureText(`0${tok.text}0`).width;
-                  const gapPx = Number.isFinite(measuredPair) && refZeroZeroAdv > 0
-                    ? Math.max(0, measuredPair - refZeroZeroAdv)
-                    : Math.max(0, measureCtx.measureText(tok.text).width);
-                  resolvedRuns.push({ kind: 'space', widthPx: gapPx });
-                  totalAdvPx += gapPx;
-                } else {
-                  const tokKey = JSON.stringify([tok.text, tok.isRtl ? 1 : 0, item.fontFamily, fontPx.toFixed(2), item.color, item.bold, item.italic, boxPxH, item.verticalAlign ?? 'top']);
-                  let entry = textTokenCache.get(tokKey);
-                  if (!entry) {
-                    const advPx = measureCtx.measureText(tok.text).width;
-                    if (!Number.isFinite(advPx) || advPx <= 0.2) {
-                      allValid = false;
-                      break;
-                    }
-                    const tokW = Math.max(1, Math.ceil(advPx + padPx * 2));
-                    const tokCanvas = document.createElement('canvas');
-                    tokCanvas.width = tokW;
-                    tokCanvas.height = boxPxH;
-                    const tCtx = tokCanvas.getContext('2d');
-                    if (!tCtx) {
-                      allValid = false;
-                      break;
-                    }
-                    tCtx.clearRect(0, 0, tokW, boxPxH);
-                    tCtx.font = fontStr;
-                    tCtx.textBaseline = item.verticalAlign === 'middle' ? 'middle' : 'top';
-                    tCtx.textAlign = 'center';
-                    tCtx.direction = tok.isRtl ? 'rtl' : 'ltr';
-                    tCtx.fillStyle = item.color;
-                    tCtx.fillText(tok.text, padPx + advPx / 2, verticalOffsetPx);
-                    const pngBytes = await surfaceToPngBytes(tokCanvas);
-                    tokCanvas.width = 0;
-                    tokCanvas.height = 0;
-                    const embedded = await outPdf.embedPng(pngBytes);
-                    entry = { image: embedded, advPx, padPx, tokW };
-                    textTokenCache.set(tokKey, entry);
-                  }
-                  resolvedRuns.push({ kind: 'glyph', entry });
-                  totalAdvPx += entry.advPx;
-                }
+        await drawVectorTextOverlay(outPdf, outPage, {
+          renderText: placement.renderText,
+          xPt: placement.x * MM_TO_PT,
+          yPt: sheetHeightPt - (placement.y + placement.height) * MM_TO_PT,
+          widthPt: placement.width * MM_TO_PT,
+          heightPt: placement.height * MM_TO_PT,
+          parentXPt: placement.parentX * MM_TO_PT,
+          parentYPt: sheetHeightPt - (placement.parentY + placement.parentHeight) * MM_TO_PT,
+          parentWidthPt: placement.parentWidth * MM_TO_PT,
+          parentHeightPt: placement.parentHeight * MM_TO_PT,
+          parentRotationDeg: placement.parentRotation,
+          clipPt: placement.clip
+            ? {
+                x: placement.clip.x * MM_TO_PT,
+                y: sheetHeightPt - (placement.clip.y + placement.clip.height) * MM_TO_PT,
+                width: placement.clip.width * MM_TO_PT,
+                height: placement.clip.height * MM_TO_PT,
               }
-
-              if (allValid && resolvedRuns.length > 0 && totalAdvPx > 0) {
-                const fitScale = totalAdvPx > maxTextWidthPx ? maxTextWidthPx / totalAdvPx : 1;
-                const drawnWidthPx = totalAdvPx * fitScale;
-                let cursorPx =
-                  item.align === 'right'
-                    ? boxPxW - insetPx - drawnWidthPx
-                    : item.align === 'center'
-                      ? (boxPxW - drawnWidthPx) / 2
-                      : insetPx;
-                const opacity = clampOpacity(item.opacity);
-
-                outPage.pushOperators(pushGraphicsState());
-                if (placement.clip) {
-                  const r = placement.clip;
-                  outPage.pushOperators(rectangle(r.x * MM_TO_PT, sheetHeightPt - (r.y + r.height) * MM_TO_PT, r.width * MM_TO_PT, r.height * MM_TO_PT), clip(), endPath());
-                }
-                const parentAngle = (-placement.parentRotation * Math.PI) / 180,
-                  pcx = (placement.parentX + placement.parentWidth / 2) * MM_TO_PT,
-                  pcy = sheetHeightPt - (placement.parentY + placement.parentHeight / 2) * MM_TO_PT;
-                if (parentAngle) {
-                  const c = Math.cos(parentAngle),
-                    s = Math.sin(parentAngle);
-                  outPage.pushOperators(concatTransformationMatrix(c, s, -s, c, pcx - c * pcx + s * pcy, pcy - s * pcx - c * pcy));
-                }
-                const cx = (placement.x + placement.width / 2) * MM_TO_PT,
-                  cy = sheetHeightPt - (placement.y + placement.height / 2) * MM_TO_PT;
-                const angle = (-item.rotation * Math.PI) / 180,
-                  c = Math.cos(angle),
-                  s = Math.sin(angle);
-                const boxOriginX = cx - (c * w) / 2 + (s * h) / 2;
-                const boxOriginY = cy - (s * w) / 2 - (c * h) / 2;
-                outPage.pushOperators(pushGraphicsState(), concatTransformationMatrix(c, s, -s, c, boxOriginX, boxOriginY));
-
-                if (bgColor) {
-                  outPage.drawRectangle({
-                    x: 0,
-                    y: 0,
-                    width: w,
-                    height: h,
-                    color: rgb(bgColor.r, bgColor.g, bgColor.b),
-                    opacity: clampOpacity(opacity * bgColor.alpha),
-                  });
-                }
-
-                for (const run of resolvedRuns) {
-                  if (run.kind === 'space') {
-                    cursorPx += run.widthPx * fitScale;
-                  } else {
-                    const { image, advPx, padPx: entryPadPx, tokW } = run.entry;
-                    outPage.drawImage(image, {
-                      x: (cursorPx - entryPadPx * fitScale) / pxPerPt,
-                      y: 0,
-                      width: (tokW * fitScale) / pxPerPt,
-                      height: h,
-                      opacity,
-                    });
-                    cursorPx += advPx * fitScale;
-                  }
-                }
-                outPage.pushOperators(popGraphicsState(), popGraphicsState());
-                drewCachedTokens = true;
-              }
-            }
-          }
-        }
-
-        if (!drewCachedTokens) {
-          if (!wholeImage) {
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.max(1, Math.ceil(w * scale));
-            canvas.height = Math.max(1, Math.ceil(h * scale));
-            const ctx = canvas.getContext('2d');
-            if (!ctx) throw new Error('Text overlay Canvas 2D is unavailable');
-            if (((item.letterSpacingPt ?? 0) !== 0 && !('letterSpacing' in ctx)) || ((item.wordSpacingPt ?? 0) !== 0 && !('wordSpacing' in ctx)))
-              throw new Error('This environment cannot export the requested text spacing');
-            drawOverlayText(ctx, item, canvas.width, canvas.height, canvas.width / w);
-            const pngBytes = await surfaceToPngBytes(canvas);
-            canvas.width = 0;
-            canvas.height = 0;
-            wholeImage = await outPdf.embedPng(pngBytes);
-            textImages.set(key, wholeImage);
-          }
-          outPage.pushOperators(pushGraphicsState());
-          if (placement.clip) {
-            const r = placement.clip;
-            outPage.pushOperators(rectangle(r.x * MM_TO_PT, sheetHeightPt - (r.y + r.height) * MM_TO_PT, r.width * MM_TO_PT, r.height * MM_TO_PT), clip(), endPath());
-          }
-          const parentAngle = (-placement.parentRotation * Math.PI) / 180,
-            pcx = (placement.parentX + placement.parentWidth / 2) * MM_TO_PT,
-            pcy = sheetHeightPt - (placement.parentY + placement.parentHeight / 2) * MM_TO_PT;
-          if (parentAngle) {
-            const c = Math.cos(parentAngle),
-              s = Math.sin(parentAngle);
-            outPage.pushOperators(concatTransformationMatrix(c, s, -s, c, pcx - c * pcx + s * pcy, pcy - s * pcx - c * pcy));
-          }
-          const cx = (placement.x + placement.width / 2) * MM_TO_PT,
-            cy = sheetHeightPt - (placement.y + placement.height / 2) * MM_TO_PT;
-          const angle = (-item.rotation * Math.PI) / 180,
-            c = Math.cos(angle),
-            s = Math.sin(angle);
-          outPage.drawImage(wholeImage, { x: cx - (c * w) / 2 + (s * h) / 2, y: cy - (s * w) / 2 - (c * h) / 2, width: w, height: h, rotate: degrees(-item.rotation), opacity: clampOpacity(item.opacity) });
-          outPage.pushOperators(popGraphicsState());
-        }
+            : undefined,
+        });
       }
     }
 

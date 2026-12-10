@@ -81,4 +81,24 @@ describe('zoomed sheet scrolling',()=>{
     expect(content.style.alignItems).toBe('safe center');expect(content.style.justifyContent).toBe('safe center');
     expect(viewport.className).toContain('overflow-auto');
   });
+  it('keeps the point under the mouse cursor anchored when Ctrl+wheel zooming',()=>{
+    const sheetEl=container.querySelector<HTMLElement>('[data-sheet-canvas-index="0"]')!;
+    Object.defineProperties(viewport,{clientWidth:{value:500,configurable:true},scrollWidth:{value:2000,configurable:true},scrollHeight:{value:2400,configurable:true}});
+    viewport.scrollLeft=120;viewport.scrollTop=180;
+    vi.spyOn(viewport,'getBoundingClientRect').mockImplementation(()=>({left:10,top:20,right:510,bottom:420,width:500,height:400,x:10,y:20,toJSON:()=>({})}) as DOMRect);
+    vi.spyOn(sheetEl,'getBoundingClientRect').mockImplementation(()=>{
+      const z=useAppStore.getState().zoomPercent/100;
+      const w=200*z;const h=400*z;
+      const left=10+24-viewport.scrollLeft;
+      const top=20+24-viewport.scrollTop;
+      return {left,top,right:left+w,bottom:top+h,width:w,height:h,x:left,y:top,toJSON:()=>({})} as DOMRect;
+    });
+    // Cursor at client (310, 260) -> viewport offset (300, 240).
+    // Before zoom (200%): sheet at content (24,24) size 400x800 -> cursor hits sheet fraction fx=(300+120-24)/400=0.99, fy=(240+180-24)/800=0.495
+    wheel({deltaY:-100,ctrlKey:true,clientX:310,clientY:260});
+    expect(useAppStore.getState().zoomPercent).toBe(210);
+    // After zoom (210%): sheet size 420x840 -> same fraction (0.99, 0.495) stays pinned at (300, 240)
+    expect(viewport.scrollLeft).toBeCloseTo(24+0.99*420-300, 2);
+    expect(viewport.scrollTop).toBeCloseTo(24+0.495*840-240, 2);
+  });
 });

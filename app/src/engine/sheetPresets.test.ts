@@ -27,28 +27,42 @@ const press = (key: string, mods: { ctrl?: boolean; alt?: boolean; shift?: boole
 });
 
 describe('chord text', () => {
-  it('normalises modifiers and letters into one canonical order', () => {
+  it('normalises modifiers, letters, and IME codes into one canonical order', () => {
     expect(formatShortcut(press('a', { ctrl: true, alt: true }))).toBe('Ctrl+Alt+A');
     expect(formatShortcut(press('3', { alt: true, shift: true }))).toBe('Alt+Shift+3');
+    expect(formatShortcut(press('F1', { alt: true }))).toBe('Alt+F1');
     expect(formatShortcut(press('F10', { alt: true }))).toBe('Alt+F10');
     expect(formatShortcut(press('f10', { alt: true }))).toBe('Alt+F10');
+    // Persian / non-Latin keyboard layout falls back to physical Key/Digit code cleanly
+    expect(formatShortcut({ key: 'ش', code: 'KeyA', ctrlKey: true, altKey: true, shiftKey: false, metaKey: false })).toBe('Ctrl+Alt+A');
+    expect(formatShortcut({ key: '۱', code: 'Digit1', ctrlKey: false, altKey: true, shiftKey: false, metaKey: false })).toBe('Alt+1');
     // A lone modifier press is not a chord, and neither is a bare key.
     expect(formatShortcut(press('Control', {}))).toBeNull();
     expect(formatShortcut(press('Alt', { alt: true }))).toBeNull();
     expect(formatShortcut(press('q', {}))).toBeNull();
   });
 
-  it('accepts the two families and nothing else', () => {
+  it('accepts Alt+F1..F12 (except F4/F6) and flexible modifier combos while rejecting unsafe chords', () => {
+    expect(isAssignableShortcut('Alt+F1')).toBe(true);
     expect(isAssignableShortcut('Alt+F7')).toBe(true);
     expect(isAssignableShortcut('Alt+F12')).toBe(true);
+    expect(isAssignableShortcut('Alt+1')).toBe(true);
+    expect(isAssignableShortcut('Alt+Q')).toBe(true);
+    expect(isAssignableShortcut('Alt+Shift+F8')).toBe(true);
     expect(isAssignableShortcut('Ctrl+Alt+5')).toBe(true);
     expect(isAssignableShortcut('Ctrl+Alt+Z')).toBe(true);
+    expect(isAssignableShortcut('Ctrl+Alt+Shift+A')).toBe(true);
+    expect(isAssignableShortcut('Ctrl+Shift+1')).toBe(true);
+    expect(isAssignableShortcut('Ctrl+Shift+K')).toBe(true);
+    expect(isAssignableShortcut('Ctrl+F1')).toBe(true);
+    expect(isAssignableShortcut('Meta+Alt+A')).toBe(true);
     expect(isAssignableShortcut('Alt+F6')).toBe(false);          // the reset chord, reserved
-    expect(isAssignableShortcut('Alt+F1')).toBe(false);
+    expect(isAssignableShortcut('Alt+F4')).toBe(false);          // OS close window
     expect(isAssignableShortcut('F7')).toBe(false);              // never swallow a bare function key
+    expect(isAssignableShortcut('Shift+A')).toBe(false);         // Shift alone breaks typing
     expect(isAssignableShortcut('Ctrl+3')).toBe(false);          // browser tab switch
-    expect(isAssignableShortcut('Ctrl+Alt+Shift+A')).toBe(false);
-    expect(isAssignableShortcut('Meta+Alt+A')).toBe(false);
+    expect(isAssignableShortcut('Ctrl+P')).toBe(false);          // built-in print
+    expect(isAssignableShortcut('Ctrl+Shift+P')).toBe(false);    // built-in print dialog
     expect(isAssignableShortcut('')).toBe(false);
     expect(isAssignableShortcut(undefined)).toBe(false);
   });
@@ -59,14 +73,15 @@ describe('chord text', () => {
     expect(shortcutMatchesEvent(stored, press('b', { ctrl: true, alt: true }))).toBe(true);
     expect(shortcutMatchesEvent(stored, press('b', { ctrl: true, alt: true, shift: true }))).toBe(false);
     expect(shortcutMatchesEvent('', press('b', { ctrl: true, alt: true }))).toBe(false);
+    expect(sanitizeSettingsShortcut('alt+f1')).toBe('Alt+F1');
+    expect(sanitizeSettingsShortcut('ctrl+shift+k')).toBe('Ctrl+Shift+K');
   });
 
   it('throws away anything it cannot honour, so a bad file just means no shortcut', () => {
-    for (const junk of ['Alt+F6', 'nonsense', 'Ctrl+Alt+', 'F7', 'ctrl+3', '   ', 'Alt+F13', 'a+b']) {
+    for (const junk of ['Alt+F6', 'Alt+F4', 'nonsense', 'Ctrl+Alt+', 'F7', 'ctrl+3', 'Shift+A', 'Ctrl+P', '   ', 'Alt+F13', 'a+b']) {
       expect(sanitizeSettingsShortcut(junk), junk).toBe('');
     }
-    // Shift is not part of the assignable families, so the normaliser must not invent a way in.
-    expect(sanitizeSettingsShortcut('Alt+Shift+F8')).toBe('');
+    expect(sanitizeSettingsShortcut('Alt+Shift+F8')).toBe('Alt+Shift+F8');
   });
 });
 

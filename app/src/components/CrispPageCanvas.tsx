@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, RefObject } from 'react';
-import type { CellEffectsOverride, EffectsSettings, PageItem } from '@shared/models';
-import { SvgEffectFilterDef, useExactPageFilter } from './PageContentImage';
+import type { CellEffectsOverride, EffectsSettings, PageItem, PagePerPageOverrides, PageRotation } from '@shared/models';
+import { crispContentCssSize, SvgEffectFilterDef, useExactPageFilter } from './PageContentImage';
 import { crispRenderSize, requestCrispFrame } from '../engine/vectorPreviewBridge';
 import { resolvePageShadowBalance } from '../engine/effectsPipeline';
 import { balanceDocumentIlluminationRgba } from '../engine/shadowRemoval';
@@ -23,15 +23,22 @@ export function useCrispPageFrame(options: {
   width: number;
   height: number;
   hostRef: RefObject<HTMLElement | null>;
+  rotation?: PageRotation;
+  cropBoxOverride?: PagePerPageOverrides['cropBoxMm'];
 }): { frame: VectorFrame | null; askAgain: () => void } {
-  const { page, enabled, width, height, hostRef } = options;
+  const { page, enabled, width, height, hostRef, rotation = 0, cropBoxOverride } = options;
   const [frame, setFrame] = useState<VectorFrame | null>(null);
   const [visible, setVisible] = useState(false);
   // Bumped when a paint fails, which is how a frame the cache has since evicted (and closed) gets
   // replaced: the subscription is re-asked, misses the cache, and a fresh render is queued.
   const [attempt, setAttempt] = useState(0);
   const askAgain = () => setAttempt(value => value + 1);
-  const size = crispRenderSize(width, height, typeof window === 'undefined' ? 1 : window.devicePixelRatio);
+  const contentCss = crispContentCssSize(page, width, height, rotation, cropBoxOverride);
+  const size = crispRenderSize(
+    contentCss.width,
+    contentCss.height,
+    typeof window === 'undefined' ? 1 : window.devicePixelRatio
+  );
 
   useEffect(() => {
     const host = hostRef.current;

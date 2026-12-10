@@ -786,7 +786,7 @@ export const SidebarPages: React.FC = () => {
                         <div className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">
                           {headerTitle}
                         </div>
-                        <div className="flex items-center gap-2 text-[10px] text-slate-500 dark:text-slate-400">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
                           <span>
                             {formatLocalizedNumber(docPages.length, lang)}{' '}
                             {isBatchImageGroup
@@ -794,6 +794,23 @@ export const SidebarPages: React.FC = () => {
                               : (lang === 'fa' ? 'صفحه' : (docPages.length === 1 ? 'page' : 'pages'))}
                           </span>
                           {(doc || totalFileSize > 0) && <><span>•</span><span>{formatBytes(doc && docIds.length === 1 ? doc.fileSize : totalFileSize)}</span></>}
+                          {doc?.colorProfileInfo && (doc.colorProfileInfo.sourceColorSpace === 'CMYK' || doc.colorProfileInfo.hasEmbeddedIcc) && (
+                            <>
+                              <span>•</span>
+                              <span
+                                className={`truncate max-w-36 font-medium ${
+                                  doc.colorProfileInfo.sourceColorSpace === 'CMYK'
+                                    ? 'text-fuchsia-700 dark:text-fuchsia-300'
+                                    : 'text-sky-700 dark:text-sky-300'
+                                }`}
+                                title={doc.colorProfileInfo.iccProfileName || doc.colorProfileInfo.sourceColorSpace}
+                              >
+                                {doc.colorProfileInfo.iccProfileName
+                                  ? `${doc.colorProfileInfo.sourceColorSpace} · ${doc.colorProfileInfo.iccProfileName}`
+                                  : doc.colorProfileInfo.sourceColorSpace}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </button>
@@ -1045,6 +1062,33 @@ export const SidebarPages: React.FC = () => {
                               </button>
 
                               <div className="flex items-center gap-1">
+                                {page.colorProfileInfo?.sourceColorSpace === 'CMYK' && (
+                                  <span
+                                    data-color-profile-badge="CMYK"
+                                    title={
+                                      page.colorProfileInfo.iccProfileName
+                                        ? `CMYK · ${page.colorProfileInfo.iccProfileName}`
+                                        : lang === 'fa'
+                                          ? 'CMYK کالیبره‌شده (FOGRA39)'
+                                          : 'Calibrated CMYK (FOGRA39)'
+                                    }
+                                    className="rounded bg-fuchsia-100 px-1 text-[8.5px] font-bold text-fuchsia-800 dark:bg-fuchsia-500/20 dark:text-fuchsia-300"
+                                  >
+                                    CMYK
+                                  </span>
+                                )}
+                                {page.colorProfileInfo &&
+                                  page.colorProfileInfo.sourceColorSpace !== 'CMYK' &&
+                                  page.colorProfileInfo.hasEmbeddedIcc &&
+                                  page.colorProfileInfo.convertedToSrgb && (
+                                    <span
+                                      data-color-profile-badge="ICC"
+                                      title={page.colorProfileInfo.iccProfileName || 'ICC'}
+                                      className="rounded bg-sky-100 px-1 text-[8.5px] font-bold text-sky-800 dark:bg-sky-500/20 dark:text-sky-300"
+                                    >
+                                      ICC
+                                    </span>
+                                  )}
                                 {page.rotation !== 0 && (
                                   <span className="rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
                                     {page.rotation}°
@@ -1063,7 +1107,11 @@ export const SidebarPages: React.FC = () => {
                                         ? 'bg-slate-400'
                                         : 'bg-slate-700'
                                   }`}
-                                  title={page.colorProfile}
+                                  title={
+                                    page.colorProfileInfo?.iccProfileName
+                                      ? `${page.colorProfileInfo.sourceColorSpace} · ${page.colorProfileInfo.iccProfileName}`
+                                      : page.colorProfile
+                                  }
                                 />
                               </div>
                             </div>

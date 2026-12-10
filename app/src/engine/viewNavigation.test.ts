@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
-import { fitPageZoom, fitWidthZoom, isAtWheelEdge, PREVIEW_PX_PER_MM, wheelSheetStep } from './viewNavigation';
+import { computeAnchoredZoomScroll, fitPageZoom, fitWidthZoom, isAtWheelEdge, PREVIEW_PX_PER_MM, wheelSheetStep } from './viewNavigation';
 import { DEFAULT_LAYOUT, DEFAULT_SETTINGS, useAppStore } from '../store/useAppStore';
 import { StatusBar } from '../components/StatusBar';
 import { PreviewWorkspace } from '../components/PreviewWorkspace';
@@ -135,5 +135,27 @@ describe('sheet navigation', () => {
       if (prevWidthDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', prevWidthDesc);
       else delete (HTMLElement.prototype as { clientWidth?: number }).clientWidth;
     }
+  });
+  it('computes scroll offsets that keep the point under the cursor fixed during zoom', () => {
+    // At 100% zoom, scroll (100, 50), cursor at (300, 200) -> content point (400, 250).
+    // At 200% zoom, content point moves to (800, 500) -> scroll must shift to (500, 300) so cursor still hits (300, 200).
+    expect(computeAnchoredZoomScroll({
+      scrollLeft: 100,
+      scrollTop: 50,
+      anchorViewportX: 300,
+      anchorViewportY: 200,
+      prevZoom: 100,
+      nextZoom: 200,
+    })).toEqual({ scrollLeft: 500, scrollTop: 300 });
+
+    // Zooming out from corner clamps cleanly to 0 rather than producing negative scroll
+    expect(computeAnchoredZoomScroll({
+      scrollLeft: 20,
+      scrollTop: 10,
+      anchorViewportX: 150,
+      anchorViewportY: 150,
+      prevZoom: 200,
+      nextZoom: 100,
+    })).toEqual({ scrollLeft: 0, scrollTop: 0 });
   });
 });

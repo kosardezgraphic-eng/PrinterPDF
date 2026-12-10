@@ -426,6 +426,49 @@ export const ipcBridge = {
     return [];
   },
 
+  async readSystemFontBytes(family: string, bold = false, italic = false): Promise<Uint8Array | null> {
+    const trimmed = family.trim();
+    if (!trimmed) return null;
+    const api = electronApi();
+    if (api && typeof api.readSystemFontBytes === 'function') {
+      try {
+        const raw = await api.readSystemFontBytes(trimmed, bold, italic);
+        return raw ? new Uint8Array(raw) : null;
+      } catch {
+        return null;
+      }
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        const win = window as Window & {
+          queryLocalFonts?: () => Promise<Array<{ family?: string; style?: string; blob?: () => Promise<Blob> }>>;
+        };
+        if (typeof win.queryLocalFonts === 'function' && typeof navigator !== 'undefined' && navigator.permissions?.query) {
+          const perm = await navigator.permissions.query({ name: 'local-fonts' as PermissionName });
+          if (perm.state === 'granted') {
+            const entries = await win.queryLocalFonts();
+            const familyLower = trimmed.toLowerCase();
+            const matching = entries.filter((e) => (e.family ?? '').trim().toLowerCase() === familyLower);
+            if (matching.length > 0) {
+              const score = (style = '') => {
+                const s = style.toLowerCase();
+                const isB = /\b(bold|700|heavy|black)\b/.test(s);
+                const isI = /\b(italic|oblique)\b/.test(s);
+                return (isB === bold ? 2 : 0) + (isI === italic ? 1 : 0);
+              };
+              matching.sort((a, b) => score(b.style) - score(a.style));
+              const blob = await matching[0]?.blob?.();
+              if (blob) return new Uint8Array(await blob.arrayBuffer());
+            }
+          }
+        }
+      } catch {
+        // Ignore Local Font Access errors and use bundled vector fonts
+      }
+    }
+    return null;
+  },
+
   async getVirtualPrinterStatus(): Promise<VirtualPrinterStatus> {
     const api = electronApi();
     if (api && typeof api.getVirtualPrinterStatus === 'function') {

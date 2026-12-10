@@ -1410,8 +1410,8 @@ export const useAppStore = create<AppState>((set, get) => {
       type: 'warning',
       title: lang === 'fa' ? titleFa : titleEn,
       message: lang === 'fa'
-        ? 'میانبر پروفایل باید Alt+F7 تا Alt+F12 یا Ctrl+Alt با یک حرف/رقم باشد.'
-        : 'A profile chord must be Alt+F7 to Alt+F12, or Ctrl+Alt with one letter or digit.',
+        ? 'از کلیدهای ترکیبی مانند Alt+F1، Alt+حرف/عدد، Ctrl+Alt+... یا Ctrl+Shift+... استفاده کنید (Alt+F6 رزرو است).'
+        : 'Use Alt+F1–F12 (except Alt+F6/F4), Alt+key, Ctrl+Alt+key, Ctrl+Shift+key, or modifier combos.',
     });
     return { ok: false, error };
   };

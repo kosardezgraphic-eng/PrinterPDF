@@ -7,7 +7,7 @@ import fsSync from 'node:fs';
 import { IPC_CHANNELS, type ClipboardImagePayload, type LocalFilePayload } from '../shared/ipc-channels';
 import { PrinterSidecarClient } from './printerSidecarClient';
 import { SessionStore } from './sessionStore';
-import { listInstalledSystemFonts } from './systemFonts';
+import { listInstalledSystemFonts, readInstalledSystemFontBytes } from './systemFonts';
 import { VirtualPrinterManager } from './virtualPrinter';
 import {
   applyProfileToWindowsPrinterViaPowerShell,
@@ -755,6 +755,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.SYSTEM_LIST_FONTS, async (_e, forceRefresh?: boolean) => {
     return listInstalledSystemFonts(Boolean(forceRefresh));
   });
+
+  ipcMain.handle(
+    IPC_CHANNELS.SYSTEM_READ_FONT_BYTES,
+    async (_e, family: unknown, bold?: unknown, italic?: unknown) => {
+      if (typeof family !== 'string') return null;
+      return readInstalledSystemFontBytes(family, Boolean(bold), Boolean(italic));
+    }
+  );
 
   ipcMain.handle(IPC_CHANNELS.FILE_READ_LOCAL, async (_e, filePath: unknown): Promise<LocalFilePayload> => {
     if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) throw new Error('Invalid file path');

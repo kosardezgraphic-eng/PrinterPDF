@@ -238,4 +238,26 @@ describe('the preset menu in the ribbon',()=>{
     act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'F9',altKey:true,bubbles:true,cancelable:true}));});
     expect(useAppStore.getState().layout).toMatchObject({cols:5});
   });
+
+  it('records Alt+F1 on a new profile and fires it without opening bare F1 help modal',async()=>{
+    await act(async()=>{useAppStore.setState({showSettingsModal:true});});
+    await flush();
+    const input=document.querySelector<HTMLInputElement>('input[data-preset-new-name]')!;
+    const setter=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!;
+    act(()=>{setter.call(input,'Quick A3');input.dispatchEvent(new Event('input',{bubbles:true}));});
+    act(()=>{document.querySelector<HTMLButtonElement>('button[data-preset-new-shortcut]')!.click();});
+    expect(useAppStore.getState().shortcutRecordingFor).toBe('__new_preset__');
+    act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'F1',altKey:true,bubbles:true,cancelable:true}));});
+    expect(useAppStore.getState().shortcutRecordingFor).toBeNull();
+    useAppStore.getState().updateLayout({cols:4});
+    act(()=>{document.querySelector<HTMLButtonElement>('button[data-preset-save]')!.click();});
+    const saved=useAppStore.getState().settingsPresets.find(p=>p.name==='Quick A3')!;
+    expect(saved.shortcut).toBe('Alt+F1');
+
+    await act(async()=>{useAppStore.setState({showSettingsModal:false,showShortcutsModal:false});});
+    useAppStore.getState().updateLayout({cols:1});
+    act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'F1',altKey:true,bubbles:true,cancelable:true}));});
+    expect(useAppStore.getState().layout.cols).toBe(4);
+    expect(useAppStore.getState().showShortcutsModal).toBe(false);
+  });
 });

@@ -42,3 +42,45 @@ export function fitWidthZoom(
     Math.min(400, Math.floor((availWidth / totalPaperWidthMm) / PREVIEW_PX_PER_MM * 100))
   );
 }
+
+export interface AnchoredZoomScrollInput {
+  scrollLeft: number;
+  scrollTop: number;
+  anchorViewportX: number;
+  anchorViewportY: number;
+  prevZoom: number;
+  nextZoom: number;
+  maxScrollLeft?: number;
+  maxScrollTop?: number;
+}
+
+/**
+ * Computes the next scroll offsets that keep the content point currently under
+ * `(anchorViewportX, anchorViewportY)` pinned at the exact same viewport pixel
+ * when zooming from `prevZoom` to `nextZoom`.
+ */
+export function computeAnchoredZoomScroll(input: AnchoredZoomScrollInput): {
+  scrollLeft: number;
+  scrollTop: number;
+} {
+  const { scrollLeft, scrollTop, anchorViewportX, anchorViewportY, prevZoom, nextZoom, maxScrollLeft, maxScrollTop } = input;
+  if (!(prevZoom > 0) || !(nextZoom > 0) || prevZoom === nextZoom) {
+    return { scrollLeft, scrollTop };
+  }
+  const scale = nextZoom / prevZoom;
+  const contentX = scrollLeft + anchorViewportX;
+  const contentY = scrollTop + anchorViewportY;
+  let nextLeft = contentX * scale - anchorViewportX;
+  let nextTop = contentY * scale - anchorViewportY;
+  if (!Number.isFinite(nextLeft)) nextLeft = scrollLeft;
+  if (!Number.isFinite(nextTop)) nextTop = scrollTop;
+  nextLeft = Math.max(0, nextLeft);
+  nextTop = Math.max(0, nextTop);
+  if (typeof maxScrollLeft === 'number' && Number.isFinite(maxScrollLeft)) {
+    nextLeft = Math.min(Math.max(0, maxScrollLeft), nextLeft);
+  }
+  if (typeof maxScrollTop === 'number' && Number.isFinite(maxScrollTop)) {
+    nextTop = Math.min(Math.max(0, maxScrollTop), nextTop);
+  }
+  return { scrollLeft: nextLeft, scrollTop: nextTop };
+}

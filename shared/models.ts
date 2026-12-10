@@ -48,6 +48,16 @@ export const STANDARD_PAPER_SIZES: Record<Exclude<PaperSizeId, 'Custom'>, PaperD
 
 export type SupportedFileType = 'pdf' | 'image';
 
+export interface ImageColorProfileInfo {
+  sourceColorSpace: 'RGB' | 'CMYK' | 'Grayscale' | 'Lab';
+  iccProfileName?: string;
+  hasEmbeddedIcc: boolean;
+  iccVersion?: string;
+  pcs?: string;
+  standardHint?: string;
+  convertedToSrgb: boolean;
+}
+
 export interface SourceDocument {
   id: string;
   name: string;
@@ -66,6 +76,8 @@ export interface SourceDocument {
   /** Original raw bytes before auto-deskew straightening so deskew remains non-destructive and reversible. */
   preDeskewRawBytes?: Uint8Array;
   preDeskewMimeType?: string;
+  /** Detected source color space and embedded ICC profile metadata. */
+  colorProfileInfo?: ImageColorProfileInfo;
 }
 
 export interface PageTransform {
@@ -196,6 +208,8 @@ export interface PageItem {
   isBlankPage: boolean;
   /** Color analysis classification */
   colorProfile: 'color' | 'grayscale' | 'blank';
+  /** Detected source color space and embedded ICC color profile metadata */
+  colorProfileInfo?: ImageColorProfileInfo;
   /** Estimated ink coverage 0..100% */
   inkCoveragePercent: number;
   /** Data URL of rendered thumbnail or SVG preview */
@@ -1665,19 +1679,18 @@ export function sanitizeSettingsPresetList(raw: unknown): SettingsPreset[] {
  * when a keypress is matched against the list — and a divergent answer in any of them is either a dead
  * shortcut or a chord the operator did not intend.
  *
- * Only two families are assignable, and both are deliberate:
+ * Assignable sheet-profile chords require at least one non-Shift modifier (`Alt`, `Ctrl`, or `Meta`):
+ * - Function keys `F1`…`F12` with `Alt`, `Ctrl`, `Meta`, or modifier combos (`Alt+F1`, `Alt+Shift+F8`,
+ *   `Ctrl+F1`, etc.), excluding `Alt+F6` (reserved defaults reset) and `Alt+F4` (OS window close).
+ * - Letters `A`–`Z` and digits `0`–`9` with `Alt` (`Alt+1`, `Alt+A`), `Ctrl+Alt`, `Ctrl+Shift` (excluding
+ *   built-in `Ctrl+Shift+{P,S,O,Z,G}`), `Alt+Shift`, `Ctrl+Alt+Shift`, or `Meta` combinations.
  *
- * - `Alt+F7` … `Alt+F12` — function keys are never text input, so the chord works with the caret in a
- *   field, which is exactly what a print-shop operator needs. `F1`…`F6` stay out: help, refresh and the
- *   reset chord live there, and the OS owns some of them.
- * - `Ctrl+Alt+<letter or digit>` — a chord the browser does not already use (`Ctrl+1`…`Ctrl+9` switch
- *   browser tabs, so a bare `Ctrl+digit` profile would be unreachable).
- *
- * Anything else is refused rather than accepted-and-ignored, because a shortcut that silently does
- * nothing is worse than being told to pick another one.
+ * Bare keys, `Shift`-only chords, single-`Ctrl` + letter/digit browser shortcuts (`Ctrl+3`, `Ctrl+P`),
+ * and app-reserved chords are refused so a shortcut never breaks typing or silently fails to fire.
  */
 export type KeyEventLike = {
   key: string;
+  code?: string;
   ctrlKey: boolean;
   altKey: boolean;
   shiftKey: boolean;
@@ -1687,11 +1700,34 @@ export type KeyEventLike = {
 /** The order the canonical string lists modifiers in, and the only one `formatShortcut` produces. */
 const SHORTCUT_MODIFIERS = ['Ctrl', 'Alt', 'Shift', 'Meta'] as const;
 const FUNCTION_KEYS = ['F1','F2','F3','F4','F5','F6','F7','F8','F9','F10','F11','F12'] as const;
+const RESERVED_PROFILE_CHORDS = new Set([
+  SHEET_DEFAULT_PRESET_SHORTCUT,
+  'Alt+F4',
+  'Ctrl+Shift+P',
+  'Ctrl+Shift+S',
+  'Ctrl+Shift+O',
+  'Ctrl+Shift+Z',
+  'Ctrl+Shift+G',
+]);
 
-/** Turns a keypress into `Ctrl+Alt+A` / `Alt+F7`, or `null` when no modifier is involved at all. */
+function resolveShortcutKeyName(raw: string, code?: string): string {
+  const functionKey = FUNCTION_KEYS.find(name => name.toLowerCase() === raw.toLowerCase());
+  if (functionKey) return functionKey;
+  if (raw.length === 1 && /^[a-z0-9]$/i.test(raw)) return raw.toUpperCase();
+  if (code) {
+    if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+    if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+    if (/^Numpad[0-9]$/.test(code)) return code.slice(6);
+    const fnFromCode = FUNCTION_KEYS.find(name => name === code);
+    if (fnFromCode) return fnFromCode;
+  }
+  return raw.length === 1 ? raw.toUpperCase() : raw;
+}
+
+/** Turns a keypress into `Ctrl+Alt+A` / `Alt+F1`, or `null` when no modifier is involved at all. */
 export function formatShortcut(event: KeyEventLike): string | null {
   const raw = event.key;
-  if (!raw || raw === 'Unidentified') return null;
+  if ((!raw || raw === 'Unidentified') && !event.code) return null;
   if (raw === 'Control' || raw === 'Alt' || raw === 'Shift' || raw === 'Meta') return null;   // modifier alone
   const mods: string[] = [];
   if (event.ctrlKey) mods.push('Ctrl');
@@ -1699,8 +1735,8 @@ export function formatShortcut(event: KeyEventLike): string | null {
   if (event.shiftKey) mods.push('Shift');
   if (event.metaKey) mods.push('Meta');
   if (mods.length === 0) return null;
-  const functionKey = FUNCTION_KEYS.find(name => name.toLowerCase() === raw.toLowerCase());
-  const key = functionKey ?? (raw.length === 1 ? raw.toUpperCase() : raw);
+  const key = resolveShortcutKeyName(raw || '', event.code);
+  if (!key || key === 'Unidentified') return null;
   return `${[...SHORTCUT_MODIFIERS.filter(mod => mods.includes(mod)), key].join('+')}`;
 }
 
@@ -1714,14 +1750,21 @@ export function isAssignableShortcut(shortcut: unknown): shortcut is string {
   const mods = new Set(parts);
   if (mods.size === 0 || parts.length !== mods.size) return false;          // dupes or junk
   for (const mod of mods) if (!SHORTCUT_MODIFIERS.includes(mod as typeof SHORTCUT_MODIFIERS[number])) return false;
-  const onlyAlt = mods.size === 1 && mods.has('Alt');
-  const onlyCtrlAlt = mods.size === 2 && mods.has('Ctrl') && mods.has('Alt');
-  if (onlyAlt) {
-    const index = FUNCTION_KEYS.indexOf(key as typeof FUNCTION_KEYS[number]);
-    return index >= 6 && index <= 11;                                        // F7…F12
-  }
-  if (onlyCtrlAlt) return key.length === 1 && /[a-z0-9]/i.test(key);
-  return false;
+  const hasNonShiftMod = mods.has('Alt') || mods.has('Ctrl') || mods.has('Meta');
+  if (!hasNonShiftMod) return false;                                        // never steal Shift+A typing
+
+  const isFunctionKey = FUNCTION_KEYS.includes(key as typeof FUNCTION_KEYS[number]);
+  const isAlnum = key.length === 1 && /^[A-Z0-9]$/.test(key);
+  if (!isFunctionKey && !isAlnum) return false;
+
+  const canonical = `${[...SHORTCUT_MODIFIERS.filter(mod => mods.has(mod)), key].join('+')}`;
+  if (RESERVED_PROFILE_CHORDS.has(canonical)) return false;
+
+  // Single-Ctrl + letter/digit belongs to browser/editor chords (Ctrl+1..9, Ctrl+C/P/W/Z...)
+  const onlyCtrl = mods.size === 1 && mods.has('Ctrl');
+  if (onlyCtrl && !isFunctionKey) return false;
+
+  return true;
 }
 
 /** Normalises whatever a file or a recorder produced into the canonical form, or `''` when unusable. */

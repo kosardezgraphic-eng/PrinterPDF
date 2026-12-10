@@ -104,6 +104,9 @@ const api: PrintStudioElectronAPI = {
   listSystemFonts: (forceRefresh?: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_LIST_FONTS, forceRefresh),
 
+  readSystemFontBytes: (family: string, bold?: boolean, italic?: boolean) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SYSTEM_READ_FONT_BYTES, family, bold, italic),
+
   clearCache: () => ipcRenderer.invoke(IPC_CHANNELS.CACHE_CLEAR),
 
   reportTaskProgress: (payload: { active: boolean; percent: number; mode?: 'normal' | 'error' | 'paused' }) =>

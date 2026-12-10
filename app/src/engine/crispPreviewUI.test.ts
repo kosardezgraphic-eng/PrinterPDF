@@ -11,10 +11,11 @@ import React,{act,useRef} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {CrispPageCanvas,useCrispPageFrame} from '../components/CrispPageCanvas';
+import {adaptiveRasterTargetSide,crispContentCssSize} from '../components/PageContentImage';
 import {VectorPreviewRenderer,type VectorFrame,type VectorRenderQuery} from '../engine/vectorPreview';
 import {__setVectorRendererForTests,configureVectorPreview,supportsCrispPreview} from '../engine/vectorPreviewBridge';
 import {DEFAULT_EFFECTS,DEFAULT_LAYOUT,DEFAULT_SETTINGS,useAppStore} from '../store/useAppStore';
-import type {PageItem} from '@shared/models';
+import type {PageItem,PageRotation} from '@shared/models';
 
 const page:PageItem={id:'p1',documentId:'doc-1',documentName:'plate.pdf',sourcePageNumber:3,widthMm:210,heightMm:297,
   rotation:0,selectedForPrint:true,isHighlighted:false,isBlankPage:false,colorProfile:'color',inkCoveragePercent:2,
@@ -24,9 +25,10 @@ let root:Root,host:HTMLDivElement,drawImage:ReturnType<typeof vi.fn>,paints:numb
 const bytes=new Uint8Array([1,2,3]);
 
 /** A cell that asks for one page at one size and paints whatever comes back. */
-function Probe({enabled=true}:{enabled?:boolean}) {
+function Probe({enabled=true,rotation=0,cropLeftMm=0}:{enabled?:boolean;rotation?:PageRotation;cropLeftMm?:number}) {
   const ref=useRef<HTMLDivElement|null>(null);
-  const {frame}=useCrispPageFrame({page,enabled,width:420,height:600,hostRef:ref});
+  const cropBox=cropLeftMm>0?{top:0,right:0,bottom:0,left:cropLeftMm}:undefined;
+  const {frame}=useCrispPageFrame({page,enabled,width:420,height:600,hostRef:ref,rotation,cropBoxOverride:cropBox});
   return React.createElement('div',{ref,'data-host':true,style:{width:420,height:600,position:'relative'}},
     enabled?React.createElement(CrispPageCanvas,{page,effects:DEFAULT_EFFECTS,width:420,height:600,style:{},frame,className:'crisp'}):null);
 }
@@ -154,5 +156,19 @@ describe('the crisp layer in a sheet cell',()=>{
 
     await act(async()=>{tracked.clear();});
     expect(tracked.cachedCount).toBe(0);
+  });
+
+  it('requests full uncropped and unrotated dimensions for cropped or 90-degree rotated PDFs',async()=>{
+    const {renderer,transport}=fakeRenderer({source:{} as unknown as CanvasImageSource,width:96,height:96});
+    __setVectorRendererForTests(renderer);
+    // Rotated 90° CW: unrotated left 50% crop rotates to top 50%, so uncropped unrotated box is 1200×420 -> snapped to 1248×480
+    expect(crispContentCssSize(page,420,600,90,{top:0,right:0,bottom:0,left:105})).toEqual({width:1200,height:420});
+    expect(adaptiveRasterTargetSide(1400,2000,1.5)).toBe(2600);
+    expect(adaptiveRasterTargetSide(200,300,1)).toBe(960);
+
+    await act(async()=>{root.render(React.createElement(Probe,{rotation:90,cropLeftMm:105}));await flush();});
+    const query=transport.render.mock.calls[0][0];
+    expect(query.width).toBe(1248);
+    expect(query.height).toBe(480);
   });
 });

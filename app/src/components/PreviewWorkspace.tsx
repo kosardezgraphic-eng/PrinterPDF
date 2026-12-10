@@ -58,7 +58,7 @@ import {
   type AlignDirection,
   type AlignReferenceMode,
 } from '../engine/alignEngine';
-import { fitPageZoom, fitWidthZoom, isAtWheelEdge, PREVIEW_PX_PER_MM, wheelSheetStep } from '../engine/viewNavigation';
+import { computeAnchoredZoomScroll, fitPageZoom, fitWidthZoom, isAtWheelEdge, PREVIEW_PX_PER_MM, wheelSheetStep } from '../engine/viewNavigation';
 import {
   formatPageNumberLabel,
   resolveTextMacros,
@@ -200,6 +200,23 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
   const suppressNavigationScroll = useRef(false);
   const scrollSuppressionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const returnSheetIndex = useRef(0);
+  const pendingZoomAnchorRef = useRef<{
+    sheetIndex: number;
+    fx: number;
+    fy: number;
+    vx: number;
+    vy: number;
+    prevScrollLeft: number;
+    prevScrollTop: number;
+    prevZoom: number;
+    hasSheetRect: boolean;
+  } | null>(null);
+  const prevZoomRef = useRef(zoomPercent);
+  const skipNextZoomAnchorRef = useRef(false);
+  const lastViewportLayoutRef = useRef<{
+    zoomPercent: number;
+    sheets: Array<{ sheetIndex: number; leftInContent: number; topInContent: number; width: number; height: number }>;
+  }>({ zoomPercent, sheets: [] });
   const [spaceDown, setSpaceDown] = useState(false);
   const [draftLayout, setDraftLayout] = useState<LayoutSettings | null>(null);
   const [activeBandDrag, setActiveBandDrag] = useState<
@@ -466,7 +483,37 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
       suppressNavigationScroll.current = false;
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
-        if (event.deltaY !== 0) setZoomPercent(useAppStore.getState().zoomPercent + (event.deltaY < 0 ? 10 : -10));
+        if (event.deltaY !== 0) {
+          const currentZoom = useAppStore.getState().zoomPercent;
+          const nextZoom = Math.max(5, Math.min(400, Math.round(currentZoom + (event.deltaY < 0 ? 10 : -10))));
+          if (nextZoom !== currentZoom) {
+            const viewRect = viewport.getBoundingClientRect();
+            const hasViewRect = viewRect.width > 0 && viewRect.height > 0;
+            const vx = hasViewRect ? event.clientX - viewRect.left : viewport.clientWidth / 2;
+            const vy = hasViewRect ? event.clientY - viewRect.top : viewport.clientHeight / 2;
+            const targetEl = event.target instanceof Element ? event.target : null;
+            let sheetEl = targetEl?.closest<HTMLElement>('[data-sheet-canvas-index]') ?? null;
+            if (!sheetEl) {
+              sheetEl =
+                viewport.querySelector<HTMLElement>(`[data-sheet-canvas-index="${safeSheetIdx}"]`) ??
+                viewport.querySelector<HTMLElement>('[data-sheet-canvas-index]');
+            }
+            const sheetRect = sheetEl?.getBoundingClientRect();
+            const hasSheetRect = Boolean(sheetRect && sheetRect.width > 0 && sheetRect.height > 0 && hasViewRect);
+            pendingZoomAnchorRef.current = {
+              sheetIndex: Number(sheetEl?.dataset.sheetCanvasIndex ?? safeSheetIdx),
+              fx: hasSheetRect && sheetRect ? (event.clientX - sheetRect.left) / sheetRect.width : 0.5,
+              fy: hasSheetRect && sheetRect ? (event.clientY - sheetRect.top) / sheetRect.height : 0.5,
+              vx,
+              vy,
+              prevScrollLeft: viewport.scrollLeft,
+              prevScrollTop: viewport.scrollTop,
+              prevZoom: currentZoom,
+              hasSheetRect,
+            };
+            setZoomPercent(nextZoom);
+          }
+        }
       } else if ((viewMode === 'single' || viewMode === 'double') && sheets.length && !event.shiftKey && !event.altKey &&
         Math.abs(event.deltaY) > Math.abs(event.deltaX) && isAtWheelEdge(event.deltaY,viewport.scrollTop,viewport.scrollHeight,viewport.clientHeight)) {
         const direction = event.deltaY > 0 ? 1 : -1;
@@ -524,6 +571,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     const viewport = viewportRef.current;
     const sheet = sheets[safeSheetIdx];
     if (!viewport || !sheet || viewport.clientWidth <= 0 || viewport.clientHeight <= 0) return;
+    skipNextZoomAnchorRef.current = true;
     setZoomPercent(
       fitPageZoom(viewport.clientWidth, viewport.clientHeight, sheet.widthMm, sheet.heightMm, showRulers),
       'manual'
@@ -543,6 +591,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
       isDoubleSideBySide ? 2 : 1
     );
     if (useAppStore.getState().zoomPercent !== nextZoom) {
+      skipNextZoomAnchorRef.current = true;
       setZoomPercent(nextZoom, 'fit-width');
     }
   }, [sheets, safeSheetIdx, viewMode, visibleSheets.length, showRulers, setZoomPercent]);
@@ -551,6 +600,98 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     if (zoomMode !== 'fit-width' || sheets.length === 0) return;
     applyFitWidth();
   }, [zoomMode, sheets.length, applyFitWidth]);
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const prevZoom = prevZoomRef.current;
+    prevZoomRef.current = zoomPercent;
+    const pendingAnchor = pendingZoomAnchorRef.current;
+    pendingZoomAnchorRef.current = null;
+    const skipAnchor = skipNextZoomAnchorRef.current;
+    skipNextZoomAnchorRef.current = false;
+
+    if (viewport && prevZoom !== zoomPercent && !skipAnchor && zoomMode !== 'fit-width') {
+      suppressNavigationScroll.current = true;
+      if (scrollSuppressionTimer.current) clearTimeout(scrollSuppressionTimer.current);
+      scrollSuppressionTimer.current = setTimeout(() => { suppressNavigationScroll.current = false; }, 180);
+
+      const viewRect = viewport.getBoundingClientRect();
+      const hasViewRect = viewRect.width > 0 && viewRect.height > 0;
+
+      let anchor = pendingAnchor;
+      if (!anchor) {
+        const vx = viewport.clientWidth / 2;
+        const vy = viewport.clientHeight / 2;
+        const prevSnapshot = lastViewportLayoutRef.current;
+        const prevSheet =
+          prevSnapshot.sheets.find(item => item.sheetIndex === safeSheetIdx) ??
+          prevSnapshot.sheets[0];
+        const hasSheetRect = Boolean(hasViewRect && prevSheet && prevSheet.width > 0 && prevSheet.height > 0);
+        anchor = {
+          sheetIndex: prevSheet?.sheetIndex ?? safeSheetIdx,
+          fx: hasSheetRect && prevSheet
+            ? (viewport.scrollLeft + vx - prevSheet.leftInContent) / prevSheet.width
+            : 0.5,
+          fy: hasSheetRect && prevSheet
+            ? (viewport.scrollTop + vy - prevSheet.topInContent) / prevSheet.height
+            : 0.5,
+          vx,
+          vy,
+          prevScrollLeft: viewport.scrollLeft,
+          prevScrollTop: viewport.scrollTop,
+          prevZoom,
+          hasSheetRect,
+        };
+      }
+
+      const sheetEl =
+        viewport.querySelector<HTMLElement>(`[data-sheet-canvas-index="${anchor.sheetIndex}"]`) ??
+        viewport.querySelector<HTMLElement>('[data-sheet-canvas-index]');
+      const newSheetRect = sheetEl?.getBoundingClientRect();
+      if (hasViewRect && anchor.hasSheetRect && newSheetRect && newSheetRect.width > 0 && newSheetRect.height > 0) {
+        const newAnchorClientX = newSheetRect.left + anchor.fx * newSheetRect.width;
+        const newAnchorClientY = newSheetRect.top + anchor.fy * newSheetRect.height;
+        const desiredClientX = viewRect.left + anchor.vx;
+        const desiredClientY = viewRect.top + anchor.vy;
+        const maxLeft = Math.max(0, viewport.scrollWidth - viewport.clientWidth);
+        const maxTop = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+        viewport.scrollLeft = Math.max(0, Math.min(maxLeft, viewport.scrollLeft + (newAnchorClientX - desiredClientX)));
+        viewport.scrollTop = Math.max(0, Math.min(maxTop, viewport.scrollTop + (newAnchorClientY - desiredClientY)));
+      } else {
+        const hasScrollRange = viewport.scrollWidth > viewport.clientWidth || viewport.scrollHeight > viewport.clientHeight;
+        const nextScroll = computeAnchoredZoomScroll({
+          scrollLeft: anchor.prevScrollLeft,
+          scrollTop: anchor.prevScrollTop,
+          anchorViewportX: anchor.vx,
+          anchorViewportY: anchor.vy,
+          prevZoom,
+          nextZoom: zoomPercent,
+          maxScrollLeft: hasScrollRange ? viewport.scrollWidth - viewport.clientWidth : undefined,
+          maxScrollTop: hasScrollRange ? viewport.scrollHeight - viewport.clientHeight : undefined,
+        });
+        viewport.scrollLeft = nextScroll.scrollLeft;
+        viewport.scrollTop = nextScroll.scrollTop;
+      }
+    }
+
+    if (viewport) {
+      const viewRect = viewport.getBoundingClientRect();
+      const recordedSheets: Array<{ sheetIndex: number; leftInContent: number; topInContent: number; width: number; height: number }> = [];
+      viewport.querySelectorAll<HTMLElement>('[data-sheet-canvas-index]').forEach(el => {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0 && viewRect.width > 0 && viewRect.height > 0) {
+          recordedSheets.push({
+            sheetIndex: Number(el.dataset.sheetCanvasIndex ?? 0),
+            leftInContent: rect.left - viewRect.left + viewport.scrollLeft,
+            topInContent: rect.top - viewRect.top + viewport.scrollTop,
+            width: rect.width,
+            height: rect.height,
+          });
+        }
+      });
+      lastViewportLayoutRef.current = { zoomPercent, sheets: recordedSheets };
+    }
+  }, [zoomPercent, zoomMode, safeSheetIdx, sheets.length, viewMode, showRulers]);
 
   useEffect(() => {
     if (zoomMode !== 'fit-width' || sheets.length === 0) return;
@@ -798,7 +939,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 width: widthPx,
                 height: heightPx,
               }}
-              className="relative overflow-hidden rounded-sm bg-white shadow-[0_12px_36px_rgba(15,23,42,0.18)] ring-1 ring-slate-300/90 transition-all duration-150 dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)] dark:ring-slate-700"
+              className="relative overflow-hidden rounded-sm bg-white shadow-[0_12px_36px_rgba(15,23,42,0.18)] ring-1 ring-slate-300/90 transition-shadow duration-150 dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)] dark:ring-slate-700"
             >
               <SmartGuideProvider
                 sheet={sheetSide}

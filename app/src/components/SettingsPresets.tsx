@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { BookmarkCheck, Check, KeyRound, Layers, Pencil, RotateCcw, Save, Trash2, ChevronDown, X } from 'lucide-react';
 import { useAppStore, type SettingsPresetEditError } from '../store/useAppStore';
 import { buildSheetPresetRows, type SheetPresetRow } from '../engine/sheetPresets';
-import { formatShortcut } from '@shared/models';
+import { formatShortcut, isAssignableShortcut, SHEET_DEFAULT_PRESET_SHORTCUT } from '@shared/models';
 
 /**
  * Sheet profiles: a stored page setup, and the reset that undoes it.
@@ -26,7 +26,7 @@ const errorHint: Record<SettingsPresetEditError, [string, string]> = {
   'empty-name': ['نام نمی‌تواند خالی باشد', 'The name cannot be empty'],
   'duplicate-name': ['این نام قبلاً استفاده شده است', 'That name is already taken'],
   builtin: ['پروفایل پیش‌فرض قابل ویرایش یا حذف نیست', 'The defaults entry cannot be edited or deleted'],
-  'bad-shortcut': ['ترکیب مجاز نیست: Alt+F7 تا Alt+F12 یا Ctrl+Alt با یک حرف/رقم', 'Not an allowed chord: use Alt+F7–Alt+F12, or Ctrl+Alt plus one letter or digit'],
+  'bad-shortcut': ['ترکیب مجاز نیست: از Alt+F1..F12 یا ترکیب‌های Alt / Ctrl+Alt / Ctrl+Shift با حرف یا عدد استفاده کنید', 'Not an allowed chord: use Alt+F1–F12 or modifier combos (Alt, Ctrl+Alt, Ctrl+Shift) with a letter/digit'],
   'reserved-shortcut': ['این کلید برای پیش‌فرض رزرو شده است', 'That chord belongs to the defaults entry'],
   'duplicate-shortcut': ['این کلید به پروفایل دیگری اختصاص دارد', 'Another profile already uses that chord'],
 };
@@ -111,7 +111,7 @@ export function ShortcutRecorder({ presetId, shortcut, isFa, onNotice }: {
         </button>
       )}
       <span className="text-[9px] leading-3 text-slate-500">
-        {isFa ? 'Alt+F7 تا Alt+F12 یا Ctrl+Alt + حرف/رقم' : 'Alt+F7–Alt+F12, or Ctrl+Alt + a letter or digit'}
+        {isFa ? 'Alt+F1..F12 یا ترکیب Alt / Ctrl+Alt / Ctrl+Shift' : 'Alt+F1–F12 or modifier combos (Ctrl+Alt / Alt+Shift)'}
       </span>
     </span>
   );
@@ -238,13 +238,44 @@ export function SettingsPresetPanel() {
   const saveSettingsPreset = useAppStore(state => state.saveSettingsPreset);
   const editingId = useAppStore(state => state.editingPresetId);
   const beginEditPreset = useAppStore(state => state.beginEditPreset);
+  const beginShortcutRecording = useAppStore(state => state.beginShortcutRecording);
+  const shortcutRecordingFor = useAppStore(state => state.shortcutRecordingFor);
   const [name, setName] = useState('');
+  const [newShortcut, setNewShortcut] = useState('');
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [notice, setNotice] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const isFa = language === 'fa';
   const rows = buildSheetPresetRows(presets, isFa);
+  const NEW_PRESET_RECORDER_ID = '__new_preset__';
+  const recordingNew = shortcutRecordingFor === NEW_PRESET_RECORDER_ID;
+
+  useEffect(() => {
+    if (!recordingNew) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      beginShortcutRecording(null);
+      if (event.key === 'Escape') return;
+      const chord = formatShortcut(event);
+      if (!chord) {
+        setNotice(isFa ? errorHint['bad-shortcut'][0] : errorHint['bad-shortcut'][1]);
+        return;
+      }
+      if (chord === SHEET_DEFAULT_PRESET_SHORTCUT) {
+        setNotice(isFa ? errorHint['reserved-shortcut'][0] : errorHint['reserved-shortcut'][1]);
+        return;
+      }
+      if (!isAssignableShortcut(chord)) {
+        setNotice(isFa ? errorHint['bad-shortcut'][0] : errorHint['bad-shortcut'][1]);
+        return;
+      }
+      setNewShortcut(chord);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [recordingNew, beginShortcutRecording, isFa]);
 
   useEffect(() => {
     if (!notice) return;
@@ -448,15 +479,55 @@ export function SettingsPresetPanel() {
           onKeyDown={(event) => {
             if (event.key !== 'Enter') return;
             event.preventDefault();
-            if (saveSettingsPreset(name)) setName('');
+            if (saveSettingsPreset(name, newShortcut || undefined)) {
+              setName('');
+              setNewShortcut('');
+            }
           }}
           placeholder={isFa ? 'نام پروفایل جدید، مثلاً «A4 دورو سیاه‌وسفید»' : 'New profile name, e.g. "A4 duplex B&W"'}
           className="min-w-0 flex-1 basis-48 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-[11px] text-slate-900 placeholder:text-slate-400 dark:border-slate-700 dark:bg-slate-800 dark:text-white dark:placeholder:text-slate-500"
         />
+        <span className="inline-flex items-center gap-1">
+          <button
+            type="button"
+            data-preset-new-shortcut
+            aria-pressed={recordingNew}
+            onClick={() => beginShortcutRecording(recordingNew ? null : NEW_PRESET_RECORDER_ID)}
+            title={isFa
+              ? 'ثبت کلید میانبر برای پروفایل جدید (مثلاً Alt+F1)'
+              : 'Assign a keyboard shortcut for this new profile (e.g. Alt+F1)'}
+            className={`flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-[10px] font-bold cursor-pointer ${
+              recordingNew
+                ? 'border-amber-400 bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-100'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+            }`}
+          >
+            <KeyRound className="h-3 w-3 shrink-0 text-amber-500 dark:text-amber-300" aria-hidden="true" />
+            {recordingNew
+              ? (isFa ? 'کلید را بزنید…' : 'Press a key…')
+              : (newShortcut ? newShortcut : (isFa ? 'میانبر (اختیاری)' : 'Shortcut (opt.)'))}
+          </button>
+          {newShortcut && (
+            <button
+              type="button"
+              data-preset-new-shortcut-clear
+              aria-label={isFa ? 'پاک کردن میانبر' : 'Clear shortcut'}
+              onClick={() => setNewShortcut('')}
+              className="rounded-lg border border-slate-300 p-1 text-slate-500 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </span>
         <button
           type="button"
           data-preset-save
-          onClick={() => { if (saveSettingsPreset(name)) setName(''); }}
+          onClick={() => {
+            if (saveSettingsPreset(name, newShortcut || undefined)) {
+              setName('');
+              setNewShortcut('');
+            }
+          }}
           className="rounded-xl bg-violet-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-violet-500 cursor-pointer"
         >
           {isFa ? 'ثبت چیدمان فعلی' : 'Save current sheet setup'}
