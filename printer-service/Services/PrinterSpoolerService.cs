@@ -1965,6 +1965,11 @@ public sealed class PrinterSpoolerService
         if (imagePaths.Count == 0)
             throw new InvalidOperationException("No rendered sheet images were supplied for printing.");
 
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
+        {
+            return SubmitFixedDocumentOnSta(request, imagePaths);
+        }
+
         SpoolerJobDto? jobResult = null;
         Exception? captured = null;
 

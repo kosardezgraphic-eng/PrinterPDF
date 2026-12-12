@@ -730,6 +730,267 @@ export interface SpoolerJobInfo {
   submittedAt: string;
 }
 
+export type PrinterIssueSeverity = 'error' | 'warning' | 'info';
+
+export type PrinterTroubleshootFixAction =
+  | 'restart-sidecar'
+  | 'resume-printer'
+  | 'resume-jobs'
+  | 'purge-queue'
+  | 'open-preferences';
+
+export interface PrinterDiagnosticIssue {
+  code:
+    | 'PRINTER_NOT_FOUND'
+    | 'SPOOLER_STOPPED'
+    | 'PRINTER_OFFLINE'
+    | 'PRINTER_PAUSED'
+    | 'PRINTER_ERROR'
+    | 'PAPER_OUT'
+    | 'PAPER_JAM'
+    | 'DOOR_OPEN'
+    | 'LOW_TONER'
+    | 'NETWORK_UNREACHABLE'
+    | 'QUEUE_STUCK_JOBS'
+    | 'SIDECAR_DOWN';
+  severity: PrinterIssueSeverity;
+  titleFa: string;
+  titleEn: string;
+  detailFa: string;
+  detailEn: string;
+  fixAction?: PrinterTroubleshootFixAction;
+  fixLabelFa?: string;
+  fixLabelEn?: string;
+}
+
+export interface PrinterDiagnosticsResult {
+  printerName: string;
+  exists: boolean;
+  isVirtual: boolean;
+  isNetwork: boolean;
+  isActive: boolean;
+  isOnline: boolean;
+  isReady: boolean;
+  status: PrinterStatus;
+  spoolerRunning: boolean;
+  sidecarRunning: boolean;
+  portName?: string;
+  driverName?: string;
+  networkReachable?: boolean | null;
+  jobsInQueue: number;
+  errorJobsCount: number;
+  pausedJobsCount: number;
+  issues: PrinterDiagnosticIssue[];
+  summaryFa: string;
+  summaryEn: string;
+  checkedAt: string;
+  checkDurationMs?: number;
+}
+
+export function buildPrinterDiagnosticsResult(input: {
+  printerName: string;
+  exists: boolean;
+  isVirtual?: boolean;
+  isNetwork?: boolean;
+  status: PrinterStatus;
+  spoolerRunning: boolean;
+  sidecarRunning: boolean;
+  portName?: string;
+  driverName?: string;
+  networkReachable?: boolean | null;
+  jobsInQueue?: number;
+  errorJobsCount?: number;
+  pausedJobsCount?: number;
+  checkDurationMs?: number;
+}): PrinterDiagnosticsResult {
+  const issues: PrinterDiagnosticIssue[] = [];
+  const jobsInQueue = Math.max(0, input.jobsInQueue ?? 0);
+  const errorJobsCount = Math.max(0, input.errorJobsCount ?? 0);
+  const pausedJobsCount = Math.max(0, input.pausedJobsCount ?? 0);
+  const isVirtual = Boolean(input.isVirtual);
+  const isNetwork = Boolean(input.isNetwork);
+
+  if (!input.spoolerRunning) {
+    issues.push({
+      code: 'SPOOLER_STOPPED',
+      severity: 'error',
+      titleFa: 'سرویس Print Spooler ویندوز متوقف است',
+      titleEn: 'Windows Print Spooler service is stopped',
+      detailFa: 'برای ارسال کار چاپ، سرویس Spooler ویندوز باید در حال اجرا باشد. در Services ویندوز سرویس Print Spooler را Start کنید.',
+      detailEn: 'The Windows Print Spooler service is not running. Start "Print Spooler" in Windows Services.',
+    });
+  }
+
+  if (!input.exists) {
+    issues.push({
+      code: 'PRINTER_NOT_FOUND',
+      severity: 'error',
+      titleFa: `پرینتر «${input.printerName}» در سیستم یافت نشد`,
+      titleEn: `Printer "${input.printerName}" was not found`,
+      detailFa: 'پرینتر ممکن است حذف، تغییر نام یافته یا دسترسی آن قطع شده باشد. لیست پرینترها را بروزرسانی کنید.',
+      detailEn: 'This queue is missing from Windows printers. Refresh the printer list or reconnect the device.',
+    });
+  } else {
+    if (input.status === 'Offline') {
+      issues.push({
+        code: 'PRINTER_OFFLINE',
+        severity: 'error',
+        titleFa: 'پرینتر آفلاین (Offline) یا خاموش است',
+        titleEn: 'Printer is Offline or powered off',
+        detailFa: 'اتصال کابل USB یا شبکه LAN/Wi-Fi، روشن بودن دستگاه و تیک «Use Printer Offline» در صف ویندوز را بررسی کنید.',
+        detailEn: 'Verify power, USB/network cable connection, and ensure "Use Printer Offline" is unchecked in Windows.',
+        fixAction: 'resume-printer',
+        fixLabelFa: 'تلاش برای آنلاین کردن صف',
+        fixLabelEn: 'Attempt Resume Queue',
+      });
+    } else if (input.status === 'Paused') {
+      issues.push({
+        code: 'PRINTER_PAUSED',
+        severity: 'error',
+        titleFa: 'صف پرینتر متوقف (Paused) است',
+        titleEn: 'Printer queue is Paused',
+        detailFa: 'پرینتر در حالت مکث قرار دارد و کارهای جدید چاپ نمی‌شوند.',
+        detailEn: 'The printer queue is paused and holding outgoing jobs.',
+        fixAction: 'resume-printer',
+        fixLabelFa: 'ادامه و آزادسازی پرینتر',
+        fixLabelEn: 'Resume Printer',
+      });
+    } else if (input.status === 'PaperJam') {
+      issues.push({
+        code: 'PAPER_JAM',
+        severity: 'error',
+        titleFa: 'کاغذ در پرینتر گیر کرده است (Paper Jam)',
+        titleEn: 'Paper jam detected',
+        detailFa: 'مسیر کاغذ و درب دستگاه را باز کرده، کاغذ گیرکرده را خارج کنید و سپس چاپ را ازسر بگیرید.',
+        detailEn: 'Clear the jammed paper from the feeder/fuser path and close all covers.',
+      });
+    } else if (input.status === 'OutOfPaper') {
+      issues.push({
+        code: 'PAPER_OUT',
+        severity: 'error',
+        titleFa: 'سینی کاغذ پرینتر خالی است',
+        titleEn: 'Printer is out of paper',
+        detailFa: 'در سینی انتخاب‌شده کاغذ قرار دهید و آماده بودن سینی را تأیید کنید.',
+        detailEn: 'Load paper into the selected tray so the printer becomes ready.',
+      });
+    } else if (input.status === 'DoorOpen') {
+      issues.push({
+        code: 'DOOR_OPEN',
+        severity: 'error',
+        titleFa: 'درب یا کاور پرینتر باز است',
+        titleEn: 'Printer door or cover is open',
+        detailFa: 'تمام درب‌های جلو و عقب پرینتر و کارتریج را کامل ببندید.',
+        detailEn: 'Close all covers and toner doors firmly.',
+      });
+    } else if (input.status === 'Error') {
+      issues.push({
+        code: 'PRINTER_ERROR',
+        severity: 'error',
+        titleFa: 'پرینتر وضعیت خطا (Error) گزارش کرده است',
+        titleEn: 'Printer reported a hardware or driver error',
+        detailFa: 'صفحه نمایشگر پرینتر، اتصال کابل و وضعیت درایور ویندوز را بررسی کنید.',
+        detailEn: 'Check the printer panel for alerts and verify the Windows driver queue.',
+        fixAction: 'open-preferences',
+        fixLabelFa: 'باز کردن تنظیمات درایور',
+        fixLabelEn: 'Driver Preferences',
+      });
+    } else if (input.status === 'LowToner') {
+      issues.push({
+        code: 'LOW_TONER',
+        severity: 'warning',
+        titleFa: 'تونر یا جوهر پرینتر رو به اتمام است',
+        titleEn: 'Low toner or ink warning',
+        detailFa: 'چاپ همچنان ممکن است اما ممکن است کیفیت کاهش یابد.',
+        detailEn: 'Device reported low toner/ink; printing can continue.',
+      });
+    }
+
+    if (isNetwork && input.networkReachable === false) {
+      issues.push({
+        code: 'NETWORK_UNREACHABLE',
+        severity: 'error',
+        titleFa: `ارتباط شبکه با پرینتر (${input.portName || 'IP'}) برقرار نیست`,
+        titleEn: `Printer network port (${input.portName || 'IP'}) is unreachable`,
+        detailFa: 'پرینتر به پورت شبکه پاسخ نمی‌دهد. روشن بودن دستگاه، کابل شبکه یا IP جدید پرینتر را بررسی کنید.',
+        detailEn: 'TCP reachability check to the printer port timed out. Verify printer power and IP/LAN connection.',
+      });
+    }
+
+    if (errorJobsCount > 0 || pausedJobsCount > 0) {
+      issues.push({
+        code: 'QUEUE_STUCK_JOBS',
+        severity: 'warning',
+        titleFa: `${errorJobsCount + pausedJobsCount} سند معلق یا خطادار در صف چاپ وجود دارد`,
+        titleEn: `${errorJobsCount + pausedJobsCount} stuck or errored job(s) in queue`,
+        detailFa: 'اسناد قدیمی خطادار ممکن است جلوی چاپ کارهای جدید را بگیرند.',
+        detailEn: 'Stuck jobs in the Windows queue can block subsequent jobs from printing.',
+        fixAction: pausedJobsCount > 0 ? 'resume-jobs' : 'purge-queue',
+        fixLabelFa: pausedJobsCount > 0 ? 'ازسرگیری کارهای صف' : 'پاک‌سازی صف خطادار',
+        fixLabelEn: pausedJobsCount > 0 ? 'Resume Queued Jobs' : 'Purge Stuck Queue',
+      });
+    }
+  }
+
+  if (!isVirtual && !input.sidecarRunning) {
+    issues.push({
+      code: 'SIDECAR_DOWN',
+      severity: 'info',
+      titleFa: 'سرویس جانبی سریع چاپ (Sidecar) غیرفعال است — مسیر GDI فعال است',
+      titleEn: 'Fast print sidecar is inactive (GDI fallback active)',
+      detailFa: 'چاپ از مسیر جایگزین GDI انجام می‌شود. برای سرعت بیشتر می‌توانید سرویس چاپ را مجدداً راه‌اندازی کنید.',
+      detailEn: 'Direct Windows GDI fallback is available. You can restart the native print sidecar for fastest spooling.',
+      fixAction: 'restart-sidecar',
+      fixLabelFa: 'راه‌اندازی مجدد سرویس چاپ',
+      fixLabelEn: 'Restart Print Sidecar',
+    });
+  }
+
+  const hasBlockingIssue = issues.some((i) => i.severity === 'error');
+  const isOnline =
+    input.exists &&
+    input.status !== 'Offline' &&
+    !(isNetwork && input.networkReachable === false);
+  const isActive = input.spoolerRunning && input.exists && isOnline;
+  const isReady = isActive && !hasBlockingIssue;
+
+  const firstBlocking = issues.find((i) => i.severity === 'error');
+  const firstWarning = issues.find((i) => i.severity === 'warning');
+  const summaryFa = isReady
+    ? firstWarning
+      ? `پرینتر فعال است (${firstWarning.titleFa})`
+      : 'پرینتر فعال و آماده چاپ است'
+    : firstBlocking?.titleFa || 'پرینتر آماده چاپ نیست';
+  const summaryEn = isReady
+    ? firstWarning
+      ? `Printer active (${firstWarning.titleEn})`
+      : 'Printer is active and ready'
+    : firstBlocking?.titleEn || 'Printer is not ready';
+
+  return {
+    printerName: input.printerName,
+    exists: input.exists,
+    isVirtual,
+    isNetwork,
+    isActive,
+    isOnline,
+    isReady,
+    status: input.status,
+    spoolerRunning: input.spoolerRunning,
+    sidecarRunning: input.sidecarRunning,
+    portName: input.portName,
+    driverName: input.driverName,
+    networkReachable: input.networkReachable ?? null,
+    jobsInQueue,
+    errorJobsCount,
+    pausedJobsCount,
+    issues,
+    summaryFa,
+    summaryEn,
+    checkedAt: new Date().toISOString(),
+    checkDurationMs: input.checkDurationMs,
+  };
+}
+
 /**
  * G) Print Dialog & Execution Request (G1 - G2)
  */

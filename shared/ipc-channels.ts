@@ -11,10 +11,12 @@ import type {
   LithoPlateSizePreset,
   LithoWriteFileEntry,
   LithoWriteFilesResult,
+  PrinterDiagnosticsResult,
   PrinterInfo,
   PrinterMarginRequest,
   PrinterMarginResult,
   PrinterProfileSettings,
+  PrinterTroubleshootFixAction,
   PrintJobRequest,
   PspProjectFile,
   SettingsPreset,
@@ -49,6 +51,7 @@ export const IPC_CHANNELS = {
   PRINTER_SET_DEFAULT: 'printer:set-default',
   /** Opens the native Windows driver preferences dialog for a queue. */
   PRINTER_OPEN_PREFERENCES: 'printer:open-preferences',
+  PRINTER_DIAGNOSE: 'printer:diagnose',
   PRINTER_PRINT_JOB: 'printer:print-job',
   PRINTER_SILENT_PRINT: 'printer:silent-print',
 
@@ -140,6 +143,11 @@ export interface PrintStudioElectronAPI {
   setDefaultPrinter(printerName: string): Promise<boolean>;
   /** Opens the native Windows driver preferences and returns refreshed printer profiles. */
   openPrinterPreferences(printerName: string): Promise<PrinterInfo[]>;
+  /** Fast pre-flight readiness check & troubleshooting diagnosis (with optional safe auto-fix). */
+  diagnosePrinter?: (
+    printerName: string,
+    autoFixAction?: PrinterTroubleshootFixAction
+  ) => Promise<PrinterDiagnosticsResult>;
   submitPrintJob(
     request: PrintJobRequest,
     pdfBytes?: Uint8Array,

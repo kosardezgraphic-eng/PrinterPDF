@@ -13,6 +13,62 @@ export const ACCEPTED_IMAGE_INPUT_ACCEPT =
 export const ACCEPTED_DOCUMENT_INPUT_ACCEPT =
   '.pdf,image/*,.tif,.tiff,.psd,.webp,.heic,.heif,.bmp,.svg';
 
+export function findPdfHeaderOffset(bytes: Uint8Array, maxScan = 4096): number {
+  if (!bytes || bytes.length < 5) return -1;
+  const limit = Math.min(bytes.length - 5, maxScan);
+  for (let i = 0; i <= limit; i++) {
+    if (
+      bytes[i] === 0x25 && // %
+      bytes[i + 1] === 0x50 && // P
+      bytes[i + 2] === 0x44 && // D
+      bytes[i + 3] === 0x46 && // F
+      bytes[i + 4] === 0x2d // -
+    ) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+export function hasPdfSignature(bytes: Uint8Array): boolean {
+  return findPdfHeaderOffset(bytes) >= 0;
+}
+
+export function sanitizePdfBytes(bytes: Uint8Array): Uint8Array {
+  const offset = findPdfHeaderOffset(bytes);
+  if (offset > 0) {
+    return bytes.slice(offset);
+  }
+  return bytes;
+}
+
+export function normalizePdfRotation(angle: unknown): 0 | 90 | 180 | 270 {
+  const num = Number(angle);
+  if (!Number.isFinite(num)) return 0;
+  const snapped = ((Math.round(num / 90) * 90) % 360 + 360) % 360;
+  return snapped === 90 || snapped === 180 || snapped === 270 ? snapped : 0;
+}
+
+export function clampPdfPageSizePt(
+  widthPt: number,
+  heightPt: number
+): { widthPt: number; heightPt: number } {
+  const safeW = Number.isFinite(widthPt) && widthPt > 0 ? widthPt : 595.28;
+  const safeH = Number.isFinite(heightPt) && heightPt > 0 ? heightPt : 841.89;
+  const maxDimPt = 20000;
+  if (safeW > maxDimPt || safeH > maxDimPt) {
+    const scale = Math.min(maxDimPt / safeW, maxDimPt / safeH);
+    return {
+      widthPt: Math.max(1, safeW * scale),
+      heightPt: Math.max(1, safeH * scale),
+    };
+  }
+  return {
+    widthPt: Math.max(1, safeW),
+    heightPt: Math.max(1, safeH),
+  };
+}
+
 export function isSupportedImageFileNameOrType(name: string, mimeType = ''): boolean {
   const lowerType = (mimeType || '').toLowerCase();
   if (lowerType.startsWith('image/')) return true;

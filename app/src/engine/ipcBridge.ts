@@ -13,10 +13,12 @@ import type {
   LithoWriteFileEntry,
   LithoWriteFilesResult,
   PaperSizeId,
+  PrinterDiagnosticsResult,
   PrinterInfo,
   PrinterMarginRequest,
   PrinterMarginResult,
   PrinterProfileSettings,
+  PrinterTroubleshootFixAction,
   PrintJobRequest,
   PspProjectFile,
   SettingsPreset,
@@ -307,6 +309,41 @@ export const ipcBridge = {
       return api.listSpoolerJobs();
     }
     throw new Error('Purging the Windows spooler queue requires the Windows desktop app.');
+  },
+
+  async diagnosePrinter(
+    printerName: string,
+    autoFixAction?: PrinterTroubleshootFixAction
+  ): Promise<PrinterDiagnosticsResult | null> {
+    const api = electronApi();
+    if (api) {
+      if (typeof api.diagnosePrinter !== 'function') {
+        return null;
+      }
+      return api.diagnosePrinter(printerName, autoFixAction);
+    }
+
+    if (canUseHttpBridge()) {
+      try {
+        const res = await fetch('/api/windows-diagnose-printer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ printerName, autoFixAction }),
+        });
+        if (!res.ok) return null;
+        const contentType = res.headers.get('content-type') ?? '';
+        if (!contentType.includes('application/json')) return null;
+        const data = (await res.json()) as PrinterDiagnosticsResult & { supported?: boolean };
+        if (data?.supported === false) return null;
+        if (data && typeof data.printerName === 'string' && 'isReady' in data) {
+          return data;
+        }
+      } catch {
+        return null;
+      }
+    }
+
+    return null;
   },
 
   async saveAutoSaveSession(project: PspProjectFile): Promise<boolean> {

@@ -72,6 +72,7 @@ export class PrinterSidecarClient {
   private hasConnected = false;
   private lastResourcesPath: string | null = null;
   private readonly stderrTail: string[] = [];
+  private readonly xpsCrashPrinters = new Set<string>();
 
   /** The places PrinterService.exe is looked for, kept in one place for the messages. */
   private exeCandidates(resourcesPath: string): string[] {
@@ -157,6 +158,24 @@ export class PrinterSidecarClient {
     }
     this.startSidecar(this.lastResourcesPath);
     return this.isRunning;
+  }
+
+  public forceRestart(): boolean {
+    this.xpsCrashPrinters.clear();
+    if (this.blocked || !this.lastResourcesPath) return false;
+    this.stopSidecar();
+    this.startSidecar(this.lastResourcesPath);
+    return this.isRunning;
+  }
+
+  public markPrinterXpsCrashed(printerName?: string): void {
+    const clean = printerName?.trim().toLowerCase();
+    if (clean) this.xpsCrashPrinters.add(clean);
+  }
+
+  public hasPrinterXpsCrashed(printerName?: string): boolean {
+    const clean = printerName?.trim().toLowerCase();
+    return Boolean(clean && this.xpsCrashPrinters.has(clean));
   }
 
   public stopSidecar(): void {

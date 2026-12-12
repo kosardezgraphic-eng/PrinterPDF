@@ -11,10 +11,13 @@ import { listInstalledSystemFonts, readInstalledSystemFontBytes } from './system
 import { VirtualPrinterManager } from './virtualPrinter';
 import {
   applyProfileToWindowsPrinterViaPowerShell,
+  controlWindowsSpoolerJobViaPowerShell,
+  diagnoseWindowsPrinterViaPowerShell,
   enrichVirtualPrinterInfo,
   isVirtualPrinterName,
   mapElectronPrintersToPrinterInfo,
   printToWindowsPrinterViaPowerShell,
+  purgeWindowsPrinterQueueViaPowerShell,
   queryWindowsPrinterMarginsViaPowerShell,
   queryWindowsPrintersViaPowerShell,
   queryWindowsSpoolerJobsViaPowerShell,
@@ -22,6 +25,7 @@ import {
 } from './windowsPrinterFallback';
 import {
   VIRTUAL_PRINTER_DEFAULT_NAME,
+  buildPrinterDiagnosticsResult,
   type AppSettings,
   type LithoHotFolderIncomingFile,
   type LithoJobPreset,
@@ -31,6 +35,7 @@ import {
   type PrinterInfo,
   type PrinterProfileSettings,
   type PrinterMarginRequest,
+  type PrinterTroubleshootFixAction,
   type PrintJobRequest,
   type PspProjectFile,
   type SettingsPreset,
@@ -590,12 +595,74 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle(
+    IPC_CHANNELS.PRINTER_DIAGNOSE,
+    async (
+      _e,
+      payload: { printerName?: string; autoFixAction?: PrinterTroubleshootFixAction }
+    ) => {
+      const printerName = typeof payload?.printerName === 'string' ? payload.printerName.trim() : '';
+      const autoFixAction = payload?.autoFixAction;
+
+      if (autoFixAction === 'restart-sidecar' && process.platform === 'win32') {
+        sidecar.forceRestart();
+        await new Promise((res) => setTimeout(res, 250));
+      } else if (autoFixAction === 'open-preferences' && process.platform === 'win32' && printerName) {
+        await new Promise<void>((resolve) => {
+          execFile('rundll32.exe', ['printui.dll,PrintUIEntry', '/e', '/n', printerName], { windowsHide: false }, () => resolve());
+        });
+      }
+
+      if (printerName && isPrintStudioVirtualPrinter(printerName)) {
+        return buildPrinterDiagnosticsResult({
+          printerName,
+          exists: true,
+          isVirtual: true,
+          isNetwork: false,
+          status: 'Ready',
+          spoolerRunning: true,
+          sidecarRunning: sidecar.isRunning,
+          driverName: 'PrintStudio Pro Virtual PDF Printer',
+          portName: 'FILE:',
+          jobsInQueue: 0,
+        });
+      }
+
+      if (process.platform !== 'win32') {
+        const cached = lastKnownPrinters.find(
+          (p) => p.name.toLowerCase() === printerName.toLowerCase()
+        );
+        return buildPrinterDiagnosticsResult({
+          printerName,
+          exists: Boolean(cached),
+          isVirtual: cached?.isVirtual ?? false,
+          isNetwork: cached?.isNetwork ?? false,
+          status: cached?.status ?? 'Offline',
+          spoolerRunning: false,
+          sidecarRunning: sidecar.isRunning,
+          portName: cached?.portName,
+          driverName: cached?.driverName,
+          jobsInQueue: cached?.jobsInQueue ?? 0,
+        });
+      }
+
+      return diagnoseWindowsPrinterViaPowerShell(printerName, {
+        sidecarRunning: sidecar.isRunning,
+        autoFixAction:
+          autoFixAction && autoFixAction !== 'restart-sidecar' && autoFixAction !== 'open-preferences'
+            ? autoFixAction
+            : undefined,
+      });
+    }
+  );
+
+  ipcMain.handle(
     IPC_CHANNELS.PRINTER_PRINT_JOB,
     async (
       _e,
       payload: { request: PrintJobRequest; pdfBytes?: Uint8Array; pageImages?: Uint8Array[] }
     ) => {
-      if (virtualPrinterManager && isPrintStudioVirtualPrinter(payload.request?.printerName || '')) {
+      const targetPrinter = payload.request?.printerName || '';
+      if (virtualPrinterManager && isPrintStudioVirtualPrinter(targetPrinter)) {
         return virtualPrinterManager.captureInAppPrintJob(
           payload.request,
           payload.pdfBytes,
@@ -603,32 +670,49 @@ function registerIpcHandlers(): void {
         );
       }
 
-      let tempPdfPath: string | undefined;
-      const tempImagePaths: string[] = [];
       const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      if (payload.pdfBytes && payload.pdfBytes.byteLength > 0) {
-        tempPdfPath = path.join(os.tmpdir(), `printstudio-job-${stamp}.pdf`);
-        await fs.writeFile(tempPdfPath, Buffer.from(payload.pdfBytes));
-      }
-      if (Array.isArray(payload.pageImages) && payload.pageImages.length > 0) {
-        for (let i = 0; i < payload.pageImages.length; i++) {
-          const imgPath = path.join(os.tmpdir(), `printstudio-page-${stamp}-${i + 1}.png`);
-          await fs.writeFile(imgPath, Buffer.from(payload.pageImages[i]));
-          tempImagePaths.push(imgPath);
-        }
-      }
+      // Hardware/Windows spooler dispatch only renders sheet images; skip writing unused PDF bytes to %TEMP%.
+      const tempImagePaths: string[] = Array.isArray(payload.pageImages) && payload.pageImages.length > 0
+        ? await Promise.all(
+            payload.pageImages.map(async (rawImg, i) => {
+              const isJpeg =
+                rawImg.length >= 3 && rawImg[0] === 0xff && rawImg[1] === 0xd8 && rawImg[2] === 0xff;
+              const ext = isJpeg ? 'jpg' : 'png';
+              const imgPath = path.join(os.tmpdir(), `printstudio-page-${stamp}-${i + 1}.${ext}`);
+              await fs.writeFile(imgPath, Buffer.from(rawImg));
+              return imgPath;
+            })
+          )
+        : [];
+      const tempPdfPath: string | undefined =
+        tempImagePaths.length === 0 && payload.pdfBytes && payload.pdfBytes.byteLength > 0
+          ? await (async () => {
+              const p = path.join(os.tmpdir(), `printstudio-job-${stamp}.pdf`);
+              await fs.writeFile(p, Buffer.from(payload.pdfBytes!));
+              return p;
+            })()
+          : undefined;
+
       try {
-        if (payload.request?.printerName) {
-          await flushFallbackProfileSync(payload.request.printerName);
+        if (targetPrinter) {
+          await flushFallbackProfileSync(targetPrinter);
         }
-        if (!sidecar.isRunning && process.platform === 'win32') {
+        const skipCrashedXps =
+          process.platform === 'win32' &&
+          tempImagePaths.length > 0 &&
+          sidecar.hasPrinterXpsCrashed(targetPrinter);
+
+        if (!skipCrashedXps && !sidecar.isRunning && process.platform === 'win32') {
           sidecar.restartIfStopped();
         }
-        if (sidecar.isRunning) {
+        if (!skipCrashedXps && sidecar.isRunning) {
           try {
             return await sidecar.submitPrintJob(payload.request, tempPdfPath, tempImagePaths);
           } catch (sidecarError) {
             const sidecarMessage = sidecarError instanceof Error ? sidecarError.message : String(sidecarError);
+            if (/named pipe closed unexpectedly|timeout/i.test(sidecarMessage)) {
+              sidecar.markPrinterXpsCrashed(targetPrinter);
+            }
             if (!sidecar.isRunning) {
               sidecar.restartIfStopped();
             }
@@ -639,7 +723,7 @@ function registerIpcHandlers(): void {
                 const fallbackMessage =
                   fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
                 throw new Error(
-                  `${sidecarMessage} | Windows GDI fallback also failed: ${fallbackMessage}`
+                  `چاپ از مسیر مستقیم ویندوز ناموفق بود: ${fallbackMessage} (${sidecarMessage})`
                 );
               }
             }
@@ -653,7 +737,6 @@ function registerIpcHandlers(): void {
           sidecar.submitPrintJob(payload.request, tempPdfPath, tempImagePaths)
         );
       } finally {
-        // The spooler has the bytes by the time the RPC answers, so temporary job files must not stay behind.
         if (tempPdfPath) await fs.rm(tempPdfPath, { force: true }).catch(() => undefined);
         await Promise.all(
           tempImagePaths.map((p) => fs.rm(p, { force: true }).catch(() => undefined))
@@ -715,17 +798,41 @@ function registerIpcHandlers(): void {
         priority?: number;
       }
     ) => {
-      return sidecar.controlSpoolerJob(
-        payload.printerName,
-        payload.jobId,
-        payload.action,
-        payload.priority
-      );
+      try {
+        if (sidecar.isRunning) {
+          return await sidecar.controlSpoolerJob(
+            payload.printerName,
+            payload.jobId,
+            payload.action,
+            payload.priority
+          );
+        }
+      } catch {
+        // fall back to Windows PowerShell control
+      }
+      if (process.platform === 'win32') {
+        return controlWindowsSpoolerJobViaPowerShell(
+          payload.printerName,
+          payload.jobId,
+          payload.action
+        );
+      }
+      return false;
     }
   );
 
   ipcMain.handle(IPC_CHANNELS.SPOOLER_PURGE_QUEUE, async (_e, printerName: string) => {
-    return sidecar.purgeQueue(printerName);
+    try {
+      if (sidecar.isRunning) {
+        return await sidecar.purgeQueue(printerName);
+      }
+    } catch {
+      // fall back to Windows PowerShell purge
+    }
+    if (process.platform === 'win32') {
+      return purgeWindowsPrinterQueueViaPowerShell(printerName);
+    }
+    return false;
   });
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_WRITE_AUTOSAVE, async (_e, project: PspProjectFile) => {

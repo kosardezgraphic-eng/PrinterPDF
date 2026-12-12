@@ -26,10 +26,12 @@ import type {
   PageRotation,
   PageTransform,
   PdfExportOptions,
+  PrinterDiagnosticsResult,
   PrinterInfo,
   RulerGuide,
   PrinterMarginResult,
   PrinterProfileSettings,
+  PrinterTroubleshootFixAction,
   PrintJobRequest,
   PspProjectFile,
   SavedPrinterHardwareConfig,
@@ -582,6 +584,7 @@ export interface PrintProgressState {
   spoolerJobId?: number;
   errorMessage?: string;
   retryRequest?: PrintJobRequest;
+  diagnostics?: PrinterDiagnosticsResult | null;
 }
 
 interface AppState {
@@ -630,6 +633,8 @@ interface AppState {
   /** What the desktop app says about its print sidecar when no call has failed (e.g. it died). */
   printerServiceNote: string | null;
   isRefreshingPrinters: boolean;
+  printerDiagnostics: PrinterDiagnosticsResult | null;
+  isDiagnosingPrinter: boolean;
 
   // Batch Queue, Ticket Numbering & Standalone Environments
   appMode: AppMode;
@@ -942,14 +947,21 @@ interface AppState {
   applyRecommendedPdfPaper: () => boolean;
   setDefaultPrinter: (printerName: string) => Promise<void>;
   openPrinterPreferences: (printerName: string) => Promise<void>;
-  submitPrintJob: (request: PrintJobRequest) => Promise<void>;
+  diagnosePrinter: (
+    printerName?: string,
+    autoFixAction?: PrinterTroubleshootFixAction
+  ) => Promise<PrinterDiagnosticsResult | null>;
+  submitPrintJob: (
+    request: PrintJobRequest,
+    options?: { skipReadinessCheck?: boolean }
+  ) => Promise<void>;
   setQuickPrintCopies: (copies: number) => void;
   setQuickPrintCollate: (collate: boolean) => void;
   silentPrintNow: () => Promise<void>;
   confirmDuplexPrint: (override?: Partial<PrintJobRequest>) => Promise<void>;
   dismissDuplexPrint: () => void;
   cancelActivePrintJob: () => Promise<void>;
-  retryLastPrintJob: () => Promise<void>;
+  retryLastPrintJob: (options?: { skipReadinessCheck?: boolean }) => Promise<void>;
   closePrintProgress: () => void;
   controlSpoolerJob: (
     printerName: string,
@@ -1473,6 +1485,8 @@ export const useAppStore = create<AppState>((set, get) => {
     printerServiceError: null,
     printerServiceNote: null,
     isRefreshingPrinters: false,
+    printerDiagnostics: null,
+    isDiagnosingPrinter: false,
 
     appMode: 'studio',
     batchQueue: INITIAL_BATCH_QUEUE,
@@ -6341,7 +6355,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const state = get();
       const printer = state.printers.find((item) => item.name === printerName);
       if (!printer || !printer.activeProfile) {
-        set({ selectedPrinterName: printerName });
+        set({ selectedPrinterName: printerName, printerDiagnostics: null });
         return;
       }
 
@@ -6386,6 +6400,7 @@ export const useAppStore = create<AppState>((set, get) => {
       });
       set({
         selectedPrinterName: printerName,
+        printerDiagnostics: null,
         layout: synced.layout,
         printers: nextPrinters,
         quickPrintCollate: profile.collate ?? true,
@@ -6467,6 +6482,68 @@ export const useAppStore = create<AppState>((set, get) => {
           title: get().settings.language === 'fa' ? 'بازکردن تنظیمات پرینتر ناموفق بود' : 'Could not open printer preferences',
           message: error instanceof Error ? error.message : String(error),
         });
+      }
+    },
+
+    diagnosePrinter: async (printerName, autoFixAction) => {
+      const targetName = (printerName ?? get().selectedPrinterName ?? '').trim();
+      if (!targetName) {
+        set({ printerDiagnostics: null });
+        return null;
+      }
+      set({ isDiagnosingPrinter: true });
+      try {
+        if (autoFixAction === 'open-preferences') {
+          await get().openPrinterPreferences(targetName);
+        }
+        const result = await ipcBridge.diagnosePrinter(
+          targetName,
+          autoFixAction === 'open-preferences' ? undefined : autoFixAction
+        );
+        set((s) => ({
+          printerDiagnostics: result,
+          isDiagnosingPrinter: false,
+          printProgress:
+            s.printProgress?.stage === 'error' && s.printProgress.printerName === targetName
+              ? { ...s.printProgress, diagnostics: result }
+              : s.printProgress,
+        }));
+        if (autoFixAction && result) {
+          const currentSettings = get().settings;
+          const [refreshedPrinters, refreshedJobs] = await Promise.all([
+            ipcBridge.listPrinters().catch(() => null),
+            ipcBridge.listSpoolerJobs(targetName).catch(() => null),
+          ]);
+          set((s) => ({
+            ...(refreshedPrinters
+              ? {
+                  printers: applySavedHardwareDefaultsToPrinters(
+                    refreshedPrinters.map(sanitizePrinterInfo),
+                    currentSettings
+                  ),
+                }
+              : {}),
+            ...(refreshedJobs ? { spoolerJobs: refreshedJobs } : {}),
+            ...(result.sidecarRunning ? { printerServiceError: null } : {}),
+          }));
+          const isFa = get().settings.language === 'fa';
+          get().addToast({
+            type: result.isReady ? 'success' : 'info',
+            title: isFa ? 'بررسی و عیب‌یابی پرینتر انجام شد' : 'Printer diagnostics updated',
+            message: isFa ? result.summaryFa : result.summaryEn,
+          });
+        }
+        return result;
+      } catch (error) {
+        set({ isDiagnosingPrinter: false });
+        const message = error instanceof Error ? error.message : String(error);
+        const isFa = get().settings.language === 'fa';
+        get().addToast({
+          type: 'error',
+          title: isFa ? 'خطا در عیب‌یابی پرینتر' : 'Printer diagnostics failed',
+          message,
+        });
+        return null;
       }
     },
 
@@ -6787,7 +6864,7 @@ export const useAppStore = create<AppState>((set, get) => {
       if (previousName === printerName) refreshPrinterMargins();
     },
 
-    submitPrintJob: async (request) => {
+    submitPrintJob: async (request, options) => {
       if (get().textEdit) get().finishTextEdit();
       const state = get();
       const isFa = state.settings.language === 'fa';
@@ -6936,7 +7013,7 @@ export const useAppStore = create<AppState>((set, get) => {
 
       set({
         isExportingPdf: true,
-        exportProgress: 8,
+        exportProgress: 6,
         showPrintModal: false,
         pendingDuplexPrint: null,
         printProgress: {
@@ -6944,13 +7021,14 @@ export const useAppStore = create<AppState>((set, get) => {
           jobTitle: finalRequest.jobTitle || 'PrintStudio Document',
           printerName,
           stage: 'preparing',
-          percent: 8,
+          percent: 6,
           currentSheet: 0,
           totalSheets: estimatedSheets,
           retryRequest: finalRequest,
+          diagnostics: null,
         },
       });
-      ipcBridge.reportTaskProgress({ active: true, percent: 8, mode: 'normal' });
+      ipcBridge.reportTaskProgress({ active: true, percent: 6, mode: 'normal' });
 
       const ensureNotCanceled = () => {
         if (canceledPrintRuns.has(runId)) {
@@ -6960,6 +7038,54 @@ export const useAppStore = create<AppState>((set, get) => {
 
       try {
         ensureNotCanceled();
+        if (!options?.skipReadinessCheck) {
+          const preflightDiag = await ipcBridge
+            .diagnosePrinter(printerName)
+            .catch(() => null);
+          ensureNotCanceled();
+          if (preflightDiag) {
+            set({ printerDiagnostics: preflightDiag });
+            const hasBlockingIssue =
+              !preflightDiag.spoolerRunning ||
+              !preflightDiag.exists ||
+              !preflightDiag.isOnline ||
+              preflightDiag.status === 'Paused' ||
+              preflightDiag.status === 'PaperJam' ||
+              preflightDiag.status === 'OutOfPaper' ||
+              preflightDiag.status === 'DoorOpen' ||
+              preflightDiag.status === 'Error' ||
+              preflightDiag.networkReachable === false ||
+              preflightDiag.issues.some((iss) => iss.severity === 'error');
+            if (hasBlockingIssue) {
+              const diagSummary = isFa
+                ? preflightDiag.summaryFa
+                : preflightDiag.summaryEn;
+              ipcBridge.reportTaskProgress({ active: true, percent: 12, mode: 'error' });
+              set((s) => ({
+                printProgress:
+                  activePrintRunId === runId && s.printProgress
+                    ? {
+                        ...s.printProgress,
+                        stage: 'error',
+                        percent: 12,
+                        errorMessage: diagSummary,
+                        retryRequest: finalRequest,
+                        diagnostics: preflightDiag,
+                      }
+                    : s.printProgress,
+              }));
+              state.addToast({
+                type: 'error',
+                title: isFa
+                  ? `پرینتر «${printerName}» آماده چاپ نیست`
+                  : `Printer "${printerName}" is not ready`,
+                message: diagSummary,
+              });
+              return;
+            }
+          }
+        }
+
         const { exportImposedPdf, renderPdfToSheetPngs } = await import('../engine/pdfService');
         let imposedPdfBytes = await exportImposedPdf({
           documents: state.documents,
@@ -6990,7 +7116,11 @@ export const useAppStore = create<AppState>((set, get) => {
         // Apply sheet-level Odd/Even & Reverse filters directly on the imposed PDF sheets
         if (finalRequest.oddEvenFilter !== 'all' || finalRequest.reverseOrder) {
           const { PDFDocument } = await import('pdf-lib');
-          const srcPdf = await PDFDocument.load(imposedPdfBytes);
+          const srcPdf = await PDFDocument.load(imposedPdfBytes, {
+            ignoreEncryption: true,
+            throwOnInvalidObject: false,
+            updateMetadata: false,
+          });
           const filteredPdf = await PDFDocument.create();
           let sheetIndices = Array.from({ length: srcPdf.getPageCount() }, (_, i) => i);
           if (finalRequest.oddEvenFilter === 'odd') {
@@ -7043,7 +7173,10 @@ export const useAppStore = create<AppState>((set, get) => {
                 : null,
             }));
           },
-          () => canceledPrintRuns.has(runId)
+          () => canceledPrintRuns.has(runId),
+          targetPrinter?.isVirtual
+            ? { format: 'png' }
+            : { format: 'jpeg', jpegQuality: 0.94 }
         );
         ensureNotCanceled();
 
@@ -7132,12 +7265,14 @@ export const useAppStore = create<AppState>((set, get) => {
           }
         } else {
           const message = error instanceof Error ? error.message : String(error);
+          const failureDiag = await ipcBridge.diagnosePrinter(printerName).catch(() => null);
           ipcBridge.reportTaskProgress({
             active: true,
             percent: get().printProgress?.percent || 92,
             mode: 'error',
           });
           set((s) => ({
+            ...(failureDiag ? { printerDiagnostics: failureDiag } : {}),
             printProgress:
               activePrintRunId === runId && s.printProgress
                 ? {
@@ -7145,6 +7280,7 @@ export const useAppStore = create<AppState>((set, get) => {
                     stage: 'error',
                     errorMessage: message,
                     retryRequest: finalRequest,
+                    diagnostics: failureDiag,
                   }
                 : s.printProgress,
           }));
@@ -7330,11 +7466,11 @@ export const useAppStore = create<AppState>((set, get) => {
       });
     },
 
-    retryLastPrintJob: async () => {
+    retryLastPrintJob: async (options) => {
       const retryReq = get().printProgress?.retryRequest;
       if (!retryReq) return;
       ipcBridge.reportTaskProgress({ active: false, percent: 0 });
-      await get().submitPrintJob(retryReq);
+      await get().submitPrintJob(retryReq, options);
     },
 
     closePrintProgress: () => {
@@ -8824,6 +8960,27 @@ export const useAppStore = create<AppState>((set, get) => {
                 }
               : plan.request;
 
+            const batchDiag = await ipcBridge
+              .diagnosePrinter(effectiveBatchRequest.printerName)
+              .catch(() => null);
+            if (
+              batchDiag &&
+              (!batchDiag.spoolerRunning ||
+                !batchDiag.exists ||
+                !batchDiag.isOnline ||
+                batchDiag.status === 'Paused' ||
+                batchDiag.status === 'PaperJam' ||
+                batchDiag.status === 'OutOfPaper' ||
+                batchDiag.status === 'DoorOpen' ||
+                batchDiag.status === 'Error' ||
+                batchDiag.networkReachable === false ||
+                batchDiag.issues.some((iss) => iss.severity === 'error'))
+            ) {
+              throw new Error(
+                liveState.settings.language === 'fa' ? batchDiag.summaryFa : batchDiag.summaryEn
+              );
+            }
+
             const { exportImposedPdf, renderPdfToSheetPngs } = await import('../engine/pdfService');
             const imposedPdfBytes = await exportImposedPdf({
               documents: currentJob.snapshotDocuments,
@@ -8870,7 +9027,10 @@ export const useAppStore = create<AppState>((set, get) => {
                   ),
                 }));
               },
-              () => canceledBatchJobIds.has(jobId) || batchRunPaused
+              () => canceledBatchJobIds.has(jobId) || batchRunPaused,
+              matchedPrinter?.isVirtual
+                ? { format: 'png' }
+                : { format: 'jpeg', jpegQuality: 0.94 }
             );
 
             if (canceledBatchJobIds.has(jobId) || batchRunPaused) continue;

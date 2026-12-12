@@ -11,6 +11,7 @@ import type {
   LithoWriteFileEntry,
   PrinterProfileSettings,
   PrinterMarginRequest,
+  PrinterTroubleshootFixAction,
   PrintJobRequest,
   PspProjectFile,
   SettingsPreset,
@@ -37,6 +38,9 @@ const api: PrintStudioElectronAPI = {
 
   openPrinterPreferences: (printerName: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.PRINTER_OPEN_PREFERENCES, printerName),
+
+  diagnosePrinter: (printerName: string, autoFixAction?: PrinterTroubleshootFixAction) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PRINTER_DIAGNOSE, { printerName, autoFixAction }),
 
   submitPrintJob: (
     request: PrintJobRequest,

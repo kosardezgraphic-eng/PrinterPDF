@@ -58,12 +58,19 @@ import {
   isSupportedImageFileNameOrType,
 } from './universalImageDecoder';
 import {
+  BundledCMapReaderFactory,
+  BundledStandardFontFactory,
   type RealPdfPageAnalysis,
 } from './pdfRealRenderer';
 import type {
   PdfWorkerRequest,
   PdfWorkerResponse,
 } from './pdfRendererWorker';
+import {
+  clampPdfPageSizePt,
+  hasPdfSignature,
+  sanitizePdfBytes,
+} from './pdfHelpers';
 export {
   buildCrispPageSvgDataUrl,
   parsePageRangeText,
@@ -108,26 +115,6 @@ function ensureTransparencyGroup(doc: PDFDocument, page: ReturnType<PDFDocument[
 type PdfJsModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 type PdfJsDocumentProxy = Awaited<ReturnType<PdfJsModule['getDocument']>['promise']>;
 
-const standardPdfFonts =
-  typeof import.meta.glob === 'function'
-    ? import.meta.glob<string>('../../../node_modules/pdfjs-dist/standard_fonts/*.{ttf,pfb}', {
-        eager: false,
-        query: '?url&inline',
-        import: 'default',
-      })
-    : {};
-
-class BundledStandardFontFactory {
-  async fetch({ filename }: { filename: string }) {
-    const entry = Object.entries(standardPdfFonts).find(([name]) => name.endsWith(`/${filename}`));
-    if (!entry) throw new Error(`PDF standard font unavailable: ${filename}`);
-    const fontUrl = typeof entry[1] === 'function' ? await entry[1]() : entry[1];
-    const response = await fetch(fontUrl);
-    if (!response.ok) throw new Error(`Failed to load PDF standard font: ${filename}`);
-    return new Uint8Array(await response.arrayBuffer());
-  }
-}
-
 interface Canvas2DSurface {
   canvas: HTMLCanvasElement | OffscreenCanvas;
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -136,8 +123,12 @@ interface Canvas2DSurface {
 async function loadPdfJsLib(): Promise<PdfJsModule> {
   const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
   if (!(globalThis as { pdfjsWorker?: unknown }).pdfjsWorker && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
-    const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
-    pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+    if (typeof process !== 'undefined' && process.versions?.node) {
+      (globalThis as { pdfjsWorker?: unknown }).pdfjsWorker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
+    } else {
+      const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
+      pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+    }
   }
   return pdfjsLib;
 }
@@ -396,8 +387,11 @@ export async function importFilesBatch(
         throw new Error('EMPTY_FILE');
       }
 
+      const hasPdfMagic = hasPdfSignature(bytes);
       const isPdf =
-        lower.endsWith('.pdf') || file.type === 'application/pdf';
+        lower.endsWith('.pdf') ||
+        file.type === 'application/pdf' ||
+        (!isSupportedImageFileNameOrType(file.name, file.type) && hasPdfMagic);
       const isImage = !isPdf && isSupportedImageFileNameOrType(file.name, file.type);
 
       if (!isPdf && !isImage) {
@@ -414,8 +408,10 @@ export async function importFilesBatch(
       }
 
       if (isPdf) {
+        // Trim any leading BOM/header bytes before %PDF- so pdfjs and pdf-lib both read cleanly
+        const cleanPdfBytes = sanitizePdfBytes(bytes);
         // Real PDF parsing & rendering via pdfjs-dist
-        const analyzedPages = await analyzePdfOffThread(bytes, file.name);
+        const analyzedPages = await analyzePdfOffThread(cleanPdfBytes, file.name);
         if (analyzedPages.length === 0) {
           throw new Error('ZERO_PAGES');
         }
@@ -425,12 +421,12 @@ export async function importFilesBatch(
           id: docId,
           name: file.name,
           filePath: file.name,
-          fileSize: file.size || bytes.byteLength,
+          fileSize: file.size || cleanPdfBytes.byteLength,
           fileType: 'pdf',
           mimeType: 'application/pdf',
           pageCount: analyzedPages.length,
           createdAt: new Date().toISOString(),
-          rawBytes: bytes,
+          rawBytes: cleanPdfBytes,
         };
         documents.push(sourceDoc);
 
@@ -634,14 +630,21 @@ export async function importFilesBatch(
       }
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
+      const isPasswordProtected = /password|رمز/i.test(detail);
       errors.push({
         fileName: file.name,
-        reasonFa: `ورود فایل «${file.name}» ناموفق بود (${detail}).`,
-        solutionFa:
-          'این فایل به‌صورت ایمن رد شد و سایر فایل‌ها بدون توقف بارگذاری شدند. لطفاً نسخه سالم فایل را بررسی کنید.',
-        reasonEn: `Could not import "${file.name}" (${detail}).`,
-        solutionEn:
-          'This file was safely skipped so remaining files could load. Please verify the source file.',
+        reasonFa: isPasswordProtected
+          ? `فایل PDF «${file.name}» دارای رمز عبور باز کردن است.`
+          : `ورود فایل «${file.name}» ناموفق بود (${detail}).`,
+        solutionFa: isPasswordProtected
+          ? 'لطفاً ابتدا رمز باز کردن فایل PDF را بردارید یا نسخه بدون رمز را وارد کنید.'
+          : 'این فایل به‌صورت ایمن رد شد و سایر فایل‌ها بدون توقف بارگذاری شدند. لطفاً نسخه سالم فایل را بررسی کنید.',
+        reasonEn: isPasswordProtected
+          ? `PDF "${file.name}" is protected by an open password.`
+          : `Could not import "${file.name}" (${detail}).`,
+        solutionEn: isPasswordProtected
+          ? 'Please unlock or remove the open password from this PDF and re-import.'
+          : 'This file was safely skipped so remaining files could load. Please verify the source file.',
       });
     }
   }
@@ -998,8 +1001,17 @@ export async function exportImposedPdf(params: {
   for (const doc of documents) {
     if (!usedDocIds.has(doc.id)) continue;
     if (doc.fileType === 'pdf' && doc.rawBytes) {
-      const src = await PDFDocument.load(doc.rawBytes, { ignoreEncryption: false });
-      loadedSourceDocs.set(doc.id, src);
+      try {
+        const cleanPdf = sanitizePdfBytes(doc.rawBytes);
+        const src = await PDFDocument.load(cleanPdf, {
+          ignoreEncryption: true,
+          throwOnInvalidObject: false,
+          updateMetadata: false,
+        });
+        loadedSourceDocs.set(doc.id, src);
+      } catch {
+        // Malformed XRef or un-copyable object tree: exportImposedPdf will fall back to pdf.js rasterization per page
+      }
     } else if (doc.fileType === 'image' && doc.rawBytes) {
       let embedded: Awaited<ReturnType<typeof outPdf.embedPng>> | null = null;
       const pngInfo = doc.mimeType === 'image/png' ? inspectPng(doc.rawBytes) : null;
@@ -1101,6 +1113,7 @@ export async function exportImposedPdf(params: {
     if (!promise) {
       promise = (async () => {
         const pdfjsLib = await loadPdfJsLib();
+        const cleanBytes = sanitizePdfBytes(rawBytes);
         const canvasFactory =
           typeof document === 'undefined' && typeof OffscreenCanvas !== 'undefined'
             ? class {
@@ -1118,19 +1131,27 @@ export async function exportImposedPdf(params: {
                 }
               }
             : undefined;
-        const useBundledStandardFonts =
-          typeof window !== 'undefined' &&
-          typeof fetch === 'function' &&
-          Object.keys(standardPdfFonts).length > 0;
-        const task = pdfjsLib.getDocument({
-          data: new Uint8Array(rawBytes),
-          useSystemFonts: true,
-          isEvalSupported: false,
-          ...(useBundledStandardFonts ? { StandardFontDataFactory: BundledStandardFontFactory as never } : {}),
-          ...(canvasFactory ? { CanvasFactory: canvasFactory as never } : {}),
-        });
-        loadedPdfJsTasks.set(docId, task);
-        return await task.promise;
+        const canFetch = typeof window !== 'undefined' && typeof fetch === 'function';
+        const tryGetDoc = async (withCmap: boolean) => {
+          const task = pdfjsLib.getDocument({
+            data: new Uint8Array(cleanBytes),
+            password: '',
+            useSystemFonts: true,
+            isEvalSupported: false,
+            verbosity: 0,
+            stopAtErrors: false,
+            ...(canFetch ? { StandardFontDataFactory: BundledStandardFontFactory as never } : {}),
+            ...(canFetch && withCmap ? { CMapReaderFactory: BundledCMapReaderFactory as never } : {}),
+            ...(canvasFactory ? { CanvasFactory: canvasFactory as never } : {}),
+          });
+          loadedPdfJsTasks.set(docId, task);
+          return await task.promise;
+        };
+        try {
+          return await tryGetDoc(true);
+        } catch {
+          return await tryGetDoc(false);
+        }
       })();
       loadedPdfJsDocs.set(docId, promise);
     }
@@ -1212,6 +1233,129 @@ export async function exportImposedPdf(params: {
       if (enforceClip) outPage.pushOperators(rectangle(clipXPt, clipYPt, clipWPt, clipHPt), clip(), endPath());
       rotateContent();
       let bakedSrcImageInvert = false;
+      const renderSourcePdfViaRaster = async (applyEffectsToPixels: boolean): Promise<boolean> => {
+        if (!sourceDoc?.rawBytes) return false;
+        const crop = pageCropFractions(cell.page!, cell.cropBoxMm);
+        const targetCellW = rotated ? contentHPt : contentWPt;
+        const targetCellH = rotated ? contentWPt : contentHPt;
+        const visibleFractionW = Math.max(0.02, 1 - crop.left - crop.right);
+        const visibleFractionH = Math.max(0.02, 1 - crop.top - crop.bottom);
+        const baseKey = `${cell.page!.documentId}:${cell.page!.sourcePageNumber}`;
+        let baseDims = pdfPageBaseDims.get(baseKey);
+        let pdfPage: Awaited<ReturnType<PdfJsDocumentProxy['getPage']>> | null = null;
+        if (!baseDims) {
+          const pdfJsDoc = await getPdfJsDoc(cell.page!.documentId, sourceDoc.rawBytes);
+          pdfPage = await pdfJsDoc.getPage(cell.page!.sourcePageNumber);
+          const rawBase = pdfPage.getViewport({ scale: 1, rotation: 0 });
+          const clamped = clampPdfPageSizePt(rawBase.width, rawBase.height);
+          baseDims = { width: clamped.widthPt, height: clamped.heightPt };
+          pdfPageBaseDims.set(baseKey, baseDims);
+        }
+        try {
+          const maxSidePx = Math.min(3200, maxRasterSidePx);
+          const desiredScaleW = (targetCellW * (targetRasterDpi / 72)) / Math.max(1, baseDims.width * visibleFractionW);
+          const desiredScaleH = (targetCellH * (targetRasterDpi / 72)) / Math.max(1, baseDims.height * visibleFractionH);
+          const maxScale = Math.min(
+            maxSidePx / Math.max(1, baseDims.width),
+            maxSidePx / Math.max(1, baseDims.height)
+          );
+          const minScale = Math.min(maxScale, imageHandling === 'downsample-150' ? 1.25 : 2);
+          const renderScale = Math.max(minScale, Math.min(maxScale, Math.max(desiredScaleW, desiredScaleH)));
+          const fullW = Math.max(1, Math.round(baseDims.width * renderScale));
+          const fullH = Math.max(1, Math.round(baseDims.height * renderScale));
+          const cropX = Math.max(0, Math.min(fullW - 1, Math.round(crop.left * fullW)));
+          const cropY = Math.max(0, Math.min(fullH - 1, Math.round(crop.top * fullH)));
+          const cropW = Math.max(1, Math.min(fullW - cropX, Math.round(visibleFractionW * fullW)));
+          const cropH = Math.max(1, Math.min(fullH - cropY, Math.round(visibleFractionH * fullH)));
+
+          const pdfEffectKey = JSON.stringify([
+            cell.page!.documentId,
+            cell.page!.sourcePageNumber,
+            cropX,
+            cropY,
+            cropW,
+            cropH,
+            fullW,
+            fullH,
+            applyEffectsToPixels ? buildResolvedEffectsKey(resolved) : 'plain',
+            imageHandling,
+            compression,
+          ]);
+          let processedPdfImg = processedPdfPages.get(pdfEffectKey);
+          if (!processedPdfImg) {
+            if (!pdfPage) {
+              const pdfJsDoc = await getPdfJsDoc(cell.page!.documentId, sourceDoc.rawBytes);
+              pdfPage = await pdfJsDoc.getPage(cell.page!.sourcePageNumber);
+            }
+            const viewport = pdfPage.getViewport({ scale: renderScale, rotation: 0 });
+            const renderW = Math.max(1, Math.round(viewport.width));
+            const renderH = Math.max(1, Math.round(viewport.height));
+            const fullSurface = createCanvas2DSurface(renderW, renderH);
+            if (!fullSurface) return false;
+            fullSurface.ctx.fillStyle = '#ffffff';
+            fullSurface.ctx.fillRect(0, 0, renderW, renderH);
+            try {
+              await pdfPage.render({
+                canvasContext: fullSurface.ctx as unknown as CanvasRenderingContext2D,
+                viewport,
+              }).promise;
+            } catch {
+              // Keep partial white-paper fallback if one operator failed
+            }
+            const safeCropX = Math.max(0, Math.min(renderW - 1, Math.round(crop.left * renderW)));
+            const safeCropY = Math.max(0, Math.min(renderH - 1, Math.round(crop.top * renderH)));
+            const safeCropW = Math.max(1, Math.min(renderW - safeCropX, Math.round(visibleFractionW * renderW)));
+            const safeCropH = Math.max(1, Math.min(renderH - safeCropY, Math.round(visibleFractionH * renderH)));
+            const outSurface =
+              safeCropX === 0 && safeCropY === 0 && safeCropW === renderW && safeCropH === renderH
+                ? fullSurface
+                : createCanvas2DSurface(safeCropW, safeCropH);
+            if (!outSurface) return false;
+            if (applyEffectsToPixels) {
+              const imgData = fullSurface.ctx.getImageData(safeCropX, safeCropY, safeCropW, safeCropH);
+              const processed = applyEffectsToRgbaBuffer(
+                imgData.data,
+                effects,
+                mergedPageOverrides,
+                resolved.applyGlobal,
+                safeCropW,
+                safeCropH
+              );
+              const targetImgData =
+                outSurface === fullSurface ? imgData : outSurface.ctx.createImageData(safeCropW, safeCropH);
+              targetImgData.data.set(processed);
+              outSurface.ctx.putImageData(targetImgData, 0, 0);
+            } else if (outSurface !== fullSurface) {
+              outSurface.ctx.drawImage(
+                fullSurface.canvas,
+                safeCropX,
+                safeCropY,
+                safeCropW,
+                safeCropH,
+                0,
+                0,
+                safeCropW,
+                safeCropH
+              );
+            }
+            processedPdfImg = await embedSurfaceOpaque(outSurface.canvas);
+            processedPdfPages.set(pdfEffectKey, processedPdfImg);
+            if ('width' in outSurface.canvas) {
+              outSurface.canvas.width = 0;
+              outSurface.canvas.height = 0;
+            }
+            if (fullSurface !== outSurface && 'width' in fullSurface.canvas) {
+              fullSurface.canvas.width = 0;
+              fullSurface.canvas.height = 0;
+            }
+          }
+          outPage.drawImage(processedPdfImg, drawPlacement);
+          return true;
+        } finally {
+          pdfPage?.cleanup();
+        }
+      };
+
       if (srcPdf && cell.page.sourcePageNumber > 0) {
         const pageIdxZero = cell.page.sourcePageNumber - 1;
         if (pageIdxZero >= srcPdf.getPageCount()) {
@@ -1234,105 +1378,8 @@ export async function exportImposedPdf(params: {
               color: rgb(tinted[0] / 255, tinted[1] / 255, tinted[2] / 255),
             });
           } else {
-            const crop = pageCropFractions(cell.page, cell.cropBoxMm);
-            const targetCellW = rotated ? contentHPt : contentWPt;
-            const targetCellH = rotated ? contentWPt : contentHPt;
-            const visibleFractionW = Math.max(0.02, 1 - crop.left - crop.right);
-            const visibleFractionH = Math.max(0.02, 1 - crop.top - crop.bottom);
-            const baseKey = `${cell.page.documentId}:${cell.page.sourcePageNumber}`;
-            let baseDims = pdfPageBaseDims.get(baseKey);
-            let pdfPage: Awaited<ReturnType<PdfJsDocumentProxy['getPage']>> | null = null;
-            if (!baseDims) {
-              const pdfJsDoc = await getPdfJsDoc(cell.page.documentId, sourceDoc.rawBytes);
-              pdfPage = await pdfJsDoc.getPage(cell.page.sourcePageNumber);
-              const baseViewport = pdfPage.getViewport({ scale: 1, rotation: 0 });
-              baseDims = { width: baseViewport.width, height: baseViewport.height };
-              pdfPageBaseDims.set(baseKey, baseDims);
-            }
-            try {
-              const maxSidePx = Math.min(3200, maxRasterSidePx);
-              const desiredScaleW = (targetCellW * (targetRasterDpi / 72)) / Math.max(1, baseDims.width * visibleFractionW);
-              const desiredScaleH = (targetCellH * (targetRasterDpi / 72)) / Math.max(1, baseDims.height * visibleFractionH);
-              const maxScale = Math.min(
-                maxSidePx / Math.max(1, baseDims.width),
-                maxSidePx / Math.max(1, baseDims.height)
-              );
-              const minScale = Math.min(maxScale, imageHandling === 'downsample-150' ? 1.25 : 2);
-              const renderScale = Math.max(minScale, Math.min(maxScale, Math.max(desiredScaleW, desiredScaleH)));
-              const fullW = Math.max(1, Math.round(baseDims.width * renderScale));
-              const fullH = Math.max(1, Math.round(baseDims.height * renderScale));
-              const cropX = Math.max(0, Math.min(fullW - 1, Math.round(crop.left * fullW)));
-              const cropY = Math.max(0, Math.min(fullH - 1, Math.round(crop.top * fullH)));
-              const cropW = Math.max(1, Math.min(fullW - cropX, Math.round(visibleFractionW * fullW)));
-              const cropH = Math.max(1, Math.min(fullH - cropY, Math.round(visibleFractionH * fullH)));
-
-              const pdfEffectKey = JSON.stringify([
-                cell.page.documentId,
-                cell.page.sourcePageNumber,
-                cropX,
-                cropY,
-                cropW,
-                cropH,
-                fullW,
-                fullH,
-                buildResolvedEffectsKey(resolved),
-                imageHandling,
-                compression,
-              ]);
-              let processedPdfImg = processedPdfPages.get(pdfEffectKey);
-              if (!processedPdfImg) {
-                if (!pdfPage) {
-                  const pdfJsDoc = await getPdfJsDoc(cell.page.documentId, sourceDoc.rawBytes);
-                  pdfPage = await pdfJsDoc.getPage(cell.page.sourcePageNumber);
-                }
-                const viewport = pdfPage.getViewport({ scale: renderScale, rotation: 0 });
-                const renderW = Math.max(1, Math.round(viewport.width));
-                const renderH = Math.max(1, Math.round(viewport.height));
-                const fullSurface = createCanvas2DSurface(renderW, renderH);
-                if (!fullSurface) throw new Error('Effects export requires a Canvas 2D renderer');
-                fullSurface.ctx.fillStyle = '#ffffff';
-                fullSurface.ctx.fillRect(0, 0, renderW, renderH);
-                await pdfPage.render({
-                  canvasContext: fullSurface.ctx as unknown as CanvasRenderingContext2D,
-                  viewport,
-                }).promise;
-                const safeCropX = Math.max(0, Math.min(renderW - 1, Math.round(crop.left * renderW)));
-                const safeCropY = Math.max(0, Math.min(renderH - 1, Math.round(crop.top * renderH)));
-                const safeCropW = Math.max(1, Math.min(renderW - safeCropX, Math.round(visibleFractionW * renderW)));
-                const safeCropH = Math.max(1, Math.min(renderH - safeCropY, Math.round(visibleFractionH * renderH)));
-                const imgData = fullSurface.ctx.getImageData(safeCropX, safeCropY, safeCropW, safeCropH);
-                const processed = applyEffectsToRgbaBuffer(
-                  imgData.data,
-                  effects,
-                  mergedPageOverrides,
-                  resolved.applyGlobal,
-                  safeCropW,
-                  safeCropH
-                );
-                const outSurface =
-                  safeCropX === 0 && safeCropY === 0 && safeCropW === renderW && safeCropH === renderH
-                    ? fullSurface
-                    : createCanvas2DSurface(safeCropW, safeCropH);
-                if (!outSurface) throw new Error('Effects export requires a Canvas 2D renderer');
-                const targetImgData =
-                  outSurface === fullSurface ? imgData : outSurface.ctx.createImageData(safeCropW, safeCropH);
-                targetImgData.data.set(processed);
-                outSurface.ctx.putImageData(targetImgData, 0, 0);
-                processedPdfImg = await embedSurfaceOpaque(outSurface.canvas);
-                processedPdfPages.set(pdfEffectKey, processedPdfImg);
-                if ('width' in outSurface.canvas) {
-                  outSurface.canvas.width = 0;
-                  outSurface.canvas.height = 0;
-                }
-                if (fullSurface !== outSurface && 'width' in fullSurface.canvas) {
-                  fullSurface.canvas.width = 0;
-                  fullSurface.canvas.height = 0;
-                }
-              }
-              outPage.drawImage(processedPdfImg, drawPlacement);
-            } finally {
-              pdfPage?.cleanup();
-            }
+            const rendered = await renderSourcePdfViaRaster(true);
+            if (!rendered) throw new Error('Effects export requires a Canvas 2D renderer');
           }
         } else {
           // The PDF thumbnail is rendered on white paper; keep that opaque paper when layers overlap.
@@ -1348,14 +1395,22 @@ export async function exportImposedPdf(params: {
               top: box.y + box.height * (1 - crop.top),
             };
             const embeddedKey = `${cell.page.documentId}|${cell.page.sourcePageNumber}|${cropBox.left.toFixed(3)},${cropBox.bottom.toFixed(3)},${cropBox.right.toFixed(3)},${cropBox.top.toFixed(3)}`;
-            let embeddedPage = embeddedSourcePdfPages.get(embeddedKey);
-            if (!embeddedPage) {
-              [embeddedPage] = await outPdf.embedPages([sourcePage], [cropBox]);
-              embeddedSourcePdfPages.set(embeddedKey, embeddedPage);
+            try {
+              let embeddedPage = embeddedSourcePdfPages.get(embeddedKey);
+              if (!embeddedPage) {
+                [embeddedPage] = await outPdf.embedPages([sourcePage], [cropBox]);
+                embeddedSourcePdfPages.set(embeddedKey, embeddedPage);
+              }
+              outPage.drawPage(embeddedPage, drawPlacement);
+            } catch {
+              // If vector page dictionary / XObject stream fails pdf-lib embedding, fall back cleanly to pdf.js raster
+              await renderSourcePdfViaRaster(false);
             }
-            outPage.drawPage(embeddedPage, drawPlacement);
           }
         }
+      } else if (sourceDoc?.fileType === 'pdf' && sourceDoc.rawBytes && cell.page.sourcePageNumber > 0) {
+        outPage.drawRectangle({ x: contentXPt, y: contentYPt, width: contentWPt, height: contentHPt, color: rgb(1, 1, 1) });
+        await renderSourcePdfViaRaster(Boolean(resolved.hasPixelEffects));
       } else if (srcImage && cell.page.sourcePageNumber > 0) {
         let imageToDraw = srcImage;
         if ((resolved.hasPixelEffects || resolved.effectiveInvert) && sourceDoc?.rawBytes) {
@@ -1957,15 +2012,16 @@ export async function exportImposedPdf(params: {
 // triggerBlobDownload & parsePageRangeText moved to ./pdfHelpers and re-exported above.
 
 /**
- * Renders imposed PDF sheet pages into high-resolution PNG byte arrays for direct
- * dispatch to Windows Spooler / GDI+ PrintDocument & WPF FixedDocument.
+ * Renders imposed PDF sheet pages into high-resolution image byte arrays (PNG or fast JPEG)
+ * for direct dispatch to Windows Spooler / GDI+ PrintDocument & WPF FixedDocument.
  * Returns [] cleanly in headless Node environments lacking Canvas 2D.
  */
 export async function renderPdfToSheetPngs(
   pdfBytes: Uint8Array,
   dpi = 300,
   onProgress?: (rendered: number, total: number) => void,
-  shouldCancel?: () => boolean
+  shouldCancel?: () => boolean,
+  options?: { format?: 'png' | 'jpeg'; jpegQuality?: number }
 ): Promise<Uint8Array[]> {
   if (shouldCancel?.()) {
     throw new Error('PRINT_CANCELED');
@@ -1991,32 +2047,57 @@ export async function renderPdfToSheetPngs(
     return [];
   }
 
-  const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
-  const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
-  pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
-
+  const pdfjsLib = await loadPdfJsLib();
+  const cleanBytes = sanitizePdfBytes(pdfBytes);
+  const canFetch = typeof fetch === 'function';
   const targetDpi = Math.max(150, Math.min(300, Number.isFinite(dpi) ? dpi : 300));
-  const task = pdfjsLib.getDocument({
-    data: new Uint8Array(pdfBytes),
-    useSystemFonts: true,
-    isEvalSupported: false,
-  });
+  const useJpeg = options?.format === 'jpeg';
+  const jpegQuality = Math.max(0.75, Math.min(0.98, options?.jpegQuality ?? 0.94));
+  const mimeType = useJpeg ? 'image/jpeg' : 'image/png';
 
-  const pngs: Uint8Array[] = [];
+  const openPrintDoc = async (withCmap: boolean) => {
+    const task = pdfjsLib.getDocument({
+      data: new Uint8Array(cleanBytes),
+      password: '',
+      useSystemFonts: true,
+      isEvalSupported: false,
+      verbosity: 0,
+      stopAtErrors: false,
+      ...(canFetch ? { StandardFontDataFactory: BundledStandardFontFactory as never } : {}),
+      ...(canFetch && withCmap ? { CMapReaderFactory: BundledCMapReaderFactory as never } : {}),
+    });
+    try {
+      const pdf = await task.promise;
+      return { task, pdf };
+    } catch (err) {
+      await task.destroy().catch(() => undefined);
+      throw err;
+    }
+  };
+
+  let opened: { task: ReturnType<PdfJsModule['getDocument']>; pdf: PdfJsDocumentProxy };
   try {
-    const pdf = await task.promise;
+    opened = await openPrintDoc(true);
+  } catch {
+    opened = await openPrintDoc(false);
+  }
+
+  const { task, pdf } = opened;
+  const images: Uint8Array[] = [];
+  try {
     for (let pageNo = 1; pageNo <= pdf.numPages; pageNo++) {
       if (shouldCancel?.()) {
         throw new Error('PRINT_CANCELED');
       }
       const page = await pdf.getPage(pageNo);
       try {
-        const baseViewport = page.getViewport({ scale: 1 });
+        const rawBaseViewport = page.getViewport({ scale: 1 });
+        const safeBase = clampPdfPageSizePt(rawBaseViewport.width, rawBaseViewport.height);
         const maxSidePx = 4200;
         const scale = Math.min(
           targetDpi / 72,
-          maxSidePx / Math.max(1, baseViewport.width),
-          maxSidePx / Math.max(1, baseViewport.height)
+          maxSidePx / Math.max(1, safeBase.widthPt),
+          maxSidePx / Math.max(1, safeBase.heightPt)
         );
         const viewport = page.getViewport({ scale });
         const width = Math.max(1, Math.ceil(viewport.width));
@@ -2030,11 +2111,19 @@ export async function renderPdfToSheetPngs(
           if (!ctx) throw new Error('Canvas 2D context unavailable for print rasterization');
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, width, height);
-          await page.render({ canvasContext: ctx, viewport }).promise;
+          try {
+            await page.render({ canvasContext: ctx, viewport }).promise;
+          } catch {
+            // Keep rendered content rather than aborting print job
+          }
           const blob = await new Promise<Blob>((resolve, reject) => {
-            canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encoding failed'))), 'image/png');
+            canvas.toBlob(
+              (b) => (b ? resolve(b) : reject(new Error(`${useJpeg ? 'JPEG' : 'PNG'} encoding failed`))),
+              mimeType,
+              useJpeg ? jpegQuality : undefined
+            );
           });
-          pngs.push(new Uint8Array(await blob.arrayBuffer()));
+          images.push(new Uint8Array(await blob.arrayBuffer()));
           canvas.width = 0;
           canvas.height = 0;
         } else {
@@ -2043,12 +2132,19 @@ export async function renderPdfToSheetPngs(
           if (!ctx) throw new Error('OffscreenCanvas 2D context unavailable for print rasterization');
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, width, height);
-          await page.render({
-            canvasContext: ctx as unknown as CanvasRenderingContext2D,
-            viewport,
-          }).promise;
-          const blob = await canvas.convertToBlob({ type: 'image/png' });
-          pngs.push(new Uint8Array(await blob.arrayBuffer()));
+          try {
+            await page.render({
+              canvasContext: ctx as unknown as CanvasRenderingContext2D,
+              viewport,
+            }).promise;
+          } catch {
+            // Keep rendered content
+          }
+          const blob = await canvas.convertToBlob({
+            type: mimeType,
+            ...(useJpeg ? { quality: jpegQuality } : {}),
+          });
+          images.push(new Uint8Array(await blob.arrayBuffer()));
           canvas.width = 0;
           canvas.height = 0;
         }
@@ -2064,9 +2160,9 @@ export async function renderPdfToSheetPngs(
       }
     }
   } finally {
-    await task.destroy();
+    await task.destroy().catch(() => undefined);
   }
 
-  return pngs;
+  return images;
 }
 

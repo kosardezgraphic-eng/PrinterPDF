@@ -5,6 +5,7 @@ import { PDFDocument } from 'pdf-lib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PageItem, PrinterInfo, SourceDocument } from '@shared/models';
 import {
+  buildPrinterDiagnosticsResult,
   resolveAutoPortraitDuplexPlan,
   sanitizeDriverText,
   sanitizePrinterInfo,
@@ -1172,4 +1173,142 @@ describe('direct print & printer hardware integration', () => {
     act(() => root.unmount());
     container.remove();
   });
+
+  it('builds structured printer diagnostics, blocks inactive printers before slow rendering, and triggers 1-click fixes in UI', async () => {
+    const readyDiag = buildPrinterDiagnosticsResult({
+      printerName: 'HP M527',
+      exists: true,
+      status: 'Ready',
+      spoolerRunning: true,
+      sidecarRunning: true,
+      jobsInQueue: 0,
+    });
+    expect(readyDiag.isReady).toBe(true);
+    expect(readyDiag.issues).toEqual([]);
+
+    const offlinePausedDiag = buildPrinterDiagnosticsResult({
+      printerName: 'HP M527',
+      exists: true,
+      isNetwork: true,
+      networkReachable: false,
+      status: 'Offline',
+      spoolerRunning: true,
+      sidecarRunning: false,
+      jobsInQueue: 3,
+      pausedJobsCount: 2,
+      errorJobsCount: 1,
+    });
+    expect(offlinePausedDiag.isReady).toBe(false);
+    expect(offlinePausedDiag.issues.map((i) => i.code)).toEqual(
+      expect.arrayContaining([
+        'PRINTER_OFFLINE',
+        'NETWORK_UNREACHABLE',
+        'QUEUE_STUCK_JOBS',
+        'SIDECAR_DOWN',
+      ])
+    );
+
+    const sharp = makePrinter({ name: 'HP LaserJet M527' });
+    useAppStore.setState({
+      printers: [sharp],
+      selectedPrinterName: sharp.name,
+      quickPrintCopies: 3,
+    });
+
+    const diagSpy = vi.spyOn(ipcBridge, 'diagnosePrinter').mockResolvedValue(
+      buildPrinterDiagnosticsResult({
+        printerName: sharp.name,
+        exists: true,
+        status: 'Paused',
+        spoolerRunning: true,
+        sidecarRunning: true,
+        jobsInQueue: 2,
+        pausedJobsCount: 2,
+      })
+    );
+    const submitSpy = vi.spyOn(ipcBridge, 'submitPrintJob');
+
+    await useAppStore.getState().submitPrintJob({
+      printerName: sharp.name,
+      jobTitle: 'BlockedPreFlightJob',
+      copies: 3,
+      collate: true,
+      pageRangeMode: 'all-selected',
+      customRangeText: '',
+      oddEvenFilter: 'all',
+      reverseOrder: false,
+      duplexMode: 'none',
+      scaleMode: 'fit',
+      dpi: 600,
+      colorMode: 'bw',
+      tray: 'Auto Select',
+      silent: true,
+      paperSize: 'A4',
+    });
+
+    expect(diagSpy).toHaveBeenCalledWith(sharp.name);
+    expect(submitSpy).not.toHaveBeenCalled();
+    expect(useAppStore.getState().quickPrintCopies).toBe(3);
+    expect(useAppStore.getState().printProgress?.stage).toBe('error');
+    expect(useAppStore.getState().printProgress?.diagnostics?.issues.map((i) => i.code)).toContain(
+      'PRINTER_PAUSED'
+    );
+
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    act(() => {
+      root.render(React.createElement(ModalsAndToasts));
+    });
+
+    const fixBtn = container.querySelector<HTMLButtonElement>('[data-print-error-fix="resume-printer"]');
+    const forceBtn = container.querySelector<HTMLButtonElement>('[data-print-force-retry]');
+    expect(fixBtn).toBeTruthy();
+    expect(forceBtn).toBeTruthy();
+
+    diagSpy.mockResolvedValueOnce(
+      buildPrinterDiagnosticsResult({
+        printerName: sharp.name,
+        exists: true,
+        status: 'Ready',
+        spoolerRunning: true,
+        sidecarRunning: true,
+        jobsInQueue: 0,
+      })
+    );
+    vi.spyOn(ipcBridge, 'listPrinters').mockResolvedValue([sharp]);
+    vi.spyOn(ipcBridge, 'listSpoolerJobs').mockResolvedValue([]);
+
+    await act(async () => {
+      fixBtn!.click();
+      await Promise.resolve();
+    });
+    expect(diagSpy).toHaveBeenCalledWith(sharp.name, 'resume-printer');
+    expect(useAppStore.getState().printProgress?.diagnostics?.isReady).toBe(true);
+
+    submitSpy.mockResolvedValue({
+      jobId: 505,
+      printerName: sharp.name,
+      documentTitle: 'BlockedPreFlightJob',
+      userName: 'tester',
+      status: 'Printing',
+      totalPages: 1,
+      pagesPrinted: 0,
+      sizeBytes: 1024,
+      priority: 1,
+      submittedAt: new Date().toISOString(),
+    });
+
+    await act(async () => {
+      await useAppStore.getState().retryLastPrintJob({ skipReadinessCheck: true });
+    });
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().quickPrintCopies).toBe(1);
+
+    act(() => root.unmount());
+    container.remove();
+  });
 });
+

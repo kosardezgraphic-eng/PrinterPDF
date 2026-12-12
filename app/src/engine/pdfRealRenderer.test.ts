@@ -1,8 +1,21 @@
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { createCanvas, loadImage, Path2D } from '@napi-rs/canvas';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
-import { PdfVectorPreviewer, analyzeRgbaPixels, renderAndAnalyzePdfPages } from './pdfRealRenderer';
-import { createSamplePrintShopWorkspace, importFilesBatch } from './pdfService';
+import {
+  BundledCMapReaderFactory,
+  BundledStandardFontFactory,
+  PdfVectorPreviewer,
+  analyzeRgbaPixels,
+  renderAndAnalyzePdfPages,
+} from './pdfRealRenderer';
+import {
+  clampPdfPageSizePt,
+  hasPdfSignature,
+  normalizePdfRotation,
+  sanitizePdfBytes,
+} from './pdfHelpers';
+import { createSamplePrintShopWorkspace, exportImposedPdf, importFilesBatch } from './pdfService';
+import { useAppStore } from '../store/useAppStore';
 
 // Exercise actual PDF.js rendering against a native canvas in Node, not fabricated SVG.
 class TestOffscreenCanvas {
@@ -152,3 +165,87 @@ describe('crisp vector preview rendering', () => {
     }
   });
 });
+
+describe('resilient PDF loading and recovery', () => {
+  it('trims BOM and leading garbage before %PDF- header and normalizes rotation/page boxes', () => {
+    const raw = new Uint8Array([0xef, 0xbb, 0xbf, 0x20, 0x0a, 0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+    expect(hasPdfSignature(raw)).toBe(true);
+    const cleaned = sanitizePdfBytes(raw);
+    expect(String.fromCharCode(...cleaned.slice(0, 5))).toBe('%PDF-');
+
+    expect(normalizePdfRotation(92)).toBe(90);
+    expect(normalizePdfRotation(-90)).toBe(270);
+    expect(normalizePdfRotation(Number.NaN)).toBe(0);
+
+    expect(clampPdfPageSizePt(0, -10)).toEqual({ widthPt: 595.28, heightPt: 841.89 });
+    const clampedLarge = clampPdfPageSizePt(40000, 20000);
+    expect(clampedLarge.widthPt).toBeLessThanOrEqual(20000);
+    expect(clampedLarge.heightPt).toBeLessThanOrEqual(20000);
+  });
+
+  it('provides fallback standard font bytes and bundled CMap data without failing', async () => {
+    const fontFactory = new BundledStandardFontFactory();
+    const fallbackBytes = await fontFactory.fetch({ filename: 'CompletelyUnknownFont-Bold.ttf' });
+    expect(fallbackBytes).toBeInstanceOf(Uint8Array);
+    expect(fallbackBytes.byteLength).toBeGreaterThan(100);
+
+    const cmapFactory = new BundledCMapReaderFactory();
+    const cmap = await cmapFactory.fetch({ name: 'Adobe-GB1-UCS2' });
+    expect(cmap.cMapData).toBeInstanceOf(Uint8Array);
+    expect(cmap.cMapData.byteLength).toBeGreaterThan(0);
+    expect(cmap.isCompressed).toBe(true);
+  });
+
+  it('imports and imposes PDFs with leading BOM/junk bytes and unusual extensions without errors', async () => {
+    (globalThis as unknown as { pdfjsWorker: unknown }).pdfjsWorker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
+    globalThis.OffscreenCanvas = TestOffscreenCanvas as unknown as typeof OffscreenCanvas;
+    globalThis.Path2D = Path2D as unknown as typeof globalThis.Path2D;
+
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([210, 297]);
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    page.drawText('Recovered PDF Page', { x: 20, y: 180, size: 16, font });
+    const validBytes = await doc.save();
+
+    const paddedBytes = new Uint8Array(validBytes.length + 7);
+    paddedBytes.set([0xef, 0xbb, 0xbf, 0x0d, 0x0a, 0x20, 0x09], 0);
+    paddedBytes.set(validBytes, 7);
+
+    vi.stubGlobal('Worker', class {
+      onmessage: (event: unknown) => void = () => {};
+      terminate() {}
+      async postMessage(payload: { id: string; pdfBytes: Uint8Array; fileName: string }) {
+        try {
+          const pages = await renderAndAnalyzePdfPages(payload.pdfBytes, payload.fileName);
+          this.onmessage({ data: { id: payload.id, type: 'analyze-pdf-result', pages } });
+        } catch (error) {
+          this.onmessage({ data: { id: payload.id, type: 'analyze-pdf-error', errorMessage: String(error) } });
+        }
+      }
+    });
+
+    const imported = await importFilesBatch([
+      new File([paddedBytes], 'scanned-doc.dat', { type: 'application/octet-stream' }),
+    ]);
+    expect(imported.errors).toHaveLength(0);
+    expect(imported.documents).toHaveLength(1);
+    expect(imported.pages).toHaveLength(1);
+    expect(imported.pages[0].previewLines?.join(' ')).toContain('Recovered PDF Page');
+
+    const storeState = useAppStore.getState();
+    const exported = await exportImposedPdf({
+      documents: imported.documents,
+      pages: imported.pages,
+      layout: storeState.layout,
+      effects: storeState.effects,
+      watermark: storeState.watermark,
+      pageNumbering: storeState.pageNumbering,
+      overlays: [],
+      allPages: imported.pages,
+      userName: 'tester',
+    });
+    const checkPdf = await PDFDocument.load(exported);
+    expect(checkPdf.getPageCount()).toBe(1);
+  });
+});
+

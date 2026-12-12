@@ -6,12 +6,14 @@ import { promisify } from 'node:util';
 import type {
   DuplexMode,
   PaperSizeId,
+  PrinterDiagnosticsResult,
   PrinterInfo,
   PrinterMarginRequest,
   PrinterMarginResult,
   PrinterPaperOption,
   PrinterProfileSettings,
   PrinterStatus,
+  PrinterTroubleshootFixAction,
   PrintJobRequest,
   SpoolerJobInfo,
   SpoolerJobStatus,
@@ -20,6 +22,7 @@ import type {
 import {
   STANDARD_PAPER_SIZES,
   VIRTUAL_PRINTER_DEFAULT_NAME,
+  buildPrinterDiagnosticsResult,
   sanitizeDriverText,
 } from '../shared/models';
 
@@ -1308,9 +1311,11 @@ export function buildWindowsPrintPowerShellScript(jsonPath: string): string {
     '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
     'Add-Type -AssemblyName System.Drawing',
     "$Win32Code = @'\r\n" + WIN32_DEVMODE_CSHARP + "\r\n'@",
-    'if (-not ([System.Management.Automation.PSTypeName]"PrintStudioWin32DevMode").Type) {',
-    '  Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition $Win32Code',
-    '}',
+    'try {',
+    '  if (-not ([System.Management.Automation.PSTypeName]"PrintStudioWin32DevMode").Type) {',
+    '    Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition $Win32Code',
+    '  }',
+    '} catch {}',
     USER_PRINT_TICKET_HELPER_PS,
     `$cfg = Get-Content -LiteralPath '${escapedJsonPath}' -Raw -Encoding UTF8 | ConvertFrom-Json`,
     'function Invoke-PrintDocumentDispatch {',
@@ -1321,7 +1326,15 @@ export function buildWindowsPrintPowerShellScript(jsonPath: string): string {
     '  $maxCopies = if ($ps.MaximumCopies -gt 0) { [int]$ps.MaximumCopies } else { 999 }',
     '  $targetCopies = [int][Math]::Max(1, [Math]::Min($maxCopies, [int]$cfg.copies))',
     '  if (-not $safeMode) {',
-    '    Sync-PrintStudioUserPrintTicket $cfg',
+    '    $needsTicketSync = [bool](',
+    '      ($cfg.staple -and [string]$cfg.staple -ne "None") -or',
+    '      ($cfg.holePunch -and [string]$cfg.holePunch -ne "None") -or',
+    '      ($cfg.fold -and [string]$cfg.fold -ne "None") -or',
+    '      ($cfg.outputBin -and [string]$cfg.outputBin -ne "Auto") -or',
+    '      [bool]$cfg.borderless -or',
+    '      ($cfg.mediaType -and [string]$cfg.mediaType -ne "Plain Paper")',
+    '    )',
+    '    if ($needsTicketSync) { try { Sync-PrintStudioUserPrintTicket $cfg } catch {} }',
     '    try {',
     '      [void][PrintStudioWin32DevMode]::ConfigurePrinterSettingsForPrint(',
     '        $ps,',
@@ -1444,10 +1457,16 @@ export function buildWindowsPrintPowerShellScript(jsonPath: string): string {
     '}',
     '$files = @($cfg.imagePaths)',
     'try {',
-    '  Invoke-PrintDocumentDispatch $false',
+    '  try {',
+    '    Invoke-PrintDocumentDispatch $false',
+    '  } catch {',
+    '    Start-Sleep -Milliseconds 250',
+    '    Invoke-PrintDocumentDispatch $true',
+    '  }',
     '} catch {',
-    '  Start-Sleep -Milliseconds 400',
-    '  Invoke-PrintDocumentDispatch $true',
+    '  $errText = if ($_.Exception -and $_.Exception.Message) { [string]$_.Exception.Message } else { [string]$_ }',
+    '  [PSCustomObject]@{ __error = $errText } | ConvertTo-Json -Compress',
+    '  exit 0',
     '}',
     '$latestJob = $null',
     'try {',
@@ -1528,6 +1547,7 @@ export async function printToWindowsPrinterViaPowerShell(
       { timeout: psTimeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }
     );
     const parsed = parseJsonSafe<{
+      __error?: string;
       JobId?: number;
       PrinterName?: string;
       DocumentTitle?: string;
@@ -1539,6 +1559,10 @@ export async function printToWindowsPrinterViaPowerShell(
       Priority?: number;
       SubmittedAt?: string;
     }>(stdout);
+
+    if (parsed?.__error) {
+      throw new Error(parsed.__error);
+    }
 
     return {
       jobId: Number(parsed?.JobId) || Math.floor(Date.now() % 100000),
@@ -1552,6 +1576,12 @@ export async function printToWindowsPrinterViaPowerShell(
       priority: Math.max(1, Math.min(99, Number(parsed?.Priority) || 1)),
       submittedAt: parsed?.SubmittedAt || new Date().toISOString(),
     };
+  } catch (err) {
+    const anyErr = err as { stderr?: string; stdout?: string; message?: string };
+    const extraOut = anyErr?.stdout ? parseJsonSafe<{ __error?: string }>(anyErr.stdout)?.__error : undefined;
+    const stderrText = typeof anyErr?.stderr === 'string' ? anyErr.stderr.trim() : '';
+    const detail = extraOut || (stderrText ? stderrText.split(/\r?\n/).slice(0, 4).join(' ') : anyErr?.message || String(err));
+    throw new Error(detail);
   } finally {
     await fs.rm(jobFile, { force: true }).catch(() => undefined);
     await fs.rm(ps1File, { force: true }).catch(() => undefined);
@@ -1684,6 +1714,233 @@ export async function setWindowsDefaultPrinterViaPowerShell(
     { timeout: 6000, windowsHide: true }
   );
   return true;
+}
+
+export async function controlWindowsSpoolerJobViaPowerShell(
+  printerName: string,
+  jobId: number,
+  action: 'pause' | 'resume' | 'restart' | 'cancel'
+): Promise<boolean> {
+  if (process.platform !== 'win32' || !printerName.trim()) return false;
+  const escaped = printerName.replace(/'/g, "''");
+  const psScript = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$name = '${escaped}'`,
+    `$id = ${Math.round(jobId)}`,
+    'if ($id -gt 0) {',
+    `  if ('${action}' -eq 'pause') { Suspend-PrintJob -PrinterName $name -ID $id }`,
+    `  elseif ('${action}' -eq 'resume') { Resume-PrintJob -PrinterName $name -ID $id }`,
+    `  elseif ('${action}' -eq 'restart') { Restart-PrintJob -PrinterName $name -ID $id }`,
+    `  elseif ('${action}' -eq 'cancel') { Remove-PrintJob -PrinterName $name -ID $id }`,
+    '}',
+    '$j = Get-CimInstance -ClassName Win32_PrintJob | Where-Object { ($_.Name -like ($name + ",*") -or $_.Name -eq $name) -and [int]$_.JobId -eq $id } | Select-Object -First 1',
+    'if ($j) {',
+    `  if ('${action}' -eq 'pause') { [void]$j.Pause() }`,
+    `  elseif ('${action}' -eq 'resume') { [void]$j.Resume() }`,
+    `  elseif ('${action}' -eq 'cancel') { [void]$j.Delete() }`,
+    '}',
+    '[PSCustomObject]@{ ok = $true } | ConvertTo-Json -Compress',
+  ].join('; ');
+  try {
+    await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+      { timeout: 6000, windowsHide: true }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function purgeWindowsPrinterQueueViaPowerShell(printerName: string): Promise<boolean> {
+  if (process.platform !== 'win32' || !printerName.trim()) return false;
+  const escaped = printerName.replace(/'/g, "''");
+  const psScript = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$name = '${escaped}'`,
+    '$jobs = @(Get-CimInstance -ClassName Win32_PrintJob | Where-Object { $_.Name -like ($name + ",*") -or $_.Name -eq $name })',
+    'foreach ($j in $jobs) { try { [void]$j.Delete() } catch {} }',
+    '$p = Get-CimInstance -ClassName Win32_Printer | Where-Object { $_.Name -eq $name } | Select-Object -First 1',
+    'if ($p) { try { [void]$p.CancelAllJobs() } catch {} }',
+    '[PSCustomObject]@{ ok = $true } | ConvertTo-Json -Compress',
+  ].join('; ');
+  try {
+    await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+      { timeout: 7000, windowsHide: true }
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Performs a fast (<500ms typical) Windows printer & spooler health check,
+ * optional safe auto-recovery, network port probe, and returns structured diagnostics.
+ */
+export async function diagnoseWindowsPrinterViaPowerShell(
+  printerName: string,
+  options?: {
+    sidecarRunning?: boolean;
+    autoFixAction?: PrinterTroubleshootFixAction;
+  }
+): Promise<PrinterDiagnosticsResult> {
+  const startedAt = Date.now();
+  const sidecarRunning = options?.sidecarRunning ?? false;
+  const cleanName = printerName?.trim() || '';
+
+  if (process.platform !== 'win32') {
+    return buildPrinterDiagnosticsResult({
+      printerName: cleanName,
+      exists: false,
+      isVirtual: isVirtualPrinterName(cleanName),
+      status: 'Offline',
+      spoolerRunning: false,
+      sidecarRunning,
+      checkDurationMs: Date.now() - startedAt,
+    });
+  }
+
+  const escaped = cleanName.replace(/'/g, "''");
+  const fix = options?.autoFixAction ?? '';
+
+  const psScript = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    `$target = '${escaped}'`,
+    `$fix = '${fix}'`,
+    '$spoolerSvc = Get-Service -Name Spooler | Select-Object -First 1',
+    '$spoolerRunning = ($spoolerSvc -and [string]$spoolerSvc.Status -eq "Running")',
+    '$p = $null',
+    'if ($target) {',
+    '  $p = Get-CimInstance -ClassName Win32_Printer | Where-Object { $_.Name -ieq $target } | Select-Object -First 1',
+    '  if (-not $p) { $p = Get-WmiObject -Class Win32_Printer | Where-Object { $_.Name -ieq $target } | Select-Object -First 1 }',
+    '}',
+    'if ($p -and $fix) {',
+    '  if ($fix -eq "resume-printer") {',
+    '    try { Resume-Printer -Name $p.Name } catch {}',
+    '    try { if ($p.WorkOffline) { Set-Printer -Name $p.Name -WorkOffline $false } } catch {}',
+    '    try { [void]$p.Resume() } catch {}',
+    '    $p = Get-CimInstance -ClassName Win32_Printer | Where-Object { $_.Name -ieq $target } | Select-Object -First 1',
+    '  } elseif ($fix -eq "resume-jobs") {',
+    '    foreach ($pj in @(Get-PrintJob -PrinterName $p.Name)) { try { Resume-PrintJob -InputObject $pj } catch {} }',
+    '  } elseif ($fix -eq "purge-queue") {',
+    '    foreach ($j in @(Get-CimInstance -ClassName Win32_PrintJob | Where-Object { $_.Name -like ($p.Name + ",*") -or $_.Name -eq $p.Name })) { try { [void]$j.Delete() } catch {} }',
+    '    try { [void]$p.CancelAllJobs() } catch {}',
+    '  }',
+    '}',
+    '$jobs = @()',
+    'if ($p) {',
+    '  $jobs = @(Get-CimInstance -ClassName Win32_PrintJob | Where-Object { $_.Name -like ($p.Name + ",*") -or $_.Name -eq $p.Name })',
+    '}',
+    '$errCount = 0; $pausedCount = 0',
+    'foreach ($j in $jobs) {',
+    '  $st = [string]$j.Status',
+    '  if ($st -match "error") { $errCount++ }',
+    '  elseif ($st -match "paused") { $pausedCount++ }',
+    '}',
+    '$netReachable = $null',
+    'if ($p -and $p.PortName) {',
+    '  $portStr = [string]$p.PortName',
+    '  if ($portStr -match "(?:IP_)?(\\d{1,3}(?:\\.\\d{1,3}){3})") {',
+    '    $ipHost = $Matches[1]',
+    '    $netReachable = $false',
+    '    foreach ($tcpPort in @(9100, 515, 631, 445)) {',
+    '      try {',
+    '        $client = New-Object System.Net.Sockets.TcpClient',
+    '        $ar = $client.BeginConnect($ipHost, $tcpPort, $null, $null)',
+    '        $ok = $ar.AsyncWaitHandle.WaitOne(280, $false)',
+    '        if ($ok -and $client.Connected) { $netReachable = $true; $client.Close(); break }',
+    '        $client.Close()',
+    '      } catch {}',
+    '    }',
+    '  }',
+    '}',
+    '[PSCustomObject]@{',
+    '  SpoolerRunning = [bool]$spoolerRunning',
+    '  Exists = [bool]($null -ne $p)',
+    '  Name = if ($p) { [string]$p.Name } else { $target }',
+    '  DriverName = if ($p) { [string]$p.DriverName } else { "" }',
+    '  PortName = if ($p) { [string]$p.PortName } else { "" }',
+    '  Network = if ($p) { [bool]$p.Network } else { $false }',
+    '  WorkOffline = if ($p) { [bool]$p.WorkOffline } else { $false }',
+    '  PrinterStatus = if ($p) { [int]$p.PrinterStatus } else { 7 }',
+    '  DetectedErrorState = if ($p) { [int]$p.DetectedErrorState } else { 0 }',
+    '  JobsInQueue = [int]$jobs.Count',
+    '  ErrorJobsCount = [int]$errCount',
+    '  PausedJobsCount = [int]$pausedCount',
+    '  NetworkReachable = $netReachable',
+    '} | ConvertTo-Json -Compress',
+  ].join('; ');
+
+  try {
+    const { stdout } = await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+      { timeout: 6500, windowsHide: true, maxBuffer: 512 * 1024, encoding: 'utf8' }
+    );
+    const parsed = parseJsonSafe<{
+      SpoolerRunning?: boolean;
+      Exists?: boolean;
+      Name?: string;
+      DriverName?: string;
+      PortName?: string;
+      Network?: boolean;
+      WorkOffline?: boolean;
+      PrinterStatus?: number;
+      DetectedErrorState?: number;
+      JobsInQueue?: number;
+      ErrorJobsCount?: number;
+      PausedJobsCount?: number;
+      NetworkReachable?: boolean | null;
+    }>(stdout);
+
+    if (!parsed) {
+      throw new Error('Empty diagnostic output');
+    }
+
+    const pName = sanitizeDriverText(parsed.Name) || cleanName;
+    const portName = sanitizeDriverText(parsed.PortName) || undefined;
+    const status = mapWin32PrinterStatus({
+      WorkOffline: parsed.WorkOffline,
+      PrinterStatus: parsed.PrinterStatus,
+      DetectedErrorState: parsed.DetectedErrorState,
+    });
+    const isNetwork =
+      Boolean(parsed.Network) ||
+      pName.startsWith('\\\\') ||
+      Boolean(portName && portName.toUpperCase().startsWith('IP_'));
+
+    return buildPrinterDiagnosticsResult({
+      printerName: pName,
+      exists: Boolean(parsed.Exists),
+      isVirtual: isVirtualPrinterName(pName),
+      isNetwork,
+      status,
+      spoolerRunning: Boolean(parsed.SpoolerRunning),
+      sidecarRunning,
+      portName,
+      driverName: sanitizeDriverText(parsed.DriverName) || undefined,
+      networkReachable: parsed.NetworkReachable ?? null,
+      jobsInQueue: parsed.JobsInQueue ?? 0,
+      errorJobsCount: parsed.ErrorJobsCount ?? 0,
+      pausedJobsCount: parsed.PausedJobsCount ?? 0,
+      checkDurationMs: Date.now() - startedAt,
+    });
+  } catch {
+    return buildPrinterDiagnosticsResult({
+      printerName: cleanName,
+      exists: false,
+      isVirtual: isVirtualPrinterName(cleanName),
+      status: 'Error',
+      spoolerRunning: false,
+      sidecarRunning,
+      checkDurationMs: Date.now() - startedAt,
+    });
+  }
 }
 
 export function enrichVirtualPrinterInfo(

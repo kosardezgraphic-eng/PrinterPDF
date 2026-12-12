@@ -9,7 +9,7 @@ import {
   Star,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { PrinterRetryButton } from './PrinterStatus';
+import { PrinterDiagnosticsCard, PrinterRetryButton } from './PrinterStatus';
 import {
   STANDARD_PAPER_SIZES,
   findSavedPrinterConfigKey,
@@ -35,6 +35,7 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
     resetPrinterHardwareDefault,
     setAppDefaultPrinter,
     openPrinterPreferences,
+    printerDiagnostics,
   } = useAppStore();
 
   const isFa = settings.language === 'fa';
@@ -728,6 +729,17 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
                   </div>
                 </label>
               </div>
+
+              {/* Live Printer Readiness & Troubleshooting */}
+              <PrinterDiagnosticsCard
+                printerName={activeEntry.name}
+                diagnostics={
+                  printerDiagnostics?.printerName === activeEntry.name
+                    ? printerDiagnostics
+                    : null
+                }
+                compact
+              />
 
               {/* Footer Actions */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-slate-800">

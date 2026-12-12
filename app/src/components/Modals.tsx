@@ -18,9 +18,14 @@ import {
   Keyboard,
   SaveAll,
   Sparkles,
+  Wrench,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { PrinterRetryButton, PrinterServiceStatus } from './PrinterStatus';
+import {
+  PrinterDiagnosticsCard,
+  PrinterRetryButton,
+  PrinterServiceStatus,
+} from './PrinterStatus';
 import { SettingsPresetPanel } from './SettingsPresets';
 import { SettingsPrinterHardwareSection } from './SettingsPrinterHardwareSection';
 import { PageSetupModal } from './PageSetupModal';
@@ -68,6 +73,8 @@ export const ModalsAndToasts: React.FC = () => {
     quickPrintCollate,
     pendingDuplexPrint,
     printProgress,
+    printerDiagnostics,
+    isDiagnosingPrinter,
     pdfPreviewModal,
     toasts,
     setModalState,
@@ -76,6 +83,7 @@ export const ModalsAndToasts: React.FC = () => {
     updatePrinterProfile,
     setQuickPrintCollate,
     openPrinterPreferences,
+    diagnosePrinter,
     submitPrintJob,
     confirmDuplexPrint,
     dismissDuplexPrint,
@@ -651,6 +659,14 @@ export const ModalsAndToasts: React.FC = () => {
                 </div>
 
                 <PrinterServiceStatus />
+                {selectedPrinter && (
+                  <PrinterDiagnosticsCard
+                    printerName={selectedPrinter.name}
+                    diagnostics={printerDiagnostics}
+                    autoCheckOnMount
+                    compact
+                  />
+                )}
 
                 <div className="grid grid-cols-2 gap-2">
                   <div>
@@ -2282,7 +2298,80 @@ export const ModalsAndToasts: React.FC = () => {
                 </div>
               </div>
 
-              <div className="mt-5 flex items-center justify-end gap-2">
+              {printProgress.stage === 'error' && (
+                <div className="mt-3 space-y-2">
+                  {printProgress.diagnostics && printProgress.diagnostics.issues.length > 0 ? (
+                    <div
+                      data-print-progress-diagnostics
+                      className="max-h-44 space-y-1.5 overflow-y-auto rounded-xl border border-rose-200 bg-rose-50/75 p-3 text-[11px] dark:border-rose-500/35 dark:bg-rose-950/30"
+                    >
+                      <div className="font-bold text-rose-900 dark:text-rose-200">
+                        {isFa ? 'نتیجه عیب‌یابی پرینتر:' : 'Printer Troubleshooting:'}
+                      </div>
+                      {printProgress.diagnostics.issues.map((issue) => (
+                        <div
+                          key={issue.code}
+                          data-print-error-issue={issue.code}
+                          className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-rose-200/80 bg-white/85 px-2.5 py-1.5 dark:border-rose-500/25 dark:bg-slate-900/75"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="font-bold text-slate-900 dark:text-slate-100">
+                              {isFa ? issue.titleFa : issue.titleEn}
+                            </div>
+                            <div className="text-[10.5px] text-slate-600 dark:text-slate-300">
+                              {isFa ? issue.detailFa : issue.detailEn}
+                            </div>
+                          </div>
+                          {issue.fixAction && (
+                            <button
+                              type="button"
+                              data-print-error-fix={issue.fixAction}
+                              disabled={isDiagnosingPrinter}
+                              onClick={() =>
+                                void diagnosePrinter(
+                                  printProgress.printerName,
+                                  issue.fixAction
+                                )
+                              }
+                              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-sky-500 disabled:opacity-50 cursor-pointer"
+                            >
+                              <Wrench className="h-3 w-3" />
+                              <span>
+                                {isFa
+                                  ? issue.fixLabelFa || 'رفع مشکل'
+                                  : issue.fixLabelEn || 'Auto Fix'}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        data-print-error-diagnose
+                        disabled={isDiagnosingPrinter}
+                        onClick={() => void diagnosePrinter(printProgress.printerName)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                      >
+                        <Wrench className="h-3 w-3" />
+                        <span>
+                          {isDiagnosingPrinter
+                            ? isFa
+                              ? 'در حال عیب‌یابی...'
+                              : 'Diagnosing...'
+                            : isFa
+                              ? 'عیب‌یابی مشکل پرینتر'
+                              : 'Diagnose Printer Issue'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
                 {!isTerminal ? (
                   <button
                     type="button"
@@ -2295,9 +2384,25 @@ export const ModalsAndToasts: React.FC = () => {
                   </button>
                 ) : (
                   <>
+                    {printProgress.stage === 'error' &&
+                      printProgress.retryRequest &&
+                      printProgress.diagnostics &&
+                      printProgress.diagnostics.exists &&
+                      printProgress.diagnostics.spoolerRunning &&
+                      !printProgress.diagnostics.isReady && (
+                        <button
+                          type="button"
+                          data-print-force-retry
+                          onClick={() => void retryLastPrintJob({ skipReadinessCheck: true })}
+                          className="rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-500/50 dark:bg-amber-500/15 dark:text-amber-200 whitespace-nowrap cursor-pointer"
+                        >
+                          {isFa ? 'ارسال به هر حال' : 'Send Anyway'}
+                        </button>
+                      )}
                     {printProgress.stage === 'error' && printProgress.retryRequest && (
                       <button
                         type="button"
+                        data-print-retry-btn
                         onClick={() => void retryLastPrintJob()}
                         className="flex items-center gap-1.5 rounded-xl bg-sky-600 px-4 py-2 text-xs font-bold text-white hover:bg-sky-500 whitespace-nowrap cursor-pointer"
                       >

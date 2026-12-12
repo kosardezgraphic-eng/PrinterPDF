@@ -5,6 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import {
+  diagnoseWindowsPrinterViaPowerShell,
   printToWindowsPrinterViaPowerShell,
   queryWindowsPrinterMarginsViaPowerShell,
   queryWindowsPrintersViaPowerShell,
@@ -12,7 +13,12 @@ import {
   setWindowsDefaultPrinterViaPowerShell,
 } from './electron/windowsPrinterFallback';
 import { listInstalledSystemFonts } from './electron/systemFonts';
-import type { PrinterMarginRequest, PrintJobRequest } from './shared/models';
+import type {
+  PrinterMarginRequest,
+  PrinterTroubleshootFixAction,
+  PrintJobRequest,
+} from './shared/models';
+import { buildPrinterDiagnosticsResult } from './shared/models';
 
 function readJsonBody<T>(req: { on: (event: string, cb: (chunk?: any) => void) => void }): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -106,6 +112,43 @@ function windowsPrinterBridgePlugin(): Plugin {
       }
     });
 
+    middlewares.use('/api/windows-diagnose-printer', async (req, res) => {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      try {
+        const body = req.method === 'POST'
+          ? await readJsonBody<{ printerName?: string; autoFixAction?: PrinterTroubleshootFixAction }>(req)
+          : {};
+        const printerName = typeof body.printerName === 'string' ? body.printerName.trim() : '';
+        if (process.platform !== 'win32') {
+          res.end(
+            JSON.stringify({
+              supported: false,
+              ...buildPrinterDiagnosticsResult({
+                printerName,
+                exists: false,
+                status: 'Offline',
+                spoolerRunning: false,
+                sidecarRunning: false,
+              }),
+            })
+          );
+          return;
+        }
+        const result = await diagnoseWindowsPrinterViaPowerShell(printerName, {
+          sidecarRunning: false,
+          autoFixAction: body.autoFixAction,
+        });
+        res.end(JSON.stringify(result));
+      } catch (error) {
+        res.statusCode = 500;
+        res.end(
+          JSON.stringify({
+            error: error instanceof Error ? error.message : String(error),
+          })
+        );
+      }
+    });
+
     middlewares.use('/api/windows-print-job', async (req, res) => {
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       if (process.platform !== 'win32' || req.method !== 'POST') {
@@ -113,18 +156,22 @@ function windowsPrinterBridgePlugin(): Plugin {
         res.end(JSON.stringify({ error: 'Direct Windows spooler printing requires Windows host.' }));
         return;
       }
-      const tempImagePaths: string[] = [];
+      let tempImagePaths: string[] = [];
       try {
         const body = await readJsonBody<{
           request: PrintJobRequest;
           pageImagesBase64?: string[];
         }>(req);
         const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        for (let i = 0; i < (body.pageImagesBase64?.length ?? 0); i++) {
-          const p = path.join(os.tmpdir(), `printstudio-http-${stamp}-${i + 1}.png`);
-          await fs.writeFile(p, Buffer.from(body.pageImagesBase64![i], 'base64'));
-          tempImagePaths.push(p);
-        }
+        tempImagePaths = await Promise.all(
+          (body.pageImagesBase64 ?? []).map(async (b64, i) => {
+            const buf = Buffer.from(b64, 'base64');
+            const isJpeg = buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+            const p = path.join(os.tmpdir(), `printstudio-http-${stamp}-${i + 1}.${isJpeg ? 'jpg' : 'png'}`);
+            await fs.writeFile(p, buf);
+            return p;
+          })
+        );
         const job = await printToWindowsPrinterViaPowerShell(body.request, tempImagePaths);
         res.end(JSON.stringify(job));
       } catch (error) {
@@ -211,6 +258,9 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 4173,
     allowedHosts: true,
+  },
+  worker: {
+    format: 'es',
   },
   build: {
     rollupOptions: {
