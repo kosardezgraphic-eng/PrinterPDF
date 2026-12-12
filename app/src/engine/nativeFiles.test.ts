@@ -68,6 +68,8 @@ describe('native file bridge', () => {
     expect(mimeFromPath('/home/mina/album.JPEG')).toBe('image/jpeg');
     expect(mimeFromPath('/tmp/deck.pdf')).toBe('application/pdf');
     expect(mimeFromPath('/tmp/sheet.tiff')).toBe('image/tiff');
+    expect(mimeFromPath('C:\\Projects\\job.prsp')).toBe('application/x-printstudio-project');
+    expect(mimeFromPath('C:\\Projects\\legacy.psp')).toBe('application/x-printstudio-project');
     expect(mimeFromPath('/tmp/no-extension')).toBe('application/octet-stream');
     expect(baseName('C:\\Users\\mina\\Scan.PNG')).toBe('Scan.PNG');
     expect(baseName('/home/mina/a/b.pdf')).toBe('b.pdf');

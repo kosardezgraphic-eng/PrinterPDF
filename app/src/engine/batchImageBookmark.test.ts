@@ -204,7 +204,7 @@ describe('Batch image bookmark grouping & independent text box size/justify UI',
     vi.restoreAllMocks();
   });
 
-  it('embeds image & document bytes inside .psp project saves and restores them cleanly on another machine', async () => {
+  it('embeds image & document bytes inside .prsp project saves and restores them cleanly on another machine', async () => {
     const imgFile = await makePngFile('embedded-photo.png', 25, 130, 210);
     const batch = await importFilesBatch([imgFile]);
     expect(batch.documents[0].rawBytes?.byteLength).toBeGreaterThan(20);
@@ -236,6 +236,23 @@ describe('Batch image bookmark grouping & independent text box size/justify UI',
     );
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
 
+    const setAttrSpy = vi.spyOn(HTMLAnchorElement.prototype, 'setAttribute');
+    let downloadedName = '';
+    const origCreateElement = document.createElement.bind(document);
+    vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+      const el = origCreateElement(tagName);
+      if (tagName.toLowerCase() === 'a') {
+        Object.defineProperty(el, 'download', {
+          configurable: true,
+          get: () => downloadedName,
+          set: (val: string) => {
+            downloadedName = val;
+          },
+        });
+      }
+      return el;
+    });
+
     useAppStore.setState({
       documents: docsWithPreDeskew,
       pages: pagesWithBlob,
@@ -245,7 +262,9 @@ describe('Batch image bookmark grouping & independent text box size/justify UI',
     });
 
     useAppStore.getState().savePspProject('PortableProject');
+    expect(downloadedName).toBe('PortableProject.prsp');
     expect(capturedJson.length).toBeGreaterThan(50);
+    setAttrSpy.mockRestore();
 
     // Saved project must embed rawBytesBase64 + data URLs (zero ephemeral blob: links)
     const parsedSaved = JSON.parse(capturedJson) as {
@@ -266,9 +285,13 @@ describe('Batch image bookmark grouping & independent text box size/justify UI',
       overlays: [],
     });
 
-    await useAppStore.getState().openPspProjectFile({
-      text: async () => capturedJson,
-    } as unknown as File);
+    await useAppStore.getState().importFiles([
+      {
+        name: 'PortableProject.prsp',
+        type: 'application/x-printstudio-project',
+        text: async () => capturedJson,
+      } as unknown as File,
+    ]);
 
     const reopened = useAppStore.getState();
     expect(reopened.documents).toHaveLength(1);

@@ -1682,10 +1682,21 @@ export const useAppStore = create<AppState>((set, get) => {
 
     importFiles: async (files: File[]) => {
       if (files.length === 0) return;
+      const isProjectFile = (file: File) =>
+        /\.(prsp|psp)$/i.test(file.name ?? '') ||
+        file.type === 'application/x-printstudio-project';
+      const projectFiles = files.filter(isProjectFile);
+      const docFiles = files.filter((file) => !isProjectFile(file));
+
+      if (projectFiles.length > 0) {
+        await get().openPspProjectFile(projectFiles[projectFiles.length - 1]);
+      }
+      if (docFiles.length === 0) return;
+
       const before = captureSnapshot(get());
       const autoDeskew = get().settings.autoDeskewOnImport ?? false;
       const { importFilesBatch } = await import('../engine/pdfService');
-      const result = await importFilesBatch(files, undefined, { autoDeskew });
+      const result = await importFilesBatch(docFiles, undefined, { autoDeskew });
 
       if (result.documents.length > 0) {
         set((state) => {
@@ -6204,10 +6215,12 @@ export const useAppStore = create<AppState>((set, get) => {
         ?.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
         .trim();
       const fileName = cleanCustom
-        ? cleanCustom.toLowerCase().endsWith('.psp')
+        ? cleanCustom.toLowerCase().endsWith('.prsp')
           ? cleanCustom
-          : `${cleanCustom}.psp`
-        : `PrintStudio-Session-${Date.now()}.psp`;
+          : cleanCustom.toLowerCase().endsWith('.psp')
+            ? `${cleanCustom.slice(0, -4)}.prsp`
+            : `${cleanCustom}.prsp`
+        : `PrintStudio-Session-${Date.now()}.prsp`;
       triggerBlobDownload(
         JSON.stringify(project, null, 2),
         fileName,
@@ -6217,8 +6230,8 @@ export const useAppStore = create<AppState>((set, get) => {
         type: 'success',
         title:
           state.settings.language === 'fa'
-            ? `پروژه (${fileName}) با فرمت .psp ذخیره شد`
-            : `Project (${fileName}) saved as .psp file`,
+            ? `پروژه (${fileName}) با فرمت .prsp ذخیره شد`
+            : `Project (${fileName}) saved as .prsp file`,
       });
     },
 
@@ -6337,16 +6350,16 @@ export const useAppStore = create<AppState>((set, get) => {
           type: 'success',
           title:
             get().settings.language === 'fa'
-              ? 'پروژه .psp با موفقیت بازیابی شد'
-              : 'Restored .psp project session',
+              ? 'پروژه .prsp با موفقیت بازیابی شد'
+              : 'Restored .prsp project session',
         });
       } catch {
         get().addToast({
           type: 'error',
           title:
             get().settings.language === 'fa'
-              ? 'فایل پروژه .psp معتبر نیست'
-              : 'Invalid .psp project file',
+              ? 'فایل پروژه .prsp معتبر نیست'
+              : 'Invalid .prsp project file',
         });
       }
     },
@@ -7038,53 +7051,6 @@ export const useAppStore = create<AppState>((set, get) => {
 
       try {
         ensureNotCanceled();
-        if (!options?.skipReadinessCheck) {
-          const preflightDiag = await ipcBridge
-            .diagnosePrinter(printerName)
-            .catch(() => null);
-          ensureNotCanceled();
-          if (preflightDiag) {
-            set({ printerDiagnostics: preflightDiag });
-            const hasBlockingIssue =
-              !preflightDiag.spoolerRunning ||
-              !preflightDiag.exists ||
-              !preflightDiag.isOnline ||
-              preflightDiag.status === 'Paused' ||
-              preflightDiag.status === 'PaperJam' ||
-              preflightDiag.status === 'OutOfPaper' ||
-              preflightDiag.status === 'DoorOpen' ||
-              preflightDiag.status === 'Error' ||
-              preflightDiag.networkReachable === false ||
-              preflightDiag.issues.some((iss) => iss.severity === 'error');
-            if (hasBlockingIssue) {
-              const diagSummary = isFa
-                ? preflightDiag.summaryFa
-                : preflightDiag.summaryEn;
-              ipcBridge.reportTaskProgress({ active: true, percent: 12, mode: 'error' });
-              set((s) => ({
-                printProgress:
-                  activePrintRunId === runId && s.printProgress
-                    ? {
-                        ...s.printProgress,
-                        stage: 'error',
-                        percent: 12,
-                        errorMessage: diagSummary,
-                        retryRequest: finalRequest,
-                        diagnostics: preflightDiag,
-                      }
-                    : s.printProgress,
-              }));
-              state.addToast({
-                type: 'error',
-                title: isFa
-                  ? `پرینتر «${printerName}» آماده چاپ نیست`
-                  : `Printer "${printerName}" is not ready`,
-                message: diagSummary,
-              });
-              return;
-            }
-          }
-        }
 
         const { exportImposedPdf, renderPdfToSheetPngs } = await import('../engine/pdfService');
         let imposedPdfBytes = await exportImposedPdf({
@@ -8959,27 +8925,6 @@ export const useAppStore = create<AppState>((set, get) => {
                     : {}),
                 }
               : plan.request;
-
-            const batchDiag = await ipcBridge
-              .diagnosePrinter(effectiveBatchRequest.printerName)
-              .catch(() => null);
-            if (
-              batchDiag &&
-              (!batchDiag.spoolerRunning ||
-                !batchDiag.exists ||
-                !batchDiag.isOnline ||
-                batchDiag.status === 'Paused' ||
-                batchDiag.status === 'PaperJam' ||
-                batchDiag.status === 'OutOfPaper' ||
-                batchDiag.status === 'DoorOpen' ||
-                batchDiag.status === 'Error' ||
-                batchDiag.networkReachable === false ||
-                batchDiag.issues.some((iss) => iss.severity === 'error'))
-            ) {
-              throw new Error(
-                liveState.settings.language === 'fa' ? batchDiag.summaryFa : batchDiag.summaryEn
-              );
-            }
 
             const { exportImposedPdf, renderPdfToSheetPngs } = await import('../engine/pdfService');
             const imposedPdfBytes = await exportImposedPdf({

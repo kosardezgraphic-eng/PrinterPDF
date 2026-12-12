@@ -733,6 +733,7 @@ export interface SpoolerJobInfo {
 export type PrinterIssueSeverity = 'error' | 'warning' | 'info';
 
 export type PrinterTroubleshootFixAction =
+  | 'start-spooler'
   | 'restart-sidecar'
   | 'resume-printer'
   | 'resume-jobs'
@@ -752,7 +753,8 @@ export interface PrinterDiagnosticIssue {
     | 'LOW_TONER'
     | 'NETWORK_UNREACHABLE'
     | 'QUEUE_STUCK_JOBS'
-    | 'SIDECAR_DOWN';
+    | 'SIDECAR_DOWN'
+    | 'DIAGNOSTIC_PROBE_FAILED';
   severity: PrinterIssueSeverity;
   titleFa: string;
   titleEn: string;
@@ -802,6 +804,8 @@ export function buildPrinterDiagnosticsResult(input: {
   errorJobsCount?: number;
   pausedJobsCount?: number;
   checkDurationMs?: number;
+  probeFailed?: boolean;
+  probeError?: string;
 }): PrinterDiagnosticsResult {
   const issues: PrinterDiagnosticIssue[] = [];
   const jobsInQueue = Math.max(0, input.jobsInQueue ?? 0);
@@ -810,27 +814,44 @@ export function buildPrinterDiagnosticsResult(input: {
   const isVirtual = Boolean(input.isVirtual);
   const isNetwork = Boolean(input.isNetwork);
 
-  if (!input.spoolerRunning) {
+  if (input.probeFailed) {
     issues.push({
-      code: 'SPOOLER_STOPPED',
-      severity: 'error',
-      titleFa: 'سرویس Print Spooler ویندوز متوقف است',
-      titleEn: 'Windows Print Spooler service is stopped',
-      detailFa: 'برای ارسال کار چاپ، سرویس Spooler ویندوز باید در حال اجرا باشد. در Services ویندوز سرویس Print Spooler را Start کنید.',
-      detailEn: 'The Windows Print Spooler service is not running. Start "Print Spooler" in Windows Services.',
-    });
-  }
-
-  if (!input.exists) {
-    issues.push({
-      code: 'PRINTER_NOT_FOUND',
-      severity: 'error',
-      titleFa: `پرینتر «${input.printerName}» در سیستم یافت نشد`,
-      titleEn: `Printer "${input.printerName}" was not found`,
-      detailFa: 'پرینتر ممکن است حذف، تغییر نام یافته یا دسترسی آن قطع شده باشد. لیست پرینترها را بروزرسانی کنید.',
-      detailEn: 'This queue is missing from Windows printers. Refresh the printer list or reconnect the device.',
+      code: 'DIAGNOSTIC_PROBE_FAILED',
+      severity: 'warning',
+      titleFa: 'بررسی خودکار وضعیت ویندوز کامل نشد',
+      titleEn: 'Windows live status probe did not complete',
+      detailFa:
+        'استعلام مستقیم وضعیت پرینتر از ویندوز به خطا خورد یا زمان‌بر شد؛ اما همچنان می‌توانید چاپ را ارسال کنید.' +
+        (input.probeError ? ` (${input.probeError})` : ''),
+      detailEn:
+        'Live status verification could not complete cleanly, but print dispatch remains available.' +
+        (input.probeError ? ` (${input.probeError})` : ''),
     });
   } else {
+    if (!input.spoolerRunning) {
+      issues.push({
+        code: 'SPOOLER_STOPPED',
+        severity: 'error',
+        titleFa: 'سرویس Print Spooler ویندوز متوقف است',
+        titleEn: 'Windows Print Spooler service is stopped',
+        detailFa: 'برای ارسال کار چاپ، سرویس Spooler ویندوز باید در حال اجرا باشد. دکمه زیر یا بخش Services ویندوز را برای شروع سرویس بزنید.',
+        detailEn: 'The Windows Print Spooler service is not running. Start "Print Spooler" via the button or Windows Services.',
+        fixAction: 'start-spooler',
+        fixLabelFa: 'راه‌اندازی Print Spooler',
+        fixLabelEn: 'Start Spooler',
+      });
+    }
+
+    if (!input.exists) {
+      issues.push({
+        code: 'PRINTER_NOT_FOUND',
+        severity: 'error',
+        titleFa: `پرینتر «${input.printerName}» در سیستم یافت نشد`,
+        titleEn: `Printer "${input.printerName}" was not found`,
+        detailFa: 'پرینتر ممکن است حذف، تغییر نام یافته یا دسترسی آن قطع شده باشد. لیست پرینترها را بروزرسانی کنید.',
+        detailEn: 'This queue is missing from Windows printers. Refresh the printer list or reconnect the device.',
+      });
+    } else {
     if (input.status === 'Offline') {
       issues.push({
         code: 'PRINTER_OFFLINE',
@@ -867,11 +888,11 @@ export function buildPrinterDiagnosticsResult(input: {
     } else if (input.status === 'OutOfPaper') {
       issues.push({
         code: 'PAPER_OUT',
-        severity: 'error',
-        titleFa: 'سینی کاغذ پرینتر خالی است',
-        titleEn: 'Printer is out of paper',
-        detailFa: 'در سینی انتخاب‌شده کاغذ قرار دهید و آماده بودن سینی را تأیید کنید.',
-        detailEn: 'Load paper into the selected tray so the printer becomes ready.',
+        severity: 'warning',
+        titleFa: 'گزارش خالی بودن یکی از سینی‌های کاغذ',
+        titleEn: 'Printer reported an empty paper tray',
+        detailFa: 'چاپ همچنان به صف ویندوز ارسال می‌شود؛ در صورت نیاز کاغذ را در سینی مناسب قرار دهید.',
+        detailEn: 'Windows Spooler can still queue and print from available trays; load paper if prompted by the device.',
       });
     } else if (input.status === 'DoorOpen') {
       issues.push({
@@ -906,13 +927,18 @@ export function buildPrinterDiagnosticsResult(input: {
     }
 
     if (isNetwork && input.networkReachable === false) {
+      const blocksQueue = input.status === 'Offline' || input.status === 'Error';
       issues.push({
         code: 'NETWORK_UNREACHABLE',
-        severity: 'error',
+        severity: blocksQueue ? 'error' : 'warning',
         titleFa: `ارتباط شبکه با پرینتر (${input.portName || 'IP'}) برقرار نیست`,
         titleEn: `Printer network port (${input.portName || 'IP'}) is unreachable`,
-        detailFa: 'پرینتر به پورت شبکه پاسخ نمی‌دهد. روشن بودن دستگاه، کابل شبکه یا IP جدید پرینتر را بررسی کنید.',
-        detailEn: 'TCP reachability check to the printer port timed out. Verify printer power and IP/LAN connection.',
+        detailFa: blocksQueue
+          ? 'پرینتر به پورت شبکه پاسخ نمی‌دهد. روشن بودن دستگاه، کابل شبکه یا IP جدید پرینتر را بررسی کنید.'
+          : 'پورت خام شبکه پاسخ نداد اما ویندوز صف را آماده نشان می‌دهد (ممکن است پرینتر از پورت اختصاصی یا WSD استفاده کند).',
+        detailEn: blocksQueue
+          ? 'TCP reachability check to the printer port timed out. Verify printer power and IP/LAN connection.'
+          : 'Raw TCP port probe timed out, though Windows still reports the queue active (device may use WSD or a custom port).',
       });
     }
 
@@ -928,6 +954,7 @@ export function buildPrinterDiagnosticsResult(input: {
         fixLabelFa: pausedJobsCount > 0 ? 'ازسرگیری کارهای صف' : 'پاک‌سازی صف خطادار',
         fixLabelEn: pausedJobsCount > 0 ? 'Resume Queued Jobs' : 'Purge Stuck Queue',
       });
+    }
     }
   }
 
@@ -947,11 +974,13 @@ export function buildPrinterDiagnosticsResult(input: {
 
   const hasBlockingIssue = issues.some((i) => i.severity === 'error');
   const isOnline =
-    input.exists &&
-    input.status !== 'Offline' &&
-    !(isNetwork && input.networkReachable === false);
-  const isActive = input.spoolerRunning && input.exists && isOnline;
-  const isReady = isActive && !hasBlockingIssue;
+    input.probeFailed
+      ? input.status !== 'Offline'
+      : input.exists &&
+        input.status !== 'Offline' &&
+        !(isNetwork && input.networkReachable === false && input.status === 'Error');
+  const isActive = input.probeFailed ? true : input.spoolerRunning && input.exists && isOnline;
+  const isReady = input.probeFailed ? true : isActive && !hasBlockingIssue;
 
   const firstBlocking = issues.find((i) => i.severity === 'error');
   const firstWarning = issues.find((i) => i.severity === 'warning');

@@ -176,7 +176,7 @@ export const ModalsAndToasts: React.FC = () => {
   const [quickDuplexMode, setQuickDuplexMode] = useState<DuplexMode>('long-edge');
 
   // Save As modal local state
-  const [saveAsFormat, setSaveAsFormat] = useState<'pdf' | 'psp'>('pdf');
+  const [saveAsFormat, setSaveAsFormat] = useState<'pdf' | 'prsp'>('pdf');
   const [saveAsFileName, setSaveAsFileName] = useState('PrintStudio-Output');
   const [saveAsOnlyHighlighted, setSaveAsOnlyHighlighted] = useState(false);
 
@@ -2387,8 +2387,6 @@ export const ModalsAndToasts: React.FC = () => {
                     {printProgress.stage === 'error' &&
                       printProgress.retryRequest &&
                       printProgress.diagnostics &&
-                      printProgress.diagnostics.exists &&
-                      printProgress.diagnostics.spoolerRunning &&
                       !printProgress.diagnostics.isReady && (
                         <button
                           type="button"
@@ -2581,7 +2579,7 @@ export const ModalsAndToasts: React.FC = () => {
         </div>
       )}
 
-      {/* 12. SAVE AS MODAL (.pdf / .psp with custom filename) */}
+      {/* 12. SAVE AS MODAL (.pdf / .prsp with custom filename) */}
       {showSaveAsModal && (
         <div
           data-save-as-modal
@@ -2597,7 +2595,7 @@ export const ModalsAndToasts: React.FC = () => {
             onSubmit={async (e) => {
               e.preventDefault();
               const cleanName = saveAsFileName.trim() || 'PrintStudio-Output';
-              if (saveAsFormat === 'psp') {
+              if (saveAsFormat === 'prsp') {
                 savePspProject(cleanName);
                 setModalState('saveAs', false);
               } else {
@@ -2647,17 +2645,17 @@ export const ModalsAndToasts: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    data-save-as-format="psp"
-                    aria-pressed={saveAsFormat === 'psp'}
-                    onClick={() => setSaveAsFormat('psp')}
+                    data-save-as-format="prsp"
+                    aria-pressed={saveAsFormat === 'prsp'}
+                    onClick={() => setSaveAsFormat('prsp')}
                     className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 font-bold transition cursor-pointer ${
-                      saveAsFormat === 'psp'
+                      saveAsFormat === 'prsp'
                         ? 'border-sky-500 bg-sky-50 text-sky-800 dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
                         : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
                     }`}
                   >
                     <SaveAll className="h-4 w-4 text-emerald-500" aria-hidden="true" />
-                    <span>{isFa ? 'پروژه استودیو (.psp)' : 'Studio Project (.psp)'}</span>
+                    <span>{isFa ? 'پروژه استودیو (.prsp)' : 'Studio Project (.prsp)'}</span>
                   </button>
                 </div>
               </div>

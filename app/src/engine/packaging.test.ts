@@ -110,8 +110,9 @@ describe('windows packaging layout', () => {
     expect(builder).toContain('installerIcon: build/icon.ico');
     expect(builder).toContain('uninstallerIcon: build/icon.ico');
     expect(builder).toContain('installerHeaderIcon: build/icon.ico');
-    expect(builder).toContain('ext: psp');
+    expect(builder).toContain('ext: prsp');
     expect(mainProcess).toContain('icon: appIconPath');
+    expect(mainProcess).toContain('prsp');
   });
 
   it('uses a relative base path so file:// packaged builds do not open a blank screen', () => {
@@ -133,6 +134,9 @@ describe('windows packaging layout', () => {
 
     expect(nsh).toContain('!macro customInstall');
     expect(nsh).toContain('!macro customUnInstall');
+    expect(nsh).toContain('Software\\Classes\\.prsp');
+    expect(nsh).toContain('PrintStudioPro.prsp');
+    expect(nsh).toContain('SHChangeNotify');
     expect(nsh).toContain('${ifNot} ${isUpdated}');
     expect(nsh).toContain('Sysnative');
     expect(nsh).toContain('incoming-job.pdf');

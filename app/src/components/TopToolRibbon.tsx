@@ -775,24 +775,24 @@ export const TopToolRibbon: React.FC = () => {
       case 'open-project':
         return (
           <Tooltip
-            label={isFa ? 'باز کردن فایل پروژه (.psp)' : 'Open .psp project'}
+            label={isFa ? 'باز کردن فایل پروژه (.prsp)' : 'Open .prsp project'}
             shortcut="Ctrl+Shift+O"
             side="bottom"
           >
             <button
               type="button"
               data-ribbon-action="open-project"
-              aria-label={isFa ? 'باز کردن پروژه (.psp)' : 'Open project (.psp)'}
+              aria-label={isFa ? 'باز کردن پروژه (.prsp)' : 'Open project (.prsp)'}
               title={
                 isFa
-                  ? 'باز کردن فایل پروژه (.psp) — Ctrl+Shift+O'
-                  : 'Open project (.psp) — Ctrl+Shift+O'
+                  ? 'باز کردن فایل پروژه (.prsp) — Ctrl+Shift+O'
+                  : 'Open project (.prsp) — Ctrl+Shift+O'
               }
               onClick={() => pspInputRef.current?.click()}
               className={btnCls(false)}
             >
               <FolderOpen className={`${iconCls} text-amber-500`} aria-hidden="true" />
-              <span>{isFa ? 'باز کردن پروژه' : 'Open .psp'}</span>
+              <span>{isFa ? 'باز کردن پروژه' : 'Open .prsp'}</span>
             </button>
           </Tooltip>
         );
@@ -803,13 +803,13 @@ export const TopToolRibbon: React.FC = () => {
             <button
               type="button"
               data-ribbon-quick="save-project"
-              aria-label={isFa ? 'ذخیره پروژه (.psp)' : 'Save project (.psp)'}
-              title={isFa ? 'ذخیره پروژه (.psp) — Ctrl+Shift+S' : 'Save project (.psp) — Ctrl+Shift+S'}
+              aria-label={isFa ? 'ذخیره پروژه (.prsp)' : 'Save project (.prsp)'}
+              title={isFa ? 'ذخیره پروژه (.prsp) — Ctrl+Shift+S' : 'Save project (.prsp) — Ctrl+Shift+S'}
               onClick={() => savePspProject()}
               className={btnCls(false)}
             >
               <Save className={`${iconCls} text-emerald-600 dark:text-emerald-400`} aria-hidden="true" />
-              <span>{isFa ? 'ذخیره پروژه' : 'Save .psp'}</span>
+              <span>{isFa ? 'ذخیره پروژه' : 'Save .prsp'}</span>
             </button>
           </Tooltip>
         );
@@ -821,7 +821,7 @@ export const TopToolRibbon: React.FC = () => {
               type="button"
               data-ribbon-action="save-as"
               aria-label={labels.saveAs}
-              title={isFa ? 'ذخیره با نام و فرمت دلخواه (.pdf / .psp)' : 'Save As custom filename (.pdf / .psp)'}
+              title={isFa ? 'ذخیره با نام و فرمت دلخواه (.pdf / .prsp)' : 'Save As custom filename (.pdf / .prsp)'}
               onClick={() => setModalState('saveAs', true)}
               className={btnCls(false)}
             >
@@ -1792,7 +1792,7 @@ export const TopToolRibbon: React.FC = () => {
       data-ribbon-customize-mode={inlineEditMode ? 'true' : undefined}
       className="flex w-full flex-col border-b border-slate-200 bg-white text-slate-900 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
     >
-      {/* Hidden file inputs for Add Docs, Insert Image Overlay, and Open .psp */}
+      {/* Hidden file inputs for Add Docs, Insert Image Overlay, and Open .prsp */}
       <input
         ref={fileInputRef}
         type="file"
@@ -1822,7 +1822,7 @@ export const TopToolRibbon: React.FC = () => {
       <input
         ref={pspInputRef}
         type="file"
-        accept=".psp,.json"
+        accept=".prsp,.psp,.json"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];

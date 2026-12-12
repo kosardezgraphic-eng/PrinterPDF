@@ -45,14 +45,15 @@ import {
 
 /** Anything bigger than this is not something a preview app should hold in memory twice. */
 const MAX_NATIVE_FILE_BYTES = 128 * 1024 * 1024;
-/** Extensions the import pipeline can read; used to ignore stray arguments. */
-const NATIVE_FILE_EXTENSIONS = /\.(pdf|png|jpe?g|webp|gif|bmp|tiff?|psd|heic|heif|svg)$/i;
+/** Extensions the import/open pipeline can read; used to ignore stray arguments. */
+const NATIVE_FILE_EXTENSIONS = /\.(pdf|png|jpe?g|webp|gif|bmp|tiff?|psd|heic|heif|svg|prsp|psp)$/i;
+const PROJECT_FILE_EXTENSIONS = /\.(prsp|psp)$/i;
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
   webp: 'image/webp', gif: 'image/gif', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff',
   psd: 'image/vnd.adobe.photoshop', heic: 'image/heic', heif: 'image/heif',
-  svg: 'image/svg+xml',
+  svg: 'image/svg+xml', prsp: 'application/x-printstudio-project', psp: 'application/x-printstudio-project',
 };
 
 const sidecar = new PrinterSidecarClient();
@@ -627,10 +628,11 @@ function registerIpcHandlers(): void {
         });
       }
 
+      const findKnown = (list: PrinterInfo[]) =>
+        list.find((p) => p.name.trim().toLowerCase() === printerName.toLowerCase());
+      let cached = findKnown(lastKnownPrinters);
+
       if (process.platform !== 'win32') {
-        const cached = lastKnownPrinters.find(
-          (p) => p.name.toLowerCase() === printerName.toLowerCase()
-        );
         return buildPrinterDiagnosticsResult({
           printerName,
           exists: Boolean(cached),
@@ -645,13 +647,51 @@ function registerIpcHandlers(): void {
         });
       }
 
-      return diagnoseWindowsPrinterViaPowerShell(printerName, {
+      const diag = await diagnoseWindowsPrinterViaPowerShell(printerName, {
         sidecarRunning: sidecar.isRunning,
         autoFixAction:
           autoFixAction && autoFixAction !== 'restart-sidecar' && autoFixAction !== 'open-preferences'
             ? autoFixAction
             : undefined,
+        fallbackPrinter: cached
+          ? {
+              exists: true,
+              status: cached.status,
+              isNetwork: cached.isNetwork,
+              portName: cached.portName,
+              driverName: cached.driverName,
+              jobsInQueue: cached.jobsInQueue,
+            }
+          : undefined,
       });
+
+      // Cross-verify with native sidecar if WMI/PowerShell couldn't see the queue or spooler
+      if ((!diag.exists || !diag.spoolerRunning) && sidecar.isRunning && printerName) {
+        try {
+          const livePrinters = await sidecar.callRpc<PrinterInfo[]>('printer:list', {});
+          const liveMatch = findKnown(livePrinters);
+          if (liveMatch) {
+            cached = liveMatch;
+            return buildPrinterDiagnosticsResult({
+              printerName: liveMatch.name,
+              exists: true,
+              isVirtual: liveMatch.isVirtual,
+              isNetwork: liveMatch.isNetwork,
+              status: liveMatch.status,
+              spoolerRunning: true,
+              sidecarRunning: sidecar.isRunning,
+              portName: liveMatch.portName,
+              driverName: liveMatch.driverName,
+              jobsInQueue: liveMatch.jobsInQueue,
+              checkDurationMs: diag.checkDurationMs,
+            });
+          }
+        } catch {
+          // Keep original diagnostic result if sidecar query fails
+        }
+      }
+
+      return diag;
     }
   );
 
@@ -976,7 +1016,7 @@ function registerIpcHandlers(): void {
       try {
         const entries = await fs.readdir(baseDir, { withFileTypes: true });
         for (const ent of entries) {
-          if (!ent.isFile() || !NATIVE_FILE_EXTENSIONS.test(ent.name)) continue;
+          if (!ent.isFile() || !NATIVE_FILE_EXTENSIONS.test(ent.name) || PROJECT_FILE_EXTENSIONS.test(ent.name)) continue;
           const filePath = path.resolve(baseDir, ent.name);
           if (!filePath.startsWith(baseDir + path.sep)) continue;
           const stats = await fs.stat(filePath).catch(() => null);

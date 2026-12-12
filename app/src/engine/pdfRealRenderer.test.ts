@@ -247,5 +247,57 @@ describe('resilient PDF loading and recovery', () => {
     const checkPdf = await PDFDocument.load(exported);
     expect(checkPdf.getPageCount()).toBe(1);
   });
+
+  it('recovers without throwing when source PDF has dangling Contents refs during exportImposedPdf', async () => {
+    (globalThis as unknown as { pdfjsWorker: unknown }).pdfjsWorker = await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
+    globalThis.OffscreenCanvas = TestOffscreenCanvas as unknown as typeof OffscreenCanvas;
+    globalThis.Path2D = Path2D as unknown as typeof globalThis.Path2D;
+    vi.stubGlobal('Worker', class {
+      onmessage: (event: unknown) => void = () => {};
+      terminate() {}
+      async postMessage(payload: { id: string; pdfBytes: Uint8Array; fileName: string }) {
+        try {
+          const pages = await renderAndAnalyzePdfPages(payload.pdfBytes, payload.fileName);
+          this.onmessage({ data: { id: payload.id, type: 'analyze-pdf-result', pages } });
+        } catch (error) {
+          this.onmessage({ data: { id: payload.id, type: 'analyze-pdf-error', errorMessage: String(error) } });
+        }
+      }
+    });
+
+    const { PDFDocument: LocalPdfDoc, PDFName, PDFRef } = await import('pdf-lib');
+    const doc = await LocalPdfDoc.create();
+    const page = doc.addPage([400, 300]); // Landscape page
+    page.drawText('Test Dangling Content Ref', { x: 40, y: 150, size: 16 });
+    const existingContents = page.node.get(PDFName.of('Contents'));
+    expect(existingContents).toBeTruthy();
+    page.node.set(
+      PDFName.of('Contents'),
+      doc.context.obj([existingContents!, PDFRef.of(9999)])
+    );
+    const brokenBytes = await doc.save();
+
+    const imported = await importFilesBatch([
+      new File([new Uint8Array(brokenBytes)], 'broken-contents.pdf', { type: 'application/pdf' }),
+    ]);
+    expect(imported.errors).toHaveLength(0);
+    expect(imported.pages).toHaveLength(1);
+
+    const storeState = useAppStore.getState();
+    const exported = await exportImposedPdf({
+      documents: imported.documents,
+      pages: imported.pages,
+      layout: { ...storeState.layout, orientation: 'landscape' },
+      effects: storeState.effects,
+      watermark: storeState.watermark,
+      pageNumbering: storeState.pageNumbering,
+      overlays: [],
+      allPages: imported.pages,
+      userName: 'tester',
+      forcePortraitSheetOrientation: true,
+    });
+    const outCheck = await PDFDocument.load(exported);
+    expect(outCheck.getPageCount()).toBe(1);
+  });
 });
 

@@ -7,9 +7,12 @@ import {
   BlendMode,
   LineCapStyle,
   PDFArray,
+  PDFDict,
   PDFName,
   PDFNumber,
+  PDFPage,
   PDFRawStream,
+  PDFStream,
   clip,
   concatTransformationMatrix,
   endPath,
@@ -903,7 +906,47 @@ export function buildCollatedSheetIndices(sheetCount: number, copies: number, co
   return indices;
 }
 
-export async function exportImposedPdf(params: {
+function canSafelyEmbedPdfPage(srcPdf: PDFDocument, sourcePage: PDFPage): boolean {
+  try {
+    const box = sourcePage.getCropBox();
+    if (
+      !Number.isFinite(box.x) ||
+      !Number.isFinite(box.y) ||
+      !Number.isFinite(box.width) ||
+      !Number.isFinite(box.height) ||
+      box.width <= 0 ||
+      box.height <= 0
+    ) {
+      return false;
+    }
+    const contents = sourcePage.node.Contents();
+    if (contents) {
+      if (contents instanceof PDFArray) {
+        for (let i = 0; i < contents.size(); i++) {
+          const item = srcPdf.context.lookup(contents.get(i));
+          if (!(item instanceof PDFStream)) return false;
+        }
+      } else if (!(contents instanceof PDFStream)) {
+        return false;
+      }
+    }
+    const resources = sourcePage.node.Resources();
+    if (resources !== undefined && !(resources instanceof PDFDict)) {
+      return false;
+    }
+    if (resources instanceof PDFDict) {
+      for (const dictKey of ['Font', 'XObject', 'ExtGState'] as const) {
+        const sub = resources.lookupMaybe(PDFName.of(dictKey), PDFDict);
+        void sub;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export type ExportImposedPdfParams = {
   documents: SourceDocument[];
   pages: PageItem[];
   layout: LayoutSettings;
@@ -919,7 +962,27 @@ export async function exportImposedPdf(params: {
   forcePortraitSheetOrientation?: boolean;
   onProgress?: (percent: number) => void;
   onMeta?: (meta: { sheetCount: number }) => void;
-}): Promise<Uint8Array> {
+};
+
+export async function exportImposedPdf(params: ExportImposedPdfParams): Promise<Uint8Array> {
+  try {
+    return await exportImposedPdfCore(params, false);
+  } catch (err) {
+    const hasPdfSource = params.documents.some((d) => d.fileType === 'pdf' && Boolean(d.rawBytes));
+    const hasCanvas =
+      (typeof document !== 'undefined' && Boolean(document.createElement?.('canvas')?.getContext?.('2d'))) ||
+      (typeof OffscreenCanvas !== 'undefined');
+    if (hasPdfSource && hasCanvas) {
+      return await exportImposedPdfCore(params, true);
+    }
+    throw err;
+  }
+}
+
+async function exportImposedPdfCore(
+  params: ExportImposedPdfParams,
+  forceRasterSourcePdfs: boolean
+): Promise<Uint8Array> {
   const {
     documents,
     pages,
@@ -1000,15 +1063,30 @@ export async function exportImposedPdf(params: {
   const loadedImages = new Map<string, Awaited<ReturnType<typeof outPdf.embedPng>>>();
   for (const doc of documents) {
     if (!usedDocIds.has(doc.id)) continue;
-    if (doc.fileType === 'pdf' && doc.rawBytes) {
+    if (doc.fileType === 'pdf' && doc.rawBytes && !forceRasterSourcePdfs) {
       try {
         const cleanPdf = sanitizePdfBytes(doc.rawBytes);
-        const src = await PDFDocument.load(cleanPdf, {
-          ignoreEncryption: true,
-          throwOnInvalidObject: false,
-          updateMetadata: false,
-        });
-        loadedSourceDocs.set(doc.id, src);
+        try {
+          const src = await PDFDocument.load(cleanPdf, {
+            ignoreEncryption: true,
+            throwOnInvalidObject: true,
+            updateMetadata: false,
+          });
+          loadedSourceDocs.set(doc.id, src);
+        } catch {
+          // Strict load failed on malformed object/XRef: fall back to permissive load only if Canvas raster is unavailable
+          const hasCanvas =
+            (typeof document !== 'undefined' && Boolean(document.createElement?.('canvas')?.getContext?.('2d'))) ||
+            (typeof OffscreenCanvas !== 'undefined');
+          if (!hasCanvas) {
+            const permissive = await PDFDocument.load(cleanPdf, {
+              ignoreEncryption: true,
+              throwOnInvalidObject: false,
+              updateMetadata: false,
+            });
+            loadedSourceDocs.set(doc.id, permissive);
+          }
+        }
       } catch {
         // Malformed XRef or un-copyable object tree: exportImposedPdf will fall back to pdf.js rasterization per page
       }
@@ -1245,7 +1323,8 @@ export async function exportImposedPdf(params: {
         let pdfPage: Awaited<ReturnType<PdfJsDocumentProxy['getPage']>> | null = null;
         if (!baseDims) {
           const pdfJsDoc = await getPdfJsDoc(cell.page!.documentId, sourceDoc.rawBytes);
-          pdfPage = await pdfJsDoc.getPage(cell.page!.sourcePageNumber);
+          const safePageNo = Math.max(1, Math.min(pdfJsDoc.numPages || 1, cell.page!.sourcePageNumber));
+          pdfPage = await pdfJsDoc.getPage(safePageNo);
           const rawBase = pdfPage.getViewport({ scale: 1, rotation: 0 });
           const clamped = clampPdfPageSizePt(rawBase.width, rawBase.height);
           baseDims = { width: clamped.widthPt, height: clamped.heightPt };
@@ -1285,7 +1364,8 @@ export async function exportImposedPdf(params: {
           if (!processedPdfImg) {
             if (!pdfPage) {
               const pdfJsDoc = await getPdfJsDoc(cell.page!.documentId, sourceDoc.rawBytes);
-              pdfPage = await pdfJsDoc.getPage(cell.page!.sourcePageNumber);
+              const safePageNo = Math.max(1, Math.min(pdfJsDoc.numPages || 1, cell.page!.sourcePageNumber));
+              pdfPage = await pdfJsDoc.getPage(safePageNo);
             }
             const viewport = pdfPage.getViewport({ scale: renderScale, rotation: 0 });
             const renderW = Math.max(1, Math.round(viewport.width));
@@ -1357,56 +1437,65 @@ export async function exportImposedPdf(params: {
       };
 
       if (srcPdf && cell.page.sourcePageNumber > 0) {
-        const pageIdxZero = cell.page.sourcePageNumber - 1;
-        if (pageIdxZero >= srcPdf.getPageCount()) {
-          throw new Error(`Invalid source page ${cell.page.sourcePageNumber} in ${cell.page.documentName}`);
-        }
-        const sourcePage = srcPdf.getPage(pageIdxZero);
-        if (resolved.hasPixelEffects && sourceDoc?.rawBytes) {
-          if (!sourcePage.node.Contents()) {
-            const tinted = applyEffectsToRgbaBuffer(
-              new Uint8ClampedArray([255, 255, 255, 255]),
-              effects,
-              mergedPageOverrides,
-              resolved.applyGlobal
-            );
-            outPage.drawRectangle({
-              x: contentXPt,
-              y: contentYPt,
-              width: contentWPt,
-              height: contentHPt,
-              color: rgb(tinted[0] / 255, tinted[1] / 255, tinted[2] / 255),
-            });
-          } else {
-            const rendered = await renderSourcePdfViaRaster(true);
-            if (!rendered) throw new Error('Effects export requires a Canvas 2D renderer');
+        let handledByVector = false;
+        try {
+          const pageIdxZero = cell.page.sourcePageNumber - 1;
+          if (pageIdxZero >= srcPdf.getPageCount()) {
+            throw new Error(`Invalid source page ${cell.page.sourcePageNumber} in ${cell.page.documentName}`);
           }
-        } else {
-          // The PDF thumbnail is rendered on white paper; keep that opaque paper when layers overlap.
-          outPage.drawRectangle({ x:contentXPt, y:contentYPt, width:contentWPt, height:contentHPt, color:rgb(1,1,1) });
-          // pdf-lib cannot embed a page with no Contents; such a page is empty.
-          if (sourcePage.node.Contents()) {
-            const box = sourcePage.getCropBox();
-            const crop = pageCropFractions(cell.page, cell.cropBoxMm);
-            const cropBox = {
-              left: box.x + box.width * crop.left,
-              right: box.x + box.width * (1 - crop.right),
-              bottom: box.y + box.height * crop.bottom,
-              top: box.y + box.height * (1 - crop.top),
-            };
-            const embeddedKey = `${cell.page.documentId}|${cell.page.sourcePageNumber}|${cropBox.left.toFixed(3)},${cropBox.bottom.toFixed(3)},${cropBox.right.toFixed(3)},${cropBox.top.toFixed(3)}`;
-            try {
+          const sourcePage = srcPdf.getPage(pageIdxZero);
+          if (resolved.hasPixelEffects && sourceDoc?.rawBytes) {
+            if (!sourcePage.node.Contents()) {
+              const tinted = applyEffectsToRgbaBuffer(
+                new Uint8ClampedArray([255, 255, 255, 255]),
+                effects,
+                mergedPageOverrides,
+                resolved.applyGlobal
+              );
+              outPage.drawRectangle({
+                x: contentXPt,
+                y: contentYPt,
+                width: contentWPt,
+                height: contentHPt,
+                color: rgb(tinted[0] / 255, tinted[1] / 255, tinted[2] / 255),
+              });
+              handledByVector = true;
+            } else {
+              const rendered = await renderSourcePdfViaRaster(true);
+              if (!rendered) throw new Error('Effects export requires a Canvas 2D renderer');
+              handledByVector = true;
+            }
+          } else if (canSafelyEmbedPdfPage(srcPdf, sourcePage)) {
+            // The PDF thumbnail is rendered on white paper; keep that opaque paper when layers overlap.
+            outPage.drawRectangle({ x: contentXPt, y: contentYPt, width: contentWPt, height: contentHPt, color: rgb(1, 1, 1) });
+            // pdf-lib cannot embed a page with no Contents; such a page is empty.
+            if (sourcePage.node.Contents()) {
+              const box = sourcePage.getCropBox();
+              const crop = pageCropFractions(cell.page, cell.cropBoxMm);
+              const cropBox = {
+                left: box.x + box.width * crop.left,
+                right: box.x + box.width * (1 - crop.right),
+                bottom: box.y + box.height * crop.bottom,
+                top: box.y + box.height * (1 - crop.top),
+              };
+              const embeddedKey = `${cell.page.documentId}|${cell.page.sourcePageNumber}|${cropBox.left.toFixed(3)},${cropBox.bottom.toFixed(3)},${cropBox.right.toFixed(3)},${cropBox.top.toFixed(3)}`;
               let embeddedPage = embeddedSourcePdfPages.get(embeddedKey);
               if (!embeddedPage) {
-                [embeddedPage] = await outPdf.embedPages([sourcePage], [cropBox]);
+                const [candidate] = await outPdf.embedPages([sourcePage], [cropBox]);
+                await candidate.embed();
+                embeddedPage = candidate;
                 embeddedSourcePdfPages.set(embeddedKey, embeddedPage);
               }
               outPage.drawPage(embeddedPage, drawPlacement);
-            } catch {
-              // If vector page dictionary / XObject stream fails pdf-lib embedding, fall back cleanly to pdf.js raster
-              await renderSourcePdfViaRaster(false);
             }
+            handledByVector = true;
           }
+        } catch {
+          handledByVector = false;
+        }
+        if (!handledByVector && sourceDoc?.rawBytes) {
+          outPage.drawRectangle({ x: contentXPt, y: contentYPt, width: contentWPt, height: contentHPt, color: rgb(1, 1, 1) });
+          await renderSourcePdfViaRaster(Boolean(resolved.hasPixelEffects));
         }
       } else if (sourceDoc?.fileType === 'pdf' && sourceDoc.rawBytes && cell.page.sourcePageNumber > 0) {
         outPage.drawRectangle({ x: contentXPt, y: contentYPt, width: contentWPt, height: contentHPt, color: rgb(1, 1, 1) });
@@ -1958,6 +2047,12 @@ export async function exportImposedPdf(params: {
     await yieldPdfExportTurn();
   }
   let outputDoc = outPdf;
+  if (
+    (forcePortraitSheetOrientation || Math.max(1, Math.round(exportOptions?.copies ?? 1) || 1) > 1) &&
+    outputDoc.getPageCount() > 0
+  ) {
+    await outputDoc.flush();
+  }
   if (forcePortraitSheetOrientation && outputDoc.getPageCount() > 0) {
     const hasLandscapePage = outputDoc.getPages().some((p) => {
       const sz = p.getSize();

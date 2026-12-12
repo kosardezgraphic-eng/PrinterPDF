@@ -23,6 +23,7 @@ export function nativeBridge(): NativeFileBridge | undefined {
 const MIME_BY_EXTENSION: Record<string, string> = {
   pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp',
   gif: 'image/gif', bmp: 'image/bmp', tif: 'image/tiff', tiff: 'image/tiff', svg: 'image/svg+xml',
+  prsp: 'application/x-printstudio-project', psp: 'application/x-printstudio-project',
 };
 
 export function mimeFromPath(path: string): string {

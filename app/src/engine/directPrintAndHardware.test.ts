@@ -1174,7 +1174,7 @@ describe('direct print & printer hardware integration', () => {
     container.remove();
   });
 
-  it('builds structured printer diagnostics, blocks inactive printers before slow rendering, and triggers 1-click fixes in UI', async () => {
+  it('builds structured printer diagnostics, dispatches print jobs directly without pre-flight blocks, and triggers 1-click fixes in UI', async () => {
     const readyDiag = buildPrinterDiagnosticsResult({
       printerName: 'HP M527',
       exists: true,
@@ -1208,6 +1208,52 @@ describe('direct print & printer hardware integration', () => {
       ])
     );
 
+    const probeFailedDiag = buildPrinterDiagnosticsResult({
+      printerName: 'SHARP MX-3140N PCL6',
+      exists: true,
+      status: 'Ready',
+      spoolerRunning: true,
+      sidecarRunning: true,
+      probeFailed: true,
+      probeError: 'timeout',
+    });
+    expect(probeFailedDiag.isReady).toBe(true);
+    expect(probeFailedDiag.issues.some((i) => i.severity === 'error')).toBe(false);
+    expect(probeFailedDiag.issues.map((i) => i.code)).toContain('DIAGNOSTIC_PROBE_FAILED');
+
+    const wsdNetworkDiag = buildPrinterDiagnosticsResult({
+      printerName: 'SHARP MX-3140N PCL6',
+      exists: true,
+      isNetwork: true,
+      networkReachable: false,
+      status: 'Ready',
+      spoolerRunning: true,
+      sidecarRunning: true,
+    });
+    expect(wsdNetworkDiag.isReady).toBe(true);
+    expect(wsdNetworkDiag.issues.find((i) => i.code === 'NETWORK_UNREACHABLE')?.severity).toBe('warning');
+
+    const spoolerStoppedDiag = buildPrinterDiagnosticsResult({
+      printerName: 'SHARP MX-3140N PCL6',
+      exists: false,
+      status: 'Error',
+      spoolerRunning: false,
+      sidecarRunning: true,
+    });
+    expect(spoolerStoppedDiag.issues.find((i) => i.code === 'SPOOLER_STOPPED')?.fixAction).toBe(
+      'start-spooler'
+    );
+
+    const outOfPaperDiag = buildPrinterDiagnosticsResult({
+      printerName: 'HP LaserJet MFP M527 PCL 6',
+      exists: true,
+      status: 'OutOfPaper',
+      spoolerRunning: true,
+      sidecarRunning: true,
+    });
+    expect(outOfPaperDiag.isReady).toBe(true);
+    expect(outOfPaperDiag.issues.find((i) => i.code === 'PAPER_OUT')?.severity).toBe('warning');
+
     const sharp = makePrinter({ name: 'HP LaserJet M527' });
     useAppStore.setState({
       printers: [sharp],
@@ -1226,11 +1272,22 @@ describe('direct print & printer hardware integration', () => {
         pausedJobsCount: 2,
       })
     );
-    const submitSpy = vi.spyOn(ipcBridge, 'submitPrintJob');
+    const submitSpy = vi.spyOn(ipcBridge, 'submitPrintJob').mockResolvedValue({
+      jobId: 505,
+      printerName: sharp.name,
+      documentTitle: 'DirectSpoolJob',
+      userName: 'tester',
+      status: 'Printing',
+      totalPages: 1,
+      pagesPrinted: 0,
+      sizeBytes: 1024,
+      priority: 1,
+      submittedAt: new Date().toISOString(),
+    });
 
     await useAppStore.getState().submitPrintJob({
       printerName: sharp.name,
-      jobTitle: 'BlockedPreFlightJob',
+      jobTitle: 'DirectSpoolJob',
       copies: 3,
       collate: true,
       pageRangeMode: 'all-selected',
@@ -1246,9 +1303,33 @@ describe('direct print & printer hardware integration', () => {
       paperSize: 'A4',
     });
 
+    // Print must dispatch directly to Windows Spooler without running a blocking pre-flight diagnostic check
+    expect(diagSpy).not.toHaveBeenCalled();
+    expect(submitSpy).toHaveBeenCalledTimes(1);
+    expect(useAppStore.getState().printProgress?.stage).toBe('completed');
+    expect(useAppStore.getState().quickPrintCopies).toBe(1);
+
+    // If the spooler submission itself throws, diagnostics + 1-click fix & retry UI appear as recovery
+    submitSpy.mockRejectedValueOnce(new Error('Spooler pipe interrupted'));
+    await useAppStore.getState().submitPrintJob({
+      printerName: sharp.name,
+      jobTitle: 'RecoverableFailureJob',
+      copies: 2,
+      collate: true,
+      pageRangeMode: 'all-selected',
+      customRangeText: '',
+      oddEvenFilter: 'all',
+      reverseOrder: false,
+      duplexMode: 'none',
+      scaleMode: 'fit',
+      dpi: 600,
+      colorMode: 'bw',
+      tray: 'Auto Select',
+      silent: true,
+      paperSize: 'A4',
+    });
+
     expect(diagSpy).toHaveBeenCalledWith(sharp.name);
-    expect(submitSpy).not.toHaveBeenCalled();
-    expect(useAppStore.getState().quickPrintCopies).toBe(3);
     expect(useAppStore.getState().printProgress?.stage).toBe('error');
     expect(useAppStore.getState().printProgress?.diagnostics?.issues.map((i) => i.code)).toContain(
       'PRINTER_PAUSED'
@@ -1288,10 +1369,10 @@ describe('direct print & printer hardware integration', () => {
     expect(diagSpy).toHaveBeenCalledWith(sharp.name, 'resume-printer');
     expect(useAppStore.getState().printProgress?.diagnostics?.isReady).toBe(true);
 
-    submitSpy.mockResolvedValue({
-      jobId: 505,
+    submitSpy.mockResolvedValueOnce({
+      jobId: 506,
       printerName: sharp.name,
-      documentTitle: 'BlockedPreFlightJob',
+      documentTitle: 'RecoverableFailureJob',
       userName: 'tester',
       status: 'Printing',
       totalPages: 1,
@@ -1304,8 +1385,7 @@ describe('direct print & printer hardware integration', () => {
     await act(async () => {
       await useAppStore.getState().retryLastPrintJob({ skipReadinessCheck: true });
     });
-    expect(submitSpy).toHaveBeenCalledTimes(1);
-    expect(useAppStore.getState().quickPrintCopies).toBe(1);
+    expect(submitSpy).toHaveBeenCalledTimes(3);
 
     act(() => root.unmount());
     container.remove();

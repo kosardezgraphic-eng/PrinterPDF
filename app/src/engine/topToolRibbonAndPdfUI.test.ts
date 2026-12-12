@@ -242,7 +242,7 @@ describe('TopToolRibbon & ToolPanel routing', () => {
     expect(toolsPanel.querySelector('[data-ribbon-effect-contrast]')).toBeNull();
     expect(toolsPanel.querySelector('[data-ribbon-effect-gamma]')).toBeNull();
 
-    // Open Save As modal from File tab -> switches format to .psp and saves with custom name
+    // Open Save As modal from File tab -> switches format to .prsp and saves with custom name
     const fileTab = container.querySelector<HTMLButtonElement>('[data-ribbon-category="file"]')!;
     act(() => fileTab.click());
     const saveAsBtn = container.querySelector<HTMLButtonElement>('[data-ribbon-action="save-as"]')!;

@@ -28,13 +28,15 @@ win:
         - x64
   artifactName: "${productName}-${version}-${arch}.${ext}"
   fileAssociations:
+    - ext: prsp
+      name: PrintStudio Project
+      description: PrintStudio Pro Project File
+      mimeType: application/x-printstudio-project
+      role: Editor
+      icon: build/icon.ico
     - ext: pdf
       name: PDF Document
       role: Viewer
-      icon: build/icon.ico
-    - ext: psp
-      name: PrintStudio Project
-      role: Editor
       icon: build/icon.ico
 nsis:
   oneClick: false

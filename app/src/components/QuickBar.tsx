@@ -246,11 +246,11 @@ export const QuickBar: React.FC = () => {
       dir="ltr"
       className="relative z-40 flex shrink-0 flex-col border-b border-slate-200 bg-white text-slate-800 select-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
     >
-      {/* Hidden .psp input */}
+      {/* Hidden .prsp input */}
       <input
         ref={pspInputRef}
         type="file"
-        accept=".psp,.json"
+        accept=".prsp,.psp,.json"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -411,8 +411,8 @@ export const QuickBar: React.FC = () => {
               <button
                 type="button"
                 onClick={() => pspInputRef.current?.click()}
-                title={isFa ? 'باز کردن فایل پروژه .psp (Ctrl+Shift+O)' : 'Open .psp Project (Ctrl+Shift+O)'}
-                aria-label={isFa ? 'باز کردن فایل پروژه .psp' : 'Open .psp Project'}
+                title={isFa ? 'باز کردن فایل پروژه .prsp (Ctrl+Shift+O)' : 'Open .prsp Project (Ctrl+Shift+O)'}
+                aria-label={isFa ? 'باز کردن فایل پروژه .prsp' : 'Open .prsp Project'}
                 className={iconBtnClass}
               >
                 <FolderOpen className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />

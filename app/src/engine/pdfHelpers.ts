@@ -166,7 +166,7 @@ export function buildCrispPageSvgDataUrl(opts: {
 }
 
 /**
- * Helper to trigger browser/Electron file download of generated PDF or .psp bytes.
+ * Helper to trigger browser/Electron file download of generated PDF or .prsp bytes.
  */
 export function triggerBlobDownload(
   bytes: Uint8Array | string,
