@@ -929,7 +929,7 @@ interface AppState {
   openPspProjectFile: (file: File) => Promise<void>;
 
   // Printers & Spooler
-  selectPrinter: (printerName: string) => void;
+  selectPrinter: (printerName: string, options?: { preserveLayout?: boolean }) => void;
   autoSelectBestPrinter: () => void;
   /** Asks the sidecar for the printer list again and reports exactly why it failed if it does. */
   retryPrinters: () => Promise<void>;
@@ -1646,7 +1646,8 @@ export const useAppStore = create<AppState>((set, get) => {
       const defaultPrinter =
         matchedAppDefault ?? printers.find((p) => p.isDefault)?.name ?? printers[0]?.name ?? '';
       set({ printers, selectedPrinterName: defaultPrinter, spoolerJobs });
-      if (defaultPrinter) get().selectPrinter(defaultPrinter);
+      const hasOpenContent = get().documents.length > 0 || get().pages.length > 0;
+      if (defaultPrinter) get().selectPrinter(defaultPrinter, { preserveLayout: hasOpenContent });
       else if (marginKey(get()) === previousMarginKey) refreshPrinterMargins();
     },
 
@@ -1941,7 +1942,7 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     requestPreviewPage: pageId => {
-      if (get().pages.some(page => page.id === pageId)) set({ previewPageRequest: { pageId }, activePageId: pageId });
+      if (get().pages.some(page => page.id === pageId)) set({ previewPageRequest: { pageId }, activePageId: pageId, sidebarReveal: null });
     },
 
     highlightPage: (pageId, multiSelect = false, rangeSelect = false) => {
@@ -2001,6 +2002,7 @@ export const useAppStore = create<AppState>((set, get) => {
         return {
           activePageId: pageId,
           pages: nextPages,
+          sidebarReveal: null,
           ...(autoSwitchToSelected ? { editScope: 'selected' as PageEditScope } : {}),
           ...(savedPerspDraft
             ? {
@@ -5776,7 +5778,8 @@ export const useAppStore = create<AppState>((set, get) => {
           : undefined;
         const target = preferred || get().selectedPrinterName;
         if (target) {
-          get().selectPrinter(target);
+          const hasOpenContent = get().documents.length > 0 || get().pages.length > 0;
+          get().selectPrinter(target, { preserveLayout: hasOpenContent });
         }
       }
       syncCrispPreview();
@@ -6317,6 +6320,7 @@ export const useAppStore = create<AppState>((set, get) => {
               : {}),
           };
           return {
+            appMode: 'studio',
             layout: loadedLayout,
             printers: syncPrintersDuplex(state.printers, loadedLayout.duplexMode),
             effects: parsed.effects
@@ -6364,7 +6368,7 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
-    selectPrinter: (printerName) => {
+    selectPrinter: (printerName, options) => {
       const state = get();
       const printer = state.printers.find((item) => item.name === printerName);
       if (!printer || !printer.activeProfile) {
@@ -6374,6 +6378,19 @@ export const useAppStore = create<AppState>((set, get) => {
 
       const saved = getSavedPrinterHardwareConfig(state.settings, printerName);
       const profile = mergeSavedHardwareIntoProfile(printer, saved);
+
+      if (options?.preserveLayout) {
+        const nextPrinters = state.printers.map((p) =>
+          p.name === printerName ? { ...p, activeProfile: profile } : p
+        );
+        set({
+          selectedPrinterName: printerName,
+          printerDiagnostics: null,
+          printers: nextPrinters,
+          quickPrintCollate: profile.collate ?? true,
+        });
+        return;
+      }
 
       const prevKey = marginKey(state);
       const paperSize = profile.paperSize ?? state.layout.paperSize;

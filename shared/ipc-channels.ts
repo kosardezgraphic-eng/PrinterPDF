@@ -38,6 +38,8 @@ export const IPC_CHANNELS = {
   FILE_READ_LOCAL: 'file:read-local',
   /** Main → renderer notification for files passed on the command line by a second instance. */
   CLI_OPEN_FILES: 'cli:open-files',
+  /** Renderer → main pull on mount so startup CLI files are never missed before listeners attach. */
+  CLI_CONSUME_OPEN_FILES: 'cli:consume-open-files',
   /** Reads an image directly from the OS clipboard (native desktop paste button). */
   CLIPBOARD_READ_IMAGE: 'clipboard:read-image',
 
@@ -133,6 +135,8 @@ export interface PrintStudioElectronAPI {
   readLocalFile(path: string): Promise<LocalFilePayload>;
   /** Subscribes to files passed to a second instance of the app; returns an unsubscribe. */
   onCliOpenFiles(callback: (paths: string[]) => void): () => void;
+  /** Drains any startup CLI files queued before the renderer finished mounting. */
+  consumeCliOpenFiles?: () => Promise<string[]>;
   /** Reads an image from the OS clipboard, or returns `null` when empty. */
   readClipboardImage?: () => Promise<ClipboardImagePayload | null>;
   listPrinters(): Promise<PrinterInfo[]>;

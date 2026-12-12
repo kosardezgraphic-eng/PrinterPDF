@@ -140,8 +140,10 @@ async function flushFallbackProfileSync(printerName: string): Promise<void> {
   }
 }
 
-/** Files that arrived before the renderer had a listener, flushed once it does. */
+/** Files that arrived before the renderer subscribed, drained when the app mounts. */
 let pendingOpenFiles: string[] = [];
+/** True once the renderer has mounted its CLI open-files listener. */
+let rendererReadyForOpenFiles = false;
 /** Jobs captured by the Windows Virtual Printer before renderer finished loading. */
 let pendingVirtualJobs: VirtualPrinterIncomingPayload[] = [];
 
@@ -181,15 +183,42 @@ function isAppUrl(url: string, appDir: string | null): boolean {
   }
 }
 
-/** Only existing files with a document extension count; switches and the app path do not. */
-function fileArguments(argv: string[]): string[] {
-  return argv.filter((arg) => NATIVE_FILE_EXTENSIONS.test(arg) && path.isAbsolute(arg));
+/** Only real document/project file arguments count; Chromium/Electron flags and app dir do not. */
+function fileArguments(argv: string[], workingDirectory?: string): string[] {
+  const results: string[] = [];
+  for (const rawArg of argv) {
+    if (typeof rawArg !== 'string') continue;
+    let cleaned = rawArg.trim().replace(/^["']|["']$/g, '');
+    if (!cleaned || cleaned.startsWith('-') || cleaned === '.') continue;
+    if (cleaned.toLowerCase().startsWith('file://')) {
+      try {
+        const parsed = new URL(cleaned);
+        if (parsed.protocol === 'file:') {
+          cleaned = decodeURIComponent(parsed.pathname).replace(/^\/([A-Za-z]:)/, '$1');
+        }
+      } catch {
+        continue;
+      }
+    }
+    if (!NATIVE_FILE_EXTENSIONS.test(cleaned)) continue;
+    const resolved = path.isAbsolute(cleaned)
+      ? path.normalize(cleaned)
+      : path.resolve(workingDirectory || process.cwd(), cleaned);
+    if (!results.includes(resolved)) {
+      results.push(resolved);
+    }
+  }
+  return results;
 }
 
 function sendOpenFiles(paths: string[]): void {
   if (!paths.length) return;
-  if (!mainWindow || mainWindow.webContents.isLoadingMainFrame()) {
-    pendingOpenFiles = [...pendingOpenFiles, ...paths];
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoadingMainFrame() || !rendererReadyForOpenFiles) {
+    for (const p of paths) {
+      if (!pendingOpenFiles.includes(p)) {
+        pendingOpenFiles.push(p);
+      }
+    }
     return;
   }
   mainWindow.webContents.send(IPC_CHANNELS.CLI_OPEN_FILES, paths);
@@ -205,12 +234,17 @@ function sendVirtualPrinterJob(payload: VirtualPrinterIncomingPayload): void {
   mainWindow.webContents.send(IPC_CHANNELS.VIRTUAL_PRINTER_JOB_RECEIVED, payload);
 }
 
-app.on('second-instance', (_event, commandLine) => {
+app.on('open-file', (event, filePath) => {
+  event.preventDefault();
+  sendOpenFiles(fileArguments([filePath]));
+});
+
+app.on('second-instance', (_event, commandLine, workingDirectory) => {
   if (mainWindow) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.focus();
     // Forward CLI file paths (A2: Open with Windows / Command Line)
-    sendOpenFiles(fileArguments(commandLine.slice(1)));
+    sendOpenFiles(fileArguments(commandLine.slice(1), workingDirectory));
   }
 });
 
@@ -280,12 +314,24 @@ async function createMainWindow(): Promise<void> {
   });
   mainWindow.setMenuBarVisibility(false);
 
-  // Files given to the *first* instance (`PrintStudio.exe scan.png`, Explorer "Open with…").
+  // Files given to the *first* instance (`PrintStudio.exe scan.png`, `job.prsp`, Explorer "Open with…").
+  // Keep them in `pendingOpenFiles` until the renderer mounts and pulls via `CLI_CONSUME_OPEN_FILES`
+  // so an early `did-finish-load` never fires before React registers its listener.
   const startupFiles = fileArguments(process.argv.slice(1));
+  if (startupFiles.length) {
+    for (const filePath of startupFiles) {
+      if (!pendingOpenFiles.includes(filePath)) {
+        pendingOpenFiles.push(filePath);
+      }
+    }
+  }
+
+  mainWindow.webContents.on('did-start-loading', () => {
+    rendererReadyForOpenFiles = false;
+  });
 
   mainWindow.webContents.once('did-finish-load', () => {
-    if (startupFiles.length) sendOpenFiles(startupFiles);
-    else if (pendingOpenFiles.length) {
+    if (rendererReadyForOpenFiles && pendingOpenFiles.length) {
       const queued = pendingOpenFiles;
       pendingOpenFiles = [];
       mainWindow?.webContents.send(IPC_CHANNELS.CLI_OPEN_FILES, queued);
@@ -928,6 +974,14 @@ function registerIpcHandlers(): void {
     };
   });
 
+  ipcMain.handle(IPC_CHANNELS.CLI_CONSUME_OPEN_FILES, async () => {
+    rendererReadyForOpenFiles = true;
+    if (pendingOpenFiles.length === 0) return [];
+    const queued = [...pendingOpenFiles];
+    pendingOpenFiles = [];
+    return queued;
+  });
+
   ipcMain.handle(IPC_CHANNELS.CLIPBOARD_READ_IMAGE, async (): Promise<ClipboardImagePayload | null> => {
     const img = clipboard.readImage();
     if (!img || img.isEmpty()) return null;
@@ -1060,11 +1114,13 @@ function registerIpcHandlers(): void {
   });
 }
 
-app.whenReady().then(async () => {
-  Menu.setApplicationMenu(null);
-  registerIpcHandlers();
-  await createMainWindow();
-});
+if (gotSingleInstanceLock) {
+  app.whenReady().then(async () => {
+    Menu.setApplicationMenu(null);
+    registerIpcHandlers();
+    await createMainWindow();
+  });
+}
 
 app.on('window-all-closed', () => {
   updateBackgroundTaskProgress({ active: false, percent: 0 });

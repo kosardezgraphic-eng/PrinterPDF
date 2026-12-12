@@ -18,17 +18,27 @@ import {
 
 type Listener = (paths: string[]) => void;
 
-function stubBridge(payloads: Record<string, LocalFilePayload | Error>) {
+function stubBridge(
+  payloads: Record<string, LocalFilePayload | Error>,
+  startupPaths: string[] = [],
+) {
   const listeners: Listener[] = [];
+  let pending = [...startupPaths];
   const readLocalFile = vi.fn(async (path: string) => {
     const entry = payloads[path];
     if (!entry) throw new Error(`no fixture for ${path}`);
     if (entry instanceof Error) throw entry;
     return entry;
   });
+  const consumeCliOpenFiles = vi.fn(async () => {
+    const out = pending;
+    pending = [];
+    return out;
+  });
   const window = {
     printStudioAPI: {
       readLocalFile,
+      consumeCliOpenFiles,
       onCliOpenFiles: (callback: Listener) => {
         listeners.push(callback);
         return () => {
@@ -39,7 +49,7 @@ function stubBridge(payloads: Record<string, LocalFilePayload | Error>) {
     },
   };
   vi.stubGlobal('window', window);
-  return { listeners, readLocalFile };
+  return { listeners, readLocalFile, consumeCliOpenFiles };
 }
 
 const payload = (path: string, name: string, text: string): LocalFilePayload => ({
@@ -119,6 +129,21 @@ describe('native file bridge', () => {
     await Promise.resolve();
     expect(onFiles).not.toHaveBeenCalled();
   });
+
+  it('drains cold-start .prsp files immediately on mount without waiting for a second click', async () => {
+    const startupPrsp = 'C:\\Projects\\first-click.prsp';
+    const { readLocalFile, consumeCliOpenFiles } = stubBridge(
+      { [startupPrsp]: payload(startupPrsp, 'first-click.prsp', '{"pages":[]}') },
+      [startupPrsp]
+    );
+    const seen: File[][] = [];
+    listenForNativeOpenFiles(files => { seen.push(files); });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    expect(consumeCliOpenFiles).toHaveBeenCalledTimes(1);
+    expect(readLocalFile).toHaveBeenCalledWith(startupPrsp);
+    expect(seen[0]![0]!.name).toBe('first-click.prsp');
+    expect(seen[0]![0]!.type).toBe('application/x-printstudio-project');
+  });
 });
 
 /**
@@ -134,11 +159,13 @@ describe('desktop wiring', () => {
     expect(main).toContain('stats.isFile()');
     expect(main).toContain('MAX_NATIVE_FILE_BYTES');
     expect(main).toContain('IPC_CHANNELS.CLI_OPEN_FILES');
+    expect(main).toContain('IPC_CHANNELS.CLI_CONSUME_OPEN_FILES');
     expect(main).toContain('fileArguments(process.argv.slice(1))');
     expect(main).toMatch(/finally\(\) =>|finally \{/);
     expect(main).toContain('fs.rm(tempPdfPath');
     expect(preload).toContain('readLocalFile: (path: string) => ipcRenderer.invoke(IPC_CHANNELS.FILE_READ_LOCAL, path)');
     expect(preload).toContain('onCliOpenFiles:');
+    expect(preload).toContain('consumeCliOpenFiles:');
     expect(preload).toContain('removeListener(IPC_CHANNELS.CLI_OPEN_FILES');
   });
 

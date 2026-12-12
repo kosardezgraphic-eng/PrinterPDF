@@ -128,6 +128,8 @@ const api: PrintStudioElectronAPI = {
     };
   },
 
+  consumeCliOpenFiles: () => ipcRenderer.invoke(IPC_CHANNELS.CLI_CONSUME_OPEN_FILES),
+
   selectLithoFolder: () => ipcRenderer.invoke(IPC_CHANNELS.LITHO_SELECT_FOLDER),
 
   writeLithoFiles: (folderPath: string, files: LithoWriteFileEntry[]) =>

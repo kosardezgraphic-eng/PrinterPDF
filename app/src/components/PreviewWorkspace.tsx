@@ -391,7 +391,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     if (viewRect.width && viewRect.height && targetRect.width && targetRect.height) {
       suppressNavigationScroll.current = true;
       if (scrollSuppressionTimer.current) clearTimeout(scrollSuppressionTimer.current);
-      scrollSuppressionTimer.current = setTimeout(() => { suppressNavigationScroll.current = false; }, 200);
+      scrollSuppressionTimer.current = setTimeout(() => { suppressNavigationScroll.current = false; }, 400);
       viewport.scrollTop += targetRect.top + targetRect.height / 2 - (viewRect.top + viewport.clientHeight / 2);
       viewport.scrollLeft += targetRect.left + targetRect.width / 2 - (viewRect.left + viewport.clientWidth / 2);
     }

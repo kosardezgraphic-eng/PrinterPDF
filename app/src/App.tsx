@@ -126,15 +126,17 @@ export const App: React.FC = () => {
         const { documents } = routeDroppedFiles(files, false);
         if (documents.length) void importFiles(documents);
       },
-      (error) =>
+      (error) => {
+        const isFa = useAppStore.getState().settings.language === 'fa';
         addToast({
           type: 'warning',
-          title: settings.language === 'fa' ? 'فایل باز نشد' : 'Cannot open the file',
+          title: isFa ? 'فایل باز نشد' : 'Cannot open the file',
           message: error instanceof Error ? error.message : String(error),
-        })
+        });
+      }
     );
     return stop;
-  }, [importFiles, addToast, settings.language]);
+  }, [importFiles, addToast]);
 
   // Synchronize HTML dir (RTL/LTR) and lang
   useEffect(() => {

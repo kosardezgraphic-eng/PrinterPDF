@@ -13,6 +13,7 @@ import type { LocalFilePayload } from '@shared/ipc-channels';
 export interface NativeFileBridge {
   readLocalFile(path: string): Promise<LocalFilePayload>;
   onCliOpenFiles?(callback: (paths: string[]) => void): () => void;
+  consumeCliOpenFiles?(): Promise<string[]>;
 }
 
 /** The preload bridge, or undefined in a browser and in unit tests without a stub. */
@@ -60,7 +61,7 @@ export function listenForNativeOpenFiles(
 ): () => void {
   const bridge = nativeBridge();
   if (!bridge?.onCliOpenFiles) return () => {};
-  return bridge.onCliOpenFiles(paths => {
+  const handlePaths = (paths: string[]) => {
     if (!paths.length) return;
     filesFromPaths(paths)
       .then(onFiles)
@@ -68,5 +69,20 @@ export function listenForNativeOpenFiles(
         if (onError) onError(error);
         else console.error('Cannot open the file from the command line', error);
       });
-  });
+  };
+  const stop = bridge.onCliOpenFiles(handlePaths);
+  if (typeof bridge.consumeCliOpenFiles === 'function') {
+    bridge
+      .consumeCliOpenFiles()
+      .then((paths) => {
+        if (Array.isArray(paths) && paths.length > 0) {
+          handlePaths(paths);
+        }
+      })
+      .catch(error => {
+        if (onError) onError(error);
+        else console.error('Cannot drain startup CLI files', error);
+      });
+  }
+  return stop;
 }

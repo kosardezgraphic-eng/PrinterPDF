@@ -262,30 +262,41 @@ export const SidebarPages: React.FC = () => {
     return { byPage, byOccurrence };
   }, [pages, layout]);
 
+  const handledSidebarRevealRef = useRef<typeof sidebarReveal>(null);
   useLayoutEffect(() => {
-    if (!sidebarReveal || sidebarTab !== 'pages') return;
+    if (!sidebarReveal) {
+      handledSidebarRevealRef.current = null;
+      return;
+    }
+    if (sidebarTab !== 'pages') return;
+    if (handledSidebarRevealRef.current === sidebarReveal) return;
     for (let r = 0; r < pageRuns.length; r++) {
       const run = pageRuns[r];
       if (run.items.length <= SIDEBAR_GROUP_PAGE_WINDOW) continue;
       const idxInRun = run.items.findIndex((item) => item.page.id === sidebarReveal.pageId);
       if (idxInRun >= 0) {
-        const instanceKey = `${run.runKey}#${r}`;
+        const instanceKey = `${run.runKey}:${run.items[0].page.id}`;
         const targetStart = Math.floor(idxInRun / SIDEBAR_GROUP_PAGE_WINDOW) * SIDEBAR_GROUP_PAGE_WINDOW;
-        setGroupWindowStarts((prev) => {
-          const current = prev[instanceKey] ?? 0;
-          if (idxInRun >= current && idxInRun < current + SIDEBAR_GROUP_PAGE_WINDOW) return prev;
-          return { ...prev, [instanceKey]: targetStart };
-        });
+        const current = groupWindowStarts[instanceKey] ?? 0;
+        if (idxInRun < current || idxInRun >= current + SIDEBAR_GROUP_PAGE_WINDOW) {
+          setGroupWindowStarts((prev) => {
+            const cur = prev[instanceKey] ?? 0;
+            if (idxInRun >= cur && idxInRun < cur + SIDEBAR_GROUP_PAGE_WINDOW) return prev;
+            return { ...prev, [instanceKey]: targetStart };
+          });
+          return;
+        }
         break;
       }
     }
     const list = listRef.current, item = thumbnailRefs.current.get(sidebarReveal.pageId);
     if (!list || !item) return;
+    handledSidebarRevealRef.current = sidebarReveal;
     // Scroll only the sidebar, never the main preview viewport.
     const bounds = list.getBoundingClientRect(), itemBounds = item.getBoundingClientRect();
     if (itemBounds.top < bounds.top) list.scrollTop += itemBounds.top - bounds.top;
     else if (itemBounds.bottom > bounds.bottom) list.scrollTop += itemBounds.bottom - bounds.bottom;
-  }, [sidebarReveal, sidebarTab, pageRuns]);
+  }, [sidebarReveal, sidebarTab, pageRuns, groupWindowStarts]);
 
   const lang = settings.language;
   const tr = t(lang);

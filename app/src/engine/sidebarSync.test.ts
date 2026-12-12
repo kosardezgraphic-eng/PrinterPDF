@@ -196,4 +196,56 @@ describe('preview and thumbnails', () => {
     expect(parseFloat(style.top as string)).toBeCloseTo(100 / 3);
     expect(style.transform).toContain('90deg');
   });
+  it('stays at the clicked lower thumbnail position after preview previously focused the first image', () => {
+    const manyPages = Array.from({ length: 24 }, (_, idx) => makePage(`p${idx + 1}`, 'd1', idx === 0));
+    act(() => useAppStore.setState({ documents: [doc('d1')], pages: manyPages, activeSheetIndex: 0 }));
+
+    const rect = (top: number, bottom: number) => ({ top, bottom, left: 0, right: 100, width: 100, height: bottom - top, x: 0, y: top, toJSON: () => ({}) });
+    const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-thumbnail-list')) return rect(0, 300);
+      if (this.dataset.pageId === 'p1') return rect(-600, -480);
+      if (this.dataset.pageId === 'p20') return rect(80, 200);
+      return rect(0, 120);
+    });
+
+    // Simulate an earlier preview interaction that revealed the first image in the sidebar.
+    const list = container.querySelector('[data-thumbnail-list]') as HTMLElement;
+    list.scrollTop = 0;
+    act(() => useAppStore.getState().focusPageFromPreview('p1'));
+
+    // Now the user scrolls down the sidebar and clicks a lower thumbnail (p20) and its checkbox.
+    list.scrollTop = 640;
+    const p20Card = container.querySelector('[data-page-id="p20"]') as HTMLElement;
+    act(() => p20Card.click());
+    expect(list.scrollTop).toBe(640);
+    expect(highlights()).toEqual(['p20']);
+    expect(useAppStore.getState().activeSheetIndex).toBe(19);
+
+    // Even toggling a lower thumbnail checkbox after another preview reveal must not jump back to p1.
+    act(() => useAppStore.getState().focusPageFromPreview('p20'));
+    list.scrollTop = 640;
+    const p18Checkbox = container.querySelector('[data-page-id="p18"] button[role="checkbox"]') as HTMLElement;
+    act(() => p18Checkbox.click());
+    expect(list.scrollTop).toBe(640);
+    expect(useAppStore.getState().pages.find((p) => p.id === 'p18')?.selectedForPrint).toBe(false);
+    measure.mockRestore();
+  });
+  it('keeps paginated sidebar batch and scroll position when clicking a lower-batch thumbnail after revealing page 1', () => {
+    const manyPages = Array.from({ length: 60 }, (_, idx) => makePage(`p${idx + 1}`, 'd1', idx === 0));
+    act(() => useAppStore.setState({ documents: [doc('d1')], pages: manyPages, activeSheetIndex: 0 }));
+
+    act(() => useAppStore.getState().focusPageFromPreview('p1'));
+    const nextBatchBtn = container.querySelector('[data-sidebar-page-next]') as HTMLButtonElement;
+    act(() => nextBatchBtn.click());
+
+    const list = container.querySelector('[data-thumbnail-list]') as HTMLElement;
+    list.scrollTop = 420;
+    const p55Card = container.querySelector('[data-page-id="p55"]') as HTMLElement;
+    expect(p55Card).not.toBeNull();
+    act(() => p55Card.click());
+
+    expect(container.querySelector('[data-page-id="p55"]')).not.toBeNull();
+    expect(list.scrollTop).toBe(420);
+    expect(highlights()).toEqual(['p55']);
+  });
 });
