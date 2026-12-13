@@ -453,7 +453,7 @@ export function SettingsPresetPanel() {
                 )}
                 <span dir="ltr" className="block truncate text-[10px] text-slate-500 dark:text-slate-400">
                   {row.summary || (row.builtin
-                    ? (isFa ? 'بازنشانی افکت‌ها، مارجین، میانه، چیدمان، شماره‌ها، جهت، دورو و اشکال (بدون تغییر تنظیمات محیطی)' : 'resets effects, margins, gutters, layout, numbering, orientation, duplex & shapes (keeps app preferences)')
+                    ? (isFa ? 'بازنشانی افکت‌ها، حاشیه سخت‌افزاری پرینتر، میانه، چیدمان، شماره‌ها، جهت، دورو و اشکال (بدون تغییر تنظیمات محیطی)' : 'resets effects, hardware margins, gutters, layout, numbering, orientation, duplex & shapes (keeps app preferences)')
                     : '')}
                   {row.changedAt && !row.builtin ? ` · ${formatStamp(row.changedAt, isFa)}` : ''}
                 </span>

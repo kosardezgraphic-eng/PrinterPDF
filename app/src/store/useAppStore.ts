@@ -5943,18 +5943,29 @@ export const useAppStore = create<AppState>((set, get) => {
       const lang = get().settings.language;
       if (!preset) return;
       const before = captureSnapshot(get());
+      const prevMarginKey = marginKey(get());
       // Every section is merged over its own default, so a profile saved before the app grew a new
       // option leaves that option at the default instead of at `undefined`.
       set((state) => {
         const defaultLayout = cloneDefaultLayout();
         const presetLayout = preset.layout ? structuredClone(preset.layout) : ({} as Partial<LayoutSettings>);
+        const nextMarginMode =
+          presetLayout.marginMode ??
+          (presetLayout.marginsMm ? 'custom' : defaultLayout.marginMode);
+        const activePrinter = state.printers.find((p) => p.name === state.selectedPrinterName);
+        const minMargins = resolvePrinterMinMargins(state.printerMargins, activePrinter);
+        const nextMarginsMm =
+          nextMarginMode === 'printer' && minMargins
+            ? { ...minMargins }
+            : clampMarginsToMin(
+                { ...defaultLayout.marginsMm, ...(presetLayout.marginsMm ?? {}) },
+                minMargins
+              );
         const nextLayout: LayoutSettings = {
           ...defaultLayout,
           ...presetLayout,
-          marginsMm: { ...defaultLayout.marginsMm, ...(presetLayout.marginsMm ?? {}) },
-          marginMode:
-            presetLayout.marginMode ??
-            (presetLayout.marginsMm ? 'custom' : defaultLayout.marginMode),
+          marginsMm: nextMarginsMm,
+          marginMode: nextMarginMode,
           rulerGuides: sanitizeRulerGuides(presetLayout.rulerGuides),
           booklet: defaultLayout.booklet
             ? { ...defaultLayout.booklet, ...(presetLayout.booklet ?? {}) }
@@ -6005,6 +6016,15 @@ export const useAppStore = create<AppState>((set, get) => {
           activeSheetIndex: 0,
         };
       });
+      if (
+        get().layout.marginMode === 'printer' &&
+        get().selectedPrinterName &&
+        marginKey(get()) === prevMarginKey &&
+        get().printerMargins.status !== 'available' &&
+        get().printerMargins.status !== 'loading'
+      ) {
+        refreshPrinterMargins();
+      }
       pushUndo('اعمال پروفایل شیت', 'Apply sheet profile', before, captureSnapshot(get()));
       get().addToast({
         type: 'info',
@@ -6028,9 +6048,16 @@ export const useAppStore = create<AppState>((set, get) => {
 
     resetAllSettings: () => {
       const before = captureSnapshot(get());
+      const prevMarginKey = marginKey(get());
       const lang = get().settings.language;
       set((state) => {
         const nextLayout = cloneDefaultLayout();
+        const activePrinter = state.printers.find((p) => p.name === state.selectedPrinterName);
+        const hardwareMargins = resolvePrinterMinMargins(state.printerMargins, activePrinter);
+        if (hardwareMargins) {
+          nextLayout.marginMode = 'printer';
+          nextLayout.marginsMm = { ...hardwareMargins };
+        }
         return {
           layout: nextLayout,
           printers: syncPrintersWithLayout(state.printers, state.selectedPrinterName, nextLayout),
@@ -6053,14 +6080,22 @@ export const useAppStore = create<AppState>((set, get) => {
           })),
         };
       });
+      if (
+        get().selectedPrinterName &&
+        marginKey(get()) === prevMarginKey &&
+        get().printerMargins.status !== 'available' &&
+        get().printerMargins.status !== 'loading'
+      ) {
+        refreshPrinterMargins();
+      }
       pushUndo('بازگردانی تنظیمات صفحه و طراحی به پیش‌فرض', 'Reset sheet and design settings to defaults', before, captureSnapshot(get()));
       syncCrispPreview();
       get().addToast({
         type: 'success',
         title: lang === 'fa' ? 'تنظیمات صفحه، افکت‌ها و چیدمان به پیش‌فرض برگشت' : 'Sheet, effect & layout settings reset to defaults',
         message: lang === 'fa'
-          ? 'افکت‌ها، مارجین، میانه‌ها، چیدمان، شماره صفحه/بخش، جهت، دورو و اشکال بازنشانی شدند؛ تنظیمات محیطی برنامه و فایل‌ها دست‌نخورده ماندند.'
-          : 'Effects, margins, gutters, layout, numbering, orientation, duplex & shapes were reset; app environment preferences and files are untouched.',
+          ? 'افکت‌ها، مارجین (حاشیه سخت‌افزاری پرینتر)، میانه‌ها، چیدمان، شماره صفحه/بخش، جهت، دورو و اشکال بازنشانی شدند؛ تنظیمات محیطی برنامه و فایل‌ها دست‌نخورده ماندند.'
+          : 'Effects, margins (hardware margins), gutters, layout, numbering, orientation, duplex & shapes were reset; app environment preferences and files are untouched.',
       });
     },
 

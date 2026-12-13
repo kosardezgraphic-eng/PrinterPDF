@@ -32,7 +32,7 @@ export const DEFAULT_PRESET_ROW: SheetPresetRow = {
 
 /** Persian/English labels for the built-in row, which the store does not name. */
 export function defaultPresetLabel(isFa: boolean): string {
-  return isFa ? 'پیش‌فرض خود برنامه (بازنشانی تنظیمات صفحه)' : 'Shipped defaults (reset sheet settings)';
+  return isFa ? 'پیش‌فرض خود برنامه (بازنشانی با حاشیه سخت‌افزاری)' : 'Shipped defaults (reset · hardware margins)';
 }
 
 function describeDuplex(mode: string, isFa: boolean): string {
@@ -69,12 +69,18 @@ export function presetSummary(preset: SettingsPreset, isFa: boolean): string {
       layout.marginsMm.right > 0 ||
       layout.marginsMm.bottom > 0 ||
       layout.marginsMm.left > 0);
+  const marginFlag =
+    layout.marginMode === 'printer'
+      ? (isFa ? 'حاشیه سخت‌افزاری' : 'hardware margins')
+      : hasMargins
+        ? (isFa ? 'مارجین' : 'margins')
+        : '';
   const flags = [
     preset.watermark?.enabled ? (isFa ? 'واترمارک' : 'watermark') : '',
     hasNumbering ? (isFa ? 'شماره‌گذاری' : 'numbering') : '',
     preset.effects?.invert ? (isFa ? 'معکوس' : 'invert') : '',
     preset.effects?.grayscale || preset.effects?.blackAndWhite ? (isFa ? 'سیاه‌وسفید' : 'b&w') : '',
-    hasMargins ? (isFa ? 'مارجین' : 'margins') : '',
+    marginFlag,
     guideCount > 0 ? (isFa ? `${guideCount} راهنما` : `${guideCount} guides`) : '',
   ].filter(Boolean);
   if (flags.length) parts.push(flags.join(' + '));

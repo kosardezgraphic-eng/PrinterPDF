@@ -1,5 +1,5 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import type {PrinterMarginRequest,PrinterMarginResult} from '@shared/models';
+import {SHEET_DEFAULT_PRESET_ID,type PrinterInfo,type PrinterMarginRequest,type PrinterMarginResult} from '@shared/models';
 import {DEFAULT_LAYOUT,useAppStore} from '../store/useAppStore';
 import {ipcBridge} from './ipcBridge';
 
@@ -80,5 +80,87 @@ describe('printer imageable margins',()=>{
     useAppStore.getState().selectPrinter('HP LaserJet 527');await tick();
     expect(useAppStore.getState().printerMargins.status).toBe('unavailable');
     expect(useAppStore.getState().layout.marginsMm).toEqual({top:10,right:10,bottom:10,left:10});
+  });
+  it('uses printer hardware margins as default on Reset and Default Profile even when paper/orientation stay unchanged',async()=>{
+    vi.mocked(ipcBridge.getPrinterMargins).mockResolvedValue(hardware());
+    useAppStore.getState().selectPrinter('physical');await tick();
+    expect(useAppStore.getState().layout.marginsMm).toEqual({top:4.2,right:3,bottom:5,left:6});
+
+    useAppStore.getState().updateLayout({marginMode:'custom',marginsMm:{top:18,right:18,bottom:18,left:18},rows:2,cols:2});
+    useAppStore.getState().resetAllSettings();
+    expect(useAppStore.getState().layout.marginMode).toBe('printer');
+    expect(useAppStore.getState().layout.marginsMm).toEqual({top:4.2,right:3,bottom:5,left:6});
+
+    useAppStore.getState().updateLayout({marginMode:'custom',marginsMm:{top:22,right:20,bottom:22,left:20},duplexMode:'none'});
+    useAppStore.getState().applySettingsPreset(SHEET_DEFAULT_PRESET_ID);
+    expect(useAppStore.getState().layout.marginMode).toBe('printer');
+    expect(useAppStore.getState().layout.marginsMm).toEqual({top:4.2,right:3,bottom:5,left:6});
+  });
+  it('refreshes and applies A4 portrait hardware margins when Reset switches paper or orientation',async()=>{
+    const spy=vi.mocked(ipcBridge.getPrinterMargins);
+    spy.mockImplementation(async(req)=>{
+      if(req.paperSize==='A3' && req.orientation==='landscape'){
+        return {status:'available',source:'hardware',marginsMm:{top:9,right:9,bottom:9,left:9}};
+      }
+      return hardware();
+    });
+    useAppStore.getState().selectPrinter('physical');await tick();
+    useAppStore.getState().updateLayout({paperSize:'A3',orientation:'landscape',marginMode:'custom',marginsMm:{top:20,right:20,bottom:20,left:20}});await tick();
+
+    useAppStore.getState().resetAllSettings();await tick();
+    expect(useAppStore.getState().layout.paperSize).toBe('A4');
+    expect(useAppStore.getState().layout.orientation).toBe('portrait');
+    expect(useAppStore.getState().layout.marginMode).toBe('printer');
+    expect(useAppStore.getState().layout.marginsMm).toEqual({top:4.2,right:3,bottom:5,left:6});
+  });
+  it('applies live hardware margins for printer-mode profiles and borderless printers on Reset',async()=>{
+    const borderlessPrinter:PrinterInfo={
+      name:'PhotoJet',
+      driverName:'Photo',
+      portName:'USB002',
+      isDefault:true,
+      isNetwork:false,
+      isVirtual:false,
+      status:'Ready',
+      jobsInQueue:0,
+      capabilities:{
+        supportedPapers:['A4'],
+        supportedTrays:['Auto'],
+        supportedMediaTypes:['Glossy'],
+        supportsDuplex:true,
+        supportsColor:true,
+        supportsBorderless:true,
+        supportedDpi:[600],
+        maxCopies:99,
+      },
+      activeProfile:{
+        printerName:'PhotoJet',
+        paperSize:'A4',
+        tray:'Auto',
+        mediaType:'Glossy',
+        orientation:'portrait',
+        duplexMode:'long-edge',
+        dpi:600,
+        colorMode:'color',
+        quality:'high',
+        borderless:true,
+      },
+    };
+    const spy=vi.mocked(ipcBridge.getPrinterMargins);
+    spy.mockResolvedValue(hardware());
+    useAppStore.setState({printers:[borderlessPrinter],selectedPrinterName:''});
+    useAppStore.getState().selectPrinter('PhotoJet');await tick();
+    expect(useAppStore.getState().layout.marginsMm).toEqual({top:0,right:0,bottom:0,left:0});
+
+    const id=useAppStore.getState().saveSettingsPreset('Borderless Printer Mode') as string;
+    useAppStore.getState().updateMargins({top:15,right:15,bottom:15,left:15});
+    useAppStore.getState().applySettingsPreset(id);
+    expect(useAppStore.getState().layout.marginMode).toBe('printer');
+    expect(useAppStore.getState().layout.marginsMm).toEqual({top:0,right:0,bottom:0,left:0});
+
+    useAppStore.getState().updateMargins({top:12});
+    useAppStore.getState().resetAllSettings();
+    expect(useAppStore.getState().layout.marginMode).toBe('printer');
+    expect(useAppStore.getState().layout.marginsMm).toEqual({top:0,right:0,bottom:0,left:0});
   });
 });
