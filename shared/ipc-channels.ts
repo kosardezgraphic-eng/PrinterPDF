@@ -6,6 +6,9 @@
 import type {
   AppSettings,
   BatchJobItem,
+  ImageExportOverwriteMode,
+  ImageExportWriteEntry,
+  ImageExportWriteResult,
   LithoHotFolderIncomingFile,
   LithoJobPreset,
   LithoPlateSizePreset,
@@ -34,6 +37,10 @@ export const IPC_CHANNELS = {
   PROJECT_OPEN_PSP: 'project:open-psp',
   PROJECT_LOAD_AUTOSAVE: 'project:load-autosave',
   PROJECT_WRITE_AUTOSAVE: 'project:write-autosave',
+  PROJECT_WRITE_DOCUMENT_BACKUP: 'project:write-document-backup',
+  PROJECT_CLEANUP_DOCUMENT_BACKUPS: 'project:cleanup-document-backups',
+  PROJECT_GET_BACKUP_STATUS: 'project:get-backup-status',
+  PROJECT_OPEN_BACKUP_FOLDER: 'project:open-backup-folder',
   /** Reads a file the OS handed to the renderer (native drop / "Open with" / CLI arguments). */
   FILE_READ_LOCAL: 'file:read-local',
   /** Main → renderer notification for files passed on the command line by a second instance. */
@@ -93,6 +100,13 @@ export const IPC_CHANNELS = {
   LITHO_HOT_FOLDER_START: 'litho:hot-folder-start',
   LITHO_HOT_FOLDER_STOP: 'litho:hot-folder-stop',
   LITHO_HOT_FOLDER_FILE: 'litho:hot-folder-file',
+
+  // Export Pages as Images
+  EXPORT_IMAGES_GET_DEFAULT_FOLDER: 'export-images:get-default-folder',
+  EXPORT_IMAGES_SELECT_FOLDER: 'export-images:select-folder',
+  EXPORT_IMAGES_CHECK_CONFLICTS: 'export-images:check-conflicts',
+  EXPORT_IMAGES_WRITE_FILES: 'export-images:write-files',
+  EXPORT_IMAGES_OPEN_FOLDER: 'export-images:open-folder',
 } as const;
 
 export interface JsonRpcRequest<TParams = unknown> {
@@ -127,6 +141,40 @@ export interface ClipboardImagePayload {
   name: string;
   mimeType: string;
   bytes: Uint8Array;
+}
+
+export interface ProjectSaveRequest {
+  project: PspProjectFile;
+  targetPath?: string;
+  defaultName?: string;
+  forceDialog?: boolean;
+}
+
+export interface ProjectSaveResult {
+  canceled: boolean;
+  filePath?: string;
+  fileName?: string;
+}
+
+export interface AutoBackupWriteResult {
+  ok: boolean;
+  filePath?: string;
+  fileName?: string;
+  backupDir: string;
+  deletedOldCount: number;
+}
+
+export interface AutoBackupCleanupResult {
+  deletedCount: number;
+  remainingCount: number;
+  backupDir: string;
+}
+
+export interface AutoBackupStatus {
+  backupDir: string;
+  fileCount: number;
+  totalBytes: number;
+  latestSavedAt: string | null;
 }
 
 export interface PrintStudioElectronAPI {
@@ -172,6 +220,15 @@ export interface PrintStudioElectronAPI {
   onVirtualPrinterJob(callback: (payload: VirtualPrinterIncomingPayload) => void): () => void;
   saveAutoSaveSession(project: PspProjectFile): Promise<boolean>;
   loadAutoSaveSession(): Promise<PspProjectFile | null>;
+  saveProjectFile?: (request: ProjectSaveRequest) => Promise<ProjectSaveResult>;
+  writeDocumentBackup?: (payload: {
+    project: PspProjectFile;
+    projectName?: string;
+    retentionDays?: number;
+  }) => Promise<AutoBackupWriteResult>;
+  cleanupDocumentBackups?: (retentionDays: number) => Promise<AutoBackupCleanupResult>;
+  getDocumentBackupStatus?: () => Promise<AutoBackupStatus>;
+  openDocumentBackupFolder?: () => Promise<boolean>;
   saveSettings(settings: AppSettings): Promise<boolean>;
   loadSettings(): Promise<AppSettings | null>;
   /** Saved setting profiles, kept in their own file so a preset survives a settings reset. */
@@ -190,6 +247,15 @@ export interface PrintStudioElectronAPI {
   startLithoHotFolder?: (folderPath: string) => Promise<{ ok: boolean; error?: string }>;
   stopLithoHotFolder?: () => Promise<boolean>;
   onLithoHotFolderFile?: (callback: (payload: LithoHotFolderIncomingFile) => void) => () => void;
+  getDefaultImageExportFolder?: () => Promise<string>;
+  selectImageExportFolder?: (currentPath?: string) => Promise<string | null>;
+  checkImageExportConflicts?: (folderPath: string, fileNames: string[]) => Promise<string[]>;
+  writeImageExportFiles?: (
+    folderPath: string,
+    files: ImageExportWriteEntry[],
+    overwriteMode: ImageExportOverwriteMode
+  ) => Promise<ImageExportWriteResult>;
+  openImageExportFolder?: (folderPath: string) => Promise<boolean>;
 }
 
 declare global {

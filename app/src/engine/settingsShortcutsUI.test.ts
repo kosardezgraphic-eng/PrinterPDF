@@ -260,4 +260,40 @@ describe('the preset menu in the ribbon',()=>{
     expect(useAppStore.getState().layout.cols).toBe(4);
     expect(useAppStore.getState().showShortcutsModal).toBe(false);
   });
+
+  it('keeps waiting when Alt or Ctrl is pressed first so the user can press a second key like Alt+F3',async()=>{
+    const id=useAppStore.getState().saveSettingsPreset('Alt+F3 profile') as string;
+    await act(async()=>{useAppStore.setState({showSettingsModal:true});});
+    await flush();
+
+    // Test existing profile ShortcutRecorder: press Alt alone first, then F3 while Alt is held
+    act(()=>{document.querySelector<HTMLButtonElement>(`button[data-preset-edit="${id}"]`)!.click();});
+    const recordBtn=document.querySelector<HTMLButtonElement>(`button[data-shortcut-record="${id}"]`)!;
+    act(()=>{recordBtn.click();});
+    expect(useAppStore.getState().shortcutRecordingFor).toBe(id);
+
+    // First keydown: standalone Alt — must keep recording active and show held modifier
+    act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Alt',code:'AltLeft',altKey:true,bubbles:true,cancelable:true}));});
+    expect(useAppStore.getState().shortcutRecordingFor).toBe(id);
+    expect(document.querySelector<HTMLButtonElement>(`button[data-shortcut-record="${id}"]`)?.textContent).toBe('Alt+…');
+    expect(document.querySelector('[data-preset-notice]')).toBeNull();
+
+    // Second keydown: F3 while Alt is held — completes Alt+F3 assignment
+    act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'F3',code:'F3',altKey:true,bubbles:true,cancelable:true}));});
+    expect(useAppStore.getState().shortcutRecordingFor).toBeNull();
+    expect(useAppStore.getState().settingsPresets.find(p=>p.id===id)?.shortcut).toBe('Alt+F3');
+
+    // Test new-profile shortcut recorder: press Ctrl, then Alt, then A
+    const newBtn=document.querySelector<HTMLButtonElement>('button[data-preset-new-shortcut]')!;
+    act(()=>{newBtn.click();});
+    expect(useAppStore.getState().shortcutRecordingFor).toBe('__new_preset__');
+    act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Control',code:'ControlLeft',ctrlKey:true,bubbles:true,cancelable:true}));});
+    expect(useAppStore.getState().shortcutRecordingFor).toBe('__new_preset__');
+    act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Alt',code:'AltLeft',ctrlKey:true,altKey:true,bubbles:true,cancelable:true}));});
+    expect(useAppStore.getState().shortcutRecordingFor).toBe('__new_preset__');
+    expect(document.querySelector<HTMLButtonElement>('button[data-preset-new-shortcut]')?.textContent).toContain('Ctrl+Alt+…');
+    act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'a',code:'KeyA',ctrlKey:true,altKey:true,bubbles:true,cancelable:true}));});
+    expect(useAppStore.getState().shortcutRecordingFor).toBeNull();
+    expect(document.querySelector<HTMLButtonElement>('button[data-preset-new-shortcut]')?.textContent).toContain('Ctrl+Alt+A');
+  });
 });

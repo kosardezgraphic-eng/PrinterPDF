@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Printer,
   FileDown,
+  ImageDown,
   Undo2,
   Redo2,
   Settings,
@@ -64,6 +65,8 @@ export const QuickBar: React.FC = () => {
     redoLabel,
     isExportingPdf,
     exportProgress,
+    isExportingImages,
+    exportImagesProgress,
     setAppMode,
     undo,
     redo,
@@ -77,6 +80,7 @@ export const QuickBar: React.FC = () => {
     setQuickPrintCollate,
     silentPrintNow,
     exportMergedOrImposedPdf,
+    openExportImagesModal,
     savePspProject,
     openPspProjectFile,
     updateSettings,
@@ -420,7 +424,7 @@ export const QuickBar: React.FC = () => {
               <button
                 type="button"
                 onClick={() => savePspProject()}
-                title={`${tr.quickBar.saveProject} (Ctrl+Shift+S)`}
+                title={`${tr.quickBar.saveProject} (Ctrl+S)`}
                 aria-label={tr.quickBar.saveProject}
                 className={iconBtnClass}
               >
@@ -432,13 +436,32 @@ export const QuickBar: React.FC = () => {
                 onClick={() => void exportMergedOrImposedPdf(false)}
                 title={
                   isFa
-                    ? 'ادغام و ذخیره مستقیم خروجی PDF (Ctrl+S)'
-                    : 'Save imposed PDF directly (Ctrl+S)'
+                    ? 'ادغام و ذخیره مستقیم خروجی PDF (Ctrl+Alt+S)'
+                    : 'Save imposed PDF directly (Ctrl+Alt+S)'
                 }
                 className="flex h-7 items-center gap-1 rounded-md bg-emerald-500 px-2.5 text-[11px] font-bold text-white shadow-xs hover:bg-emerald-600 active:scale-[0.99] disabled:opacity-50 transition whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <FileDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{isExportingPdf && exportProgress > 0 ? `SavePDF ${exportProgress}%` : 'SavePDF'}</span>
+              </button>
+              <button
+                type="button"
+                data-quickbar-export-images
+                disabled={isExportingImages}
+                onClick={() => void openExportImagesModal()}
+                title={
+                  isFa
+                    ? 'ذخیره همه صفحات یا برگه‌ها به‌صورت تصویر (JPG / PNG / WebP / TIFF / BMP)'
+                    : 'Save pages or sheets as images (JPG / PNG / WebP / TIFF / BMP)'
+                }
+                className="flex h-7 items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 text-[11px] font-semibold text-sky-700 hover:bg-sky-100 active:scale-[0.99] disabled:opacity-50 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25 transition whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ImageDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {isExportingImages && exportImagesProgress > 0
+                    ? `${tr.quickBar.saveAsImages} ${exportImagesProgress}%`
+                    : tr.quickBar.saveAsImages}
+                </span>
               </button>
             </>
           )}

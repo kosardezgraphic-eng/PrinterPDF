@@ -57,6 +57,8 @@ export const App: React.FC = () => {
     refreshVirtualPrinterStatus,
     handleIncomingVirtualPrinterJob,
     handleLithoHotFolderFile,
+    runAutoBackup,
+    refreshAutoBackupStatus,
   } = useAppStore();
 
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
@@ -115,8 +117,25 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (preferencesRestored) return;
     preferencesRestored = true;
-    void restorePreferences();
-  }, [restorePreferences]);
+    void restorePreferences().then(() => refreshAutoBackupStatus());
+  }, [restorePreferences, refreshAutoBackupStatus]);
+
+  // Automatic periodic project backup (.prsp) into the user's Documents backup folder
+  useEffect(() => {
+    const enabled = settings.autoBackupEnabled ?? true;
+    if (!enabled) return;
+    const intervalMinutes = Math.max(
+      1,
+      Math.min(1440, Math.round(settings.autoBackupIntervalMinutes ?? 10))
+    );
+    const intervalMs = intervalMinutes * 60 * 1000;
+    const timer = window.setInterval(() => {
+      void runAutoBackup({ silent: true });
+    }, intervalMs);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [settings.autoBackupEnabled, settings.autoBackupIntervalMinutes, runAutoBackup]);
 
   // A file opened from Explorer or the command line reaches the app as a path only, so it is read
   // through the desktop bridge. In a browser there is no bridge and nothing subscribes at all.
@@ -260,6 +279,12 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (ctrl && e.altKey && !e.shiftKey && lowerKey === 's') {
+        e.preventDefault();
+        void state.exportMergedOrImposedPdf(false);
+        return;
+      }
+
       if (ctrl && !e.altKey) {
         if (lowerKey === 'z' && !e.shiftKey) {
           e.preventDefault();
@@ -281,14 +306,14 @@ export const App: React.FC = () => {
           void state.silentPrintNow();
           return;
         }
-        if (lowerKey === 's' && e.shiftKey) {
+        if (lowerKey === 's' && !e.shiftKey) {
           e.preventDefault();
           state.savePspProject();
           return;
         }
-        if (lowerKey === 's' && !e.shiftKey) {
+        if (lowerKey === 'a' && e.shiftKey) {
           e.preventDefault();
-          void state.exportMergedOrImposedPdf(false);
+          state.savePspProjectAs();
           return;
         }
         if (lowerKey === 'o' && e.shiftKey) {

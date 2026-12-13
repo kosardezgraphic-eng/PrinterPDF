@@ -16,6 +16,7 @@ export type RibbonItemId =
   | 'open-project'
   | 'save-project'
   | 'save-as'
+  | 'save-as-images'
   | 'save-as-pdf'
   | 'view-pdf'
   | 'pdf'
@@ -104,6 +105,7 @@ export const RIBBON_ITEM_CATALOG: RibbonItemDefinition[] = [
   { id: 'open-project', group: 'file', defaultMenu: 'file', labelEn: 'Open .prsp', labelFa: 'باز کردن پروژه' },
   { id: 'save-project', group: 'file', defaultMenu: 'file', labelEn: 'Save .prsp', labelFa: 'ذخیره پروژه' },
   { id: 'save-as', group: 'file', defaultMenu: 'file', labelEn: 'Save As...', labelFa: 'ذخیره با نام...' },
+  { id: 'save-as-images', group: 'file', defaultMenu: 'file', labelEn: 'Save Images', labelFa: 'خروجی تصویر' },
   { id: 'save-as-pdf', group: 'file', defaultMenu: 'file', labelEn: 'Save As PDF', labelFa: 'ذخیره PDF' },
   { id: 'view-pdf', group: 'file', defaultMenu: 'file', labelEn: 'View PDF', labelFa: 'مشاهده PDF' },
   { id: 'pdf', group: 'file', defaultMenu: 'file', labelEn: 'PDF Tools', labelFa: 'ابزار PDF' },
@@ -197,6 +199,7 @@ export const DEFAULT_RIBBON_MENUS: Record<RibbonMenuId, RibbonItemId[]> = {
     'open-project',
     'save-project',
     'save-as',
+    'save-as-images',
     'save-as-pdf',
     'view-pdf',
     'pdf-image-handling',

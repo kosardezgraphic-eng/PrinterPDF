@@ -41,6 +41,43 @@ function ShortcutChip({ shortcut, isFa }: { shortcut: string; isFa: boolean }) {
   );
 }
 
+const MODIFIER_ONLY_KEYS = new Set([
+  'Control',
+  'Alt',
+  'Shift',
+  'Meta',
+  'AltGraph',
+  'OS',
+  'Super',
+  'Hyper',
+]);
+
+const MODIFIER_ONLY_CODES = new Set([
+  'ControlLeft',
+  'ControlRight',
+  'AltLeft',
+  'AltRight',
+  'ShiftLeft',
+  'ShiftRight',
+  'MetaLeft',
+  'MetaRight',
+  'OSLeft',
+  'OSRight',
+]);
+
+function isModifierOnlyEvent(event: KeyboardEvent): boolean {
+  return MODIFIER_ONLY_KEYS.has(event.key) || (Boolean(event.code) && MODIFIER_ONLY_CODES.has(event.code));
+}
+
+function formatHeldModifiers(event: KeyboardEvent): string {
+  const mods: string[] = [];
+  if (event.ctrlKey || event.key === 'Control' || event.code === 'ControlLeft' || event.code === 'ControlRight') mods.push('Ctrl');
+  if (event.altKey || event.key === 'Alt' || event.key === 'AltGraph' || event.code === 'AltLeft' || event.code === 'AltRight') mods.push('Alt');
+  if (event.shiftKey || event.key === 'Shift' || event.code === 'ShiftLeft' || event.code === 'ShiftRight') mods.push('Shift');
+  if (event.metaKey || event.key === 'Meta' || event.key === 'OS' || event.code === 'MetaLeft' || event.code === 'MetaRight') mods.push('Meta');
+  return mods.join('+');
+}
+
 /**
  * The "press a key to assign it" control. The capture-phase listener and the store flag are both needed:
  * the flag is what tells the application-level chord handler to stand aside, and the capture phase is
@@ -55,25 +92,50 @@ export function ShortcutRecorder({ presetId, shortcut, isFa, onNotice }: {
   const recording = useAppStore(state => state.shortcutRecordingFor === presetId);
   const beginRecording = useAppStore(state => state.beginShortcutRecording);
   const editSettingsPreset = useAppStore(state => state.editSettingsPreset);
+  const [heldMods, setHeldMods] = useState('');
+
   useEffect(() => {
-    if (!recording) return;
+    if (!recording) {
+      setHeldMods('');
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
+      if (event.key === 'Escape') {
+        setHeldMods('');
+        beginRecording(null);
+        return;
+      }
+      if (isModifierOnlyEvent(event)) {
+        setHeldMods(formatHeldModifiers(event));
+        return;
+      }
+      setHeldMods('');
       beginRecording(null);
-      if (event.key === 'Escape') return;                       // Escape cancels, it is not a chord
       const chord = formatShortcut(event);
       if (!chord) {
-        // Modifier alone, or a bare letter: nothing to assign, and the recorder must say so rather than
-        // quietly keep waiting for a key that will never be accepted.
+        // Bare key with no modifier: nothing to assign, and the recorder must say so rather than
+        // quietly accept a shortcut that would hijack normal typing.
         onNotice(isFa ? errorHint['bad-shortcut'][0] : errorHint['bad-shortcut'][1]);
         return;
       }
       const result = editSettingsPreset(presetId, { shortcut: chord });
       if (!result.ok) onNotice(isFa ? errorHint[result.error][0] : errorHint[result.error][1]);
     };
+    const onKeyUp = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (isModifierOnlyEvent(event)) {
+        setHeldMods(formatHeldModifiers(event));
+      }
+    };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+    };
   }, [recording, presetId, beginRecording, editSettingsPreset, onNotice, isFa]);
 
   return (
@@ -93,7 +155,7 @@ export function ShortcutRecorder({ presetId, shortcut, isFa, onNotice }: {
         }`}
       >
         {recording
-          ? (isFa ? 'کلید را بزنید…' : 'Press a key…')
+          ? (heldMods ? `${heldMods}+…` : (isFa ? 'کلید را بزنید…' : 'Press a key…'))
           : (shortcut ? (isFa ? 'تغییر کلید' : 'Change key') : (isFa ? 'ثبت کلید میانبر' : 'Assign a key'))}
       </button>
       {shortcut && (
@@ -250,14 +312,27 @@ export function SettingsPresetPanel() {
   const rows = buildSheetPresetRows(presets, isFa);
   const NEW_PRESET_RECORDER_ID = '__new_preset__';
   const recordingNew = shortcutRecordingFor === NEW_PRESET_RECORDER_ID;
+  const [newHeldMods, setNewHeldMods] = useState('');
 
   useEffect(() => {
-    if (!recordingNew) return;
+    if (!recordingNew) {
+      setNewHeldMods('');
+      return;
+    }
     const onKeyDown = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
+      if (event.key === 'Escape') {
+        setNewHeldMods('');
+        beginShortcutRecording(null);
+        return;
+      }
+      if (isModifierOnlyEvent(event)) {
+        setNewHeldMods(formatHeldModifiers(event));
+        return;
+      }
+      setNewHeldMods('');
       beginShortcutRecording(null);
-      if (event.key === 'Escape') return;
       const chord = formatShortcut(event);
       if (!chord) {
         setNotice(isFa ? errorHint['bad-shortcut'][0] : errorHint['bad-shortcut'][1]);
@@ -273,8 +348,19 @@ export function SettingsPresetPanel() {
       }
       setNewShortcut(chord);
     };
+    const onKeyUp = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (isModifierOnlyEvent(event)) {
+        setNewHeldMods(formatHeldModifiers(event));
+      }
+    };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+    };
   }, [recordingNew, beginShortcutRecording, isFa]);
 
   useEffect(() => {
@@ -504,7 +590,7 @@ export function SettingsPresetPanel() {
           >
             <KeyRound className="h-3 w-3 shrink-0 text-amber-500 dark:text-amber-300" aria-hidden="true" />
             {recordingNew
-              ? (isFa ? 'کلید را بزنید…' : 'Press a key…')
+              ? (newHeldMods ? `${newHeldMods}+…` : (isFa ? 'کلید را بزنید…' : 'Press a key…'))
               : (newShortcut ? newShortcut : (isFa ? 'میانبر (اختیاری)' : 'Shortcut (opt.)'))}
           </button>
           {newShortcut && (

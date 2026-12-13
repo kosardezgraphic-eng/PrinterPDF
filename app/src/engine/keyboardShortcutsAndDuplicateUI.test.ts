@@ -101,13 +101,45 @@ describe('Duplicate page custom count & keyboard shortcuts UI', () => {
     expect(host.querySelector('[data-duplicate-array-menu]')).toBeNull();
   });
 
-  it('handles Ctrl+D, Shift+Insert, Ctrl+P (Quick Print), Ctrl+Shift+P, Ctrl+W, Ctrl+O, Ctrl+A and companion shortcuts', () => {
+  it('handles Ctrl+S (Save Project), Ctrl+Shift+A (Save Project As), Ctrl+Alt+S (Save PDF), Ctrl+D, Shift+Insert, Ctrl+P, Ctrl+Shift+P, Ctrl+W, Ctrl+O, Ctrl+A and companion shortcuts', () => {
     const silentPrintSpy = vi.fn(async () => {});
     const fitSpy = vi.fn();
+    const savePspSpy = vi.fn();
+    const exportPdfSpy = vi.fn(async () => {});
     useAppStore.setState({
       silentPrintNow: silentPrintSpy,
       triggerFitPage: fitSpy,
+      savePspProject: savePspSpy,
+      exportMergedOrImposedPdf: exportPdfSpy,
     } as never);
+
+    // Ctrl+S saves project (.prsp)
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(savePspSpy).toHaveBeenCalledTimes(1);
+    expect(exportPdfSpy).not.toHaveBeenCalled();
+
+    // Ctrl+Shift+A triggers Save As Project (.prsp)
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'A', code: 'KeyA', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    expect(useAppStore.getState().showSaveAsModal).toBe(true);
+    expect(useAppStore.getState().saveAsDefaultFormat).toBe('prsp');
+    const saveAsPrspBtn = host.querySelector<HTMLButtonElement>('[data-save-as-format="prsp"]');
+    expect(saveAsPrspBtn?.getAttribute('aria-pressed')).toBe('true');
+    act(() => useAppStore.getState().setModalState('saveAs', false));
+
+    // Ctrl+Alt+S saves/exports as PDF
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, altKey: true, bubbles: true, cancelable: true })
+      );
+    });
+    expect(exportPdfSpy).toHaveBeenCalledTimes(1);
+    expect(exportPdfSpy).toHaveBeenCalledWith(false);
 
     // Ctrl+D duplicates highlighted page p1 (2 -> 3)
     act(() => {
@@ -184,12 +216,18 @@ describe('Duplicate page custom count & keyboard shortcuts UI', () => {
     const blankBtnWrap = host.querySelector('[data-ribbon-action="blank-page"]')?.closest('[data-tooltip]');
     const dupBtnWrap = host.querySelector('[data-ribbon-action="duplicate-page"]')?.closest('[data-tooltip]');
     const closeAllWrap = host.querySelector('[data-ribbon-action="close-all"]')?.closest('[data-tooltip]');
+    const saveProjWrap = host.querySelector('[data-ribbon-quick="save-project"]')?.closest('[data-tooltip]');
+    const saveAsWrap = host.querySelector('[data-ribbon-action="save-as"]')?.closest('[data-tooltip]');
+    const savePdfWrap = host.querySelector('[data-ribbon-action="save-as-pdf"]')?.closest('[data-tooltip]');
     const quickPrintBtn = host.querySelector<HTMLButtonElement>('[data-quick-print]');
 
     expect(addBtnWrap?.getAttribute('data-tooltip')).toContain('Ctrl+O');
     expect(blankBtnWrap?.getAttribute('data-tooltip')).toContain('Shift+Insert');
     expect(dupBtnWrap?.getAttribute('data-tooltip')).toContain('Ctrl+D');
     expect(closeAllWrap?.getAttribute('data-tooltip')).toContain('Ctrl+W');
+    expect(saveProjWrap?.getAttribute('data-tooltip')).toContain('Ctrl+S');
+    expect(saveAsWrap?.getAttribute('data-tooltip')).toContain('Ctrl+Shift+A');
+    expect(savePdfWrap?.getAttribute('data-tooltip')).toContain('Ctrl+Alt+S');
     expect(quickPrintBtn?.getAttribute('title')).toContain('Ctrl+P');
 
     // Open shortcuts modal via QuickBar trigger
@@ -199,6 +237,9 @@ describe('Duplicate page custom count & keyboard shortcuts UI', () => {
 
     const modal = host.querySelector('[data-shortcuts-modal]');
     expect(modal).not.toBeNull();
+    expect(modal?.textContent).toContain('Ctrl+S');
+    expect(modal?.textContent).toContain('Ctrl+Shift+A');
+    expect(modal?.textContent).toContain('Ctrl+Alt+S');
     expect(modal?.textContent).toContain('Ctrl+D');
     expect(modal?.textContent).toContain('Shift+Insert');
     expect(modal?.textContent).toContain('Ctrl+P');

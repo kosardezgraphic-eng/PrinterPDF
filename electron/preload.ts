@@ -2,9 +2,12 @@ import { contextBridge, ipcRenderer } from 'electron';
 import {
   IPC_CHANNELS,
   type PrintStudioElectronAPI,
+  type ProjectSaveRequest,
 } from '../shared/ipc-channels';
 import type {
   AppSettings,
+  ImageExportOverwriteMode,
+  ImageExportWriteEntry,
   LithoHotFolderIncomingFile,
   LithoJobPreset,
   LithoPlateSizePreset,
@@ -95,6 +98,24 @@ const api: PrintStudioElectronAPI = {
   loadAutoSaveSession: () =>
     ipcRenderer.invoke(IPC_CHANNELS.PROJECT_LOAD_AUTOSAVE),
 
+  saveProjectFile: (request: ProjectSaveRequest) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROJECT_SAVE_PSP, request),
+
+  writeDocumentBackup: (payload: {
+    project: PspProjectFile;
+    projectName?: string;
+    retentionDays?: number;
+  }) => ipcRenderer.invoke(IPC_CHANNELS.PROJECT_WRITE_DOCUMENT_BACKUP, payload),
+
+  cleanupDocumentBackups: (retentionDays: number) =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROJECT_CLEANUP_DOCUMENT_BACKUPS, retentionDays),
+
+  getDocumentBackupStatus: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROJECT_GET_BACKUP_STATUS),
+
+  openDocumentBackupFolder: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.PROJECT_OPEN_BACKUP_FOLDER),
+
   saveSettings: (settings: AppSettings) =>
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_SAVE, settings),
 
@@ -159,6 +180,29 @@ const api: PrintStudioElectronAPI = {
       ipcRenderer.removeListener(IPC_CHANNELS.LITHO_HOT_FOLDER_FILE, listener);
     };
   },
+
+  getDefaultImageExportFolder: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.EXPORT_IMAGES_GET_DEFAULT_FOLDER),
+
+  selectImageExportFolder: (currentPath?: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.EXPORT_IMAGES_SELECT_FOLDER, currentPath),
+
+  checkImageExportConflicts: (folderPath: string, fileNames: string[]) =>
+    ipcRenderer.invoke(IPC_CHANNELS.EXPORT_IMAGES_CHECK_CONFLICTS, { folderPath, fileNames }),
+
+  writeImageExportFiles: (
+    folderPath: string,
+    files: ImageExportWriteEntry[],
+    overwriteMode: ImageExportOverwriteMode
+  ) =>
+    ipcRenderer.invoke(IPC_CHANNELS.EXPORT_IMAGES_WRITE_FILES, {
+      folderPath,
+      files,
+      overwriteMode,
+    }),
+
+  openImageExportFolder: (folderPath: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.EXPORT_IMAGES_OPEN_FOLDER, folderPath),
 };
 
 contextBridge.exposeInMainWorld('printStudioAPI', api);

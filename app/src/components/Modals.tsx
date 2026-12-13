@@ -15,9 +15,13 @@ import {
   Loader2,
   ArrowUp,
   FileText,
+  FolderOpen,
+  HardDrive,
+  ImageDown,
   Keyboard,
   SaveAll,
   Sparkles,
+  Trash2,
   Wrench,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
@@ -29,6 +33,7 @@ import {
 import { SettingsPresetPanel } from './SettingsPresets';
 import { SettingsPrinterHardwareSection } from './SettingsPrinterHardwareSection';
 import { PageSetupModal } from './PageSetupModal';
+import { ExportImagesModal } from './ExportImagesModal';
 import { SHORTCUT_GROUPS, getShortcutDescription } from '../engine/shortcutsCatalog';
 import { computeCounterSummary } from '../engine/counterEngine';
 import {
@@ -68,6 +73,9 @@ export const ModalsAndToasts: React.FC = () => {
     showOnboardingTour,
     showShortcutsModal,
     showSaveAsModal,
+    saveAsDefaultFormat,
+    autoBackupStatus,
+    lastAutoBackupAt,
     isExportingPdf,
     quickPrintCopies,
     quickPrintCollate,
@@ -95,7 +103,12 @@ export const ModalsAndToasts: React.FC = () => {
     makePageArray,
     savePspProject,
     exportMergedOrImposedPdf,
+    openExportImagesModal,
     updateSettings,
+    runAutoBackup,
+    cleanupAutoBackupsNow,
+    refreshAutoBackupStatus,
+    openAutoBackupFolder,
     togglePrinterAutoPortraitDuplex,
     dismissToast,
   } = useAppStore();
@@ -182,13 +195,19 @@ export const ModalsAndToasts: React.FC = () => {
 
   React.useEffect(() => {
     if (!showSaveAsModal) return;
+    setSaveAsFormat(saveAsDefaultFormat || 'pdf');
     const baseName =
       documents.length === 1 && documents[0]?.name
         ? documents[0].name.replace(/\.[^.]+$/, '')
         : `PrintStudio-${layout.rows}x${layout.cols}`;
     setSaveAsFileName(baseName || 'PrintStudio-Output');
     setSaveAsOnlyHighlighted(false);
-  }, [showSaveAsModal, documents, layout.rows, layout.cols]);
+  }, [showSaveAsModal, saveAsDefaultFormat, documents, layout.rows, layout.cols]);
+
+  React.useEffect(() => {
+    if (!showSettingsModal) return;
+    void refreshAutoBackupStatus();
+  }, [showSettingsModal, refreshAutoBackupStatus]);
 
   React.useEffect(() => {
     if (!pendingDuplexPrint) return;
@@ -1700,6 +1719,128 @@ export const ModalsAndToasts: React.FC = () => {
               </p>
             </div>
 
+            <div data-settings-autobackup-section className={`${subCardCls} p-3.5 text-xs space-y-3`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <HardDrive className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                  <div>
+                    <div className="font-extrabold text-slate-900 dark:text-white">
+                      {isFa ? 'بکاپ خودکار پروژه‌ها (.prsp) در پوشه Documents' : 'Automatic Project Backups (.prsp in Documents)'}
+                    </div>
+                    <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                      {isFa
+                        ? 'پروژه‌های باز به‌صورت خودکار در بازه مشخص ذخیره و بکاپ‌های قدیمی بر اساس تعداد روز پاک‌سازی می‌شوند.'
+                        : 'Open projects are periodically backed up to Documents and expired backups are automatically pruned.'}
+                    </div>
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-autobackup-enabled
+                    checked={settings.autoBackupEnabled ?? true}
+                    onChange={(e) => updateSettings({ autoBackupEnabled: e.target.checked })}
+                    className="accent-emerald-600"
+                  />
+                  <span>{isFa ? 'فعال' : 'Enabled'}</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-slate-600 dark:text-slate-400">
+                    {isFa ? 'فاصله ذخیره خودکار (دقیقه):' : 'Auto-backup interval (minutes):'}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    data-autobackup-interval
+                    disabled={!(settings.autoBackupEnabled ?? true)}
+                    value={settings.autoBackupIntervalMinutes ?? 10}
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      if (!Number.isFinite(raw)) return;
+                      updateSettings({ autoBackupIntervalMinutes: Math.max(1, Math.min(1440, Math.round(raw))) });
+                    }}
+                    className={fieldCls}
+                  />
+                  <span className="mt-1 block text-[10px] text-slate-500 dark:text-slate-400">
+                    {isFa ? 'پیش‌فرض: هر ۱۰ دقیقه (۱ تا ۱۴۴۰ دقیقه)' : 'Default: every 10 minutes (1–1440 min)'}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-slate-600 dark:text-slate-400">
+                    {isFa ? 'پاک‌سازی خودکار بکاپ‌های قدیمی‌تر از (روز):' : 'Auto-delete backups older than (days):'}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={3650}
+                    data-autobackup-retention
+                    value={settings.autoBackupRetentionDays ?? 7}
+                    onChange={(e) => {
+                      const raw = Number(e.target.value);
+                      if (!Number.isFinite(raw)) return;
+                      updateSettings({ autoBackupRetentionDays: Math.max(0, Math.min(3650, Math.round(raw))) });
+                    }}
+                    className={fieldCls}
+                  />
+                  <span className="mt-1 block text-[10px] text-slate-500 dark:text-slate-400">
+                    {isFa ? '۰ = بدون حذف خودکار • پیش‌فرض: ۷ روز' : '0 = keep forever · Default: 7 days'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white/80 px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-900/70">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate font-mono text-[10.5px] text-slate-700 dark:text-slate-300" dir="ltr">
+                    {autoBackupStatus?.backupDir || 'Documents\\PrintStudio Pro\\AutoBackups'}
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                    {isFa
+                      ? `فایل‌های بکاپ موجود: ${autoBackupStatus?.fileCount ?? 0}`
+                      : `Stored backups: ${autoBackupStatus?.fileCount ?? 0}`}
+                    {lastAutoBackupAt
+                      ? isFa
+                        ? ` • آخرین بکاپ: ${new Date(lastAutoBackupAt).toLocaleTimeString('fa-IR')}`
+                        : ` · Last backup: ${new Date(lastAutoBackupAt).toLocaleTimeString()}`
+                      : ''}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    data-autobackup-open-folder
+                    onClick={() => void openAutoBackupFolder()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 text-[10.5px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+                    <span>{isFa ? 'باز کردن پوشه' : 'Open Folder'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-autobackup-now
+                    onClick={() => void runAutoBackup({ force: true })}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[10.5px] font-bold text-emerald-800 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-200 cursor-pointer"
+                  >
+                    <SaveAll className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{isFa ? 'بکاپ فوری' : 'Backup Now'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-autobackup-cleanup
+                    onClick={() => void cleanupAutoBackupsNow()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[10.5px] font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{isFa ? 'پاک‌سازی قدیمی‌ها' : 'Clean Old'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <SettingsPrinterHardwareSection />
 
             <SettingsPresetPanel />
@@ -2658,6 +2799,22 @@ export const ModalsAndToasts: React.FC = () => {
                     <span>{isFa ? 'پروژه استودیو (.prsp)' : 'Studio Project (.prsp)'}</span>
                   </button>
                 </div>
+                <button
+                  type="button"
+                  data-save-as-open-images
+                  onClick={() => {
+                    setModalState('saveAs', false);
+                    void openExportImagesModal();
+                  }}
+                  className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-1.5 font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300 dark:hover:bg-sky-500/20 cursor-pointer transition"
+                >
+                  <ImageDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>
+                    {isFa
+                      ? 'ذخیره صفحات به‌صورت تصویر (JPG / PNG / WebP / TIFF / BMP)...'
+                      : 'Export pages as images (JPG / PNG / WebP / TIFF / BMP)...'}
+                  </span>
+                </button>
               </div>
 
               <div>
@@ -2717,6 +2874,8 @@ export const ModalsAndToasts: React.FC = () => {
           </form>
         </div>
       )}
+
+      <ExportImagesModal />
 
       {/* NON-INTRUSIVE TOAST NOTIFICATIONS */}
       <div className="pointer-events-none fixed bottom-11 end-4 z-50 flex flex-col gap-2 max-w-sm">

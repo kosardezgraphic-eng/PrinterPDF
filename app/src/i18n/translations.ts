@@ -7,6 +7,7 @@ export const TRANSLATIONS = {
     quickBar: {
       printNow: 'چاپ فوری',
       saveAsPdf: 'ذخیره PDF نهایی',
+      saveAsImages: 'خروجی تصویر',
       viewPdf: 'مشاهده خروجی PDF',
       undo: 'واگرد (Ctrl+Z)',
       redo: 'ازنو (Ctrl+Y)',
@@ -104,6 +105,7 @@ export const TRANSLATIONS = {
         fitPage: 'جاگیری کامل',
         file: 'فایل‌ها',
         saveAs: 'ذخیره با نام...',
+        saveAsImages: 'خروجی تصویر',
         saveAsPdf: 'ذخیره PDF',
         viewPdf: 'مشاهده PDF',
         catFile: 'فایل',
@@ -175,6 +177,7 @@ export const TRANSLATIONS = {
     quickBar: {
       printNow: 'Print Now',
       saveAsPdf: 'Save As PDF',
+      saveAsImages: 'Save Images',
       viewPdf: 'View Output PDF',
       undo: 'Undo (Ctrl+Z)',
       redo: 'Redo (Ctrl+Y)',
@@ -272,6 +275,7 @@ export const TRANSLATIONS = {
         fitPage: 'Fit Page',
         file: 'File',
         saveAs: 'Save As...',
+        saveAsImages: 'Save Images',
         saveAsPdf: 'Save As PDF',
         viewPdf: 'View PDF',
         catFile: 'File',

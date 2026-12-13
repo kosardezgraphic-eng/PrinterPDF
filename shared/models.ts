@@ -1196,6 +1196,14 @@ export interface AppSettings {
   defaultPrinterName?: string;
   /** Per-printer hardware defaults saved in Settings so each device keeps its own profile. */
   printerHardwareDefaults?: Record<string, SavedPrinterHardwareConfig>;
+  /** Enable automatic periodic .prsp backups in the user's Documents folder. */
+  autoBackupEnabled?: boolean;
+  /** Interval in minutes between automatic project backups (default 10 minutes). */
+  autoBackupIntervalMinutes?: number;
+  /** Delete automatic backup files older than this many days (0 = keep forever, default 7 days). */
+  autoBackupRetentionDays?: number;
+  /** Remembered folder path for exporting rendered pages/sheets as images. */
+  defaultImageExportFolder?: string;
 }
 
 /** `fast` = stored bitmap only, `crisp` = render the source page at display resolution. */
@@ -1866,6 +1874,13 @@ export function sanitizeAppSettings(raw: unknown): Partial<AppSettings> {
     }
     out.printerHardwareDefaults = hwMap;
   }
+  if (typeof source.autoBackupEnabled === 'boolean') out.autoBackupEnabled = source.autoBackupEnabled;
+  const backupInterval = num(source.autoBackupIntervalMinutes, 1, 1440);
+  if (backupInterval !== null) out.autoBackupIntervalMinutes = Math.round(backupInterval);
+  const backupRetention = num(source.autoBackupRetentionDays, 0, 3650);
+  if (backupRetention !== null) out.autoBackupRetentionDays = Math.round(backupRetention);
+  const imageExportFolder = text(source.defaultImageExportFolder);
+  if (imageExportFolder !== null) out.defaultImageExportFolder = imageExportFolder;
   return out;
 }
 
@@ -1994,7 +2009,8 @@ const RESERVED_PROFILE_CHORDS = new Set([
   SHEET_DEFAULT_PRESET_SHORTCUT,
   'Alt+F4',
   'Ctrl+Shift+P',
-  'Ctrl+Shift+S',
+  'Ctrl+Shift+A',
+  'Ctrl+Alt+S',
   'Ctrl+Shift+O',
   'Ctrl+Shift+Z',
   'Ctrl+Shift+G',
@@ -2018,7 +2034,18 @@ function resolveShortcutKeyName(raw: string, code?: string): string {
 export function formatShortcut(event: KeyEventLike): string | null {
   const raw = event.key;
   if ((!raw || raw === 'Unidentified') && !event.code) return null;
-  if (raw === 'Control' || raw === 'Alt' || raw === 'Shift' || raw === 'Meta') return null;   // modifier alone
+  if (
+    raw === 'Control' ||
+    raw === 'Alt' ||
+    raw === 'Shift' ||
+    raw === 'Meta' ||
+    raw === 'AltGraph' ||
+    raw === 'OS' ||
+    raw === 'Super' ||
+    raw === 'Hyper'
+  ) {
+    return null;   // modifier alone
+  }
   const mods: string[] = [];
   if (event.ctrlKey) mods.push('Ctrl');
   if (event.altKey) mods.push('Alt');
@@ -2327,4 +2354,45 @@ export interface LithoWriteFilesResult {
   folderPath: string;
   writtenFiles: string[];
 }
+
+export type ImageExportFormat = 'jpeg' | 'png' | 'webp' | 'tiff' | 'bmp';
+export type ImageExportOverwriteMode = 'ask' | 'overwrite' | 'rename' | 'skip';
+export type ImageExportSizeMode = 'by-dpi' | 'custom-pixels' | 'custom-physical';
+export type ImageExportPhysicalUnit = 'cm' | 'mm';
+export type ImageExportSourceMode = 'sheets' | 'pages';
+export type ImageExportScope = 'all' | 'selected' | 'current' | 'custom';
+export type ImageExportColorMode = 'original' | 'grayscale' | 'bw';
+
+export interface ImageExportOptions {
+  format: ImageExportFormat;
+  qualityPercent: number;
+  overwriteMode: ImageExportOverwriteMode;
+  filenamePrefix: string;
+  sourceMode: ImageExportSourceMode;
+  scope: ImageExportScope;
+  customRangeText: string;
+  sizeMode: ImageExportSizeMode;
+  dpi: number;
+  pixelWidth: number;
+  pixelHeight: number;
+  physicalWidth: number;
+  physicalHeight: number;
+  physicalUnit: ImageExportPhysicalUnit;
+  lockAspectRatio: boolean;
+  colorMode: ImageExportColorMode;
+  highQuality: boolean;
+  openFolderAfterExport: boolean;
+}
+
+export interface ImageExportWriteEntry {
+  fileName: string;
+  bytes: Uint8Array;
+}
+
+export interface ImageExportWriteResult {
+  folderPath: string;
+  writtenFiles: string[];
+  skippedFiles: string[];
+}
+
 

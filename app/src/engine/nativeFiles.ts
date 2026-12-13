@@ -40,7 +40,18 @@ export function baseName(path: string): string {
 /** Turns main-process file contents into the `File` shape the import pipeline already accepts. */
 export function fileFromPayload(payload: LocalFilePayload): File {
   // `slice()` because the bytes may be a view into a larger pool buffer.
-  return new File([payload.bytes.slice().buffer as ArrayBuffer], payload.name, { type: payload.mimeType });
+  const file = new File([payload.bytes.slice().buffer as ArrayBuffer], payload.name, { type: payload.mimeType });
+  if (payload.path) {
+    try {
+      Object.defineProperty(file, 'path', {
+        value: payload.path,
+        configurable: true,
+      });
+    } catch {
+      // Ignore if environment seals File properties
+    }
+  }
+  return file;
 }
 
 /** Reads files given as paths only; throws when there is no desktop bridge to read them with. */

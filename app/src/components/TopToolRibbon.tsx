@@ -31,6 +31,7 @@ import {
   Grid,
   Grid2x2Plus,
   Hash,
+  ImageDown,
   ImagePlus,
   Layers,
   LayoutGrid,
@@ -256,6 +257,7 @@ export const TopToolRibbon: React.FC = () => {
     applyEffectsToCell,
     openPageSetup,
     exportMergedOrImposedPdf,
+    openExportImagesModal,
     openPdfPreviewModal,
     setPdfExportOptions,
     savePspProject,
@@ -799,12 +801,12 @@ export const TopToolRibbon: React.FC = () => {
 
       case 'save-project':
         return (
-          <Tooltip label={isFa ? 'ذخیره پروژه' : 'Save project'} shortcut="Ctrl+Shift+S" side="bottom">
+          <Tooltip label={isFa ? 'ذخیره پروژه' : 'Save project'} shortcut="Ctrl+S" side="bottom">
             <button
               type="button"
               data-ribbon-quick="save-project"
               aria-label={isFa ? 'ذخیره پروژه (.prsp)' : 'Save project (.prsp)'}
-              title={isFa ? 'ذخیره پروژه (.prsp) — Ctrl+Shift+S' : 'Save project (.prsp) — Ctrl+Shift+S'}
+              title={isFa ? 'ذخیره پروژه (.prsp) — Ctrl+S' : 'Save project (.prsp) — Ctrl+S'}
               onClick={() => savePspProject()}
               className={btnCls(false)}
             >
@@ -816,12 +818,12 @@ export const TopToolRibbon: React.FC = () => {
 
       case 'save-as':
         return (
-          <Tooltip label={labels.saveAs} side="bottom">
+          <Tooltip label={labels.saveAs} shortcut="Ctrl+Shift+A" side="bottom">
             <button
               type="button"
               data-ribbon-action="save-as"
               aria-label={labels.saveAs}
-              title={isFa ? 'ذخیره با نام و فرمت دلخواه (.pdf / .prsp)' : 'Save As custom filename (.pdf / .prsp)'}
+              title={isFa ? 'ذخیره با نام پروژه یا PDF (.prsp / .pdf) — Ctrl+Shift+A' : 'Save As custom filename (.prsp / .pdf) — Ctrl+Shift+A'}
               onClick={() => setModalState('saveAs', true)}
               className={btnCls(false)}
             >
@@ -831,13 +833,30 @@ export const TopToolRibbon: React.FC = () => {
           </Tooltip>
         );
 
+      case 'save-as-images':
+        return (
+          <Tooltip label={labels.saveAsImages} side="bottom">
+            <button
+              type="button"
+              data-ribbon-action="save-as-images"
+              aria-label={labels.saveAsImages}
+              title={isFa ? 'ذخیره صفحات یا برگه‌ها به‌صورت تصویر (JPEG / PNG / WebP / TIFF / BMP)' : 'Export pages or sheets as raster images'}
+              onClick={() => void openExportImagesModal()}
+              className={btnCls(false)}
+            >
+              <ImageDown className={`${iconCls} text-sky-600 dark:text-sky-400`} aria-hidden="true" />
+              <span>{labels.saveAsImages}</span>
+            </button>
+          </Tooltip>
+        );
+
       case 'save-as-pdf':
         return (
-          <Tooltip label={labels.saveAsPdf} shortcut="Ctrl+S" side="bottom">
+          <Tooltip label={labels.saveAsPdf} shortcut="Ctrl+Alt+S" side="bottom">
             <button
               type="button"
               data-ribbon-action="save-as-pdf"
-              title={`${labels.saveAsPdf} (Ctrl+S)`}
+              title={`${labels.saveAsPdf} (Ctrl+Alt+S)`}
               disabled={isExportingPdf}
               onClick={() => void exportMergedOrImposedPdf(false)}
               className={btnCls(false)}

@@ -35,6 +35,7 @@ import {
   Pipette,
   Boxes,
   ClipboardPaste,
+  ImageDown,
 } from 'lucide-react';
 import { MatrixSizeFields } from './MatrixSizeFields';
 import { QuickGridPicker } from './QuickGridPicker';
@@ -336,6 +337,17 @@ export const Ribbon: React.FC<RibbonProps> = ({
                   <FileDown className="h-5 w-5" />
                   <span className="sr-only">
                     {lang === 'fa' ? 'ذخیره خروجی PDF' : 'Export Final PDF'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void useAppStore.getState().openExportImagesModal()}
+                  title={lang === 'fa' ? 'ذخیره صفحات به‌صورت تصویر' : 'Export Pages as Images'}
+                  className="flex flex-col items-center gap-1 rounded-xl border border-sky-300 bg-sky-50 px-3.5 py-2 text-sky-700 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-600/15 dark:text-sky-300 dark:hover:bg-sky-600/25 cursor-pointer"
+                >
+                  <ImageDown className="h-5 w-5" />
+                  <span className="sr-only">
+                    {lang === 'fa' ? 'ذخیره صفحات به‌صورت تصویر' : 'Export Pages as Images'}
                   </span>
                 </button>
                 <SettingsPresetMenu />
@@ -1462,6 +1474,15 @@ export const Ribbon: React.FC<RibbonProps> = ({
               >
                 <Scissors className="h-4 w-4" />
                 <span>{tr.sidebar.extractPdf}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void useAppStore.getState().openExportImagesModal()}
+                className="flex items-center gap-2 rounded-xl border border-sky-300 bg-sky-50 px-3.5 py-2 font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-300 dark:hover:bg-sky-500/25 cursor-pointer"
+              >
+                <ImageDown className="h-4 w-4" />
+                <span>{lang === 'fa' ? 'خروجی صفحات به تصویر' : 'Export as Images'}</span>
               </button>
 
               <button

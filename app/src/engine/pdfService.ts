@@ -123,7 +123,7 @@ interface Canvas2DSurface {
   ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 }
 
-async function loadPdfJsLib(): Promise<PdfJsModule> {
+export async function loadPdfJsLib(): Promise<PdfJsModule> {
   const pdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
   if (!(globalThis as { pdfjsWorker?: unknown }).pdfjsWorker && !pdfjsLib.GlobalWorkerOptions.workerSrc) {
     if (typeof process !== 'undefined' && process.versions?.node) {

@@ -1,10 +1,16 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerSaveBlocker, session } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, powerSaveBlocker, session, shell } from 'electron';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
-import { IPC_CHANNELS, type ClipboardImagePayload, type LocalFilePayload } from '../shared/ipc-channels';
+import {
+  IPC_CHANNELS,
+  type ClipboardImagePayload,
+  type LocalFilePayload,
+  type ProjectSaveRequest,
+  type ProjectSaveResult,
+} from '../shared/ipc-channels';
 import { PrinterSidecarClient } from './printerSidecarClient';
 import { SessionStore } from './sessionStore';
 import { listInstalledSystemFonts, readInstalledSystemFontBytes } from './systemFonts';
@@ -26,7 +32,11 @@ import {
 import {
   VIRTUAL_PRINTER_DEFAULT_NAME,
   buildPrinterDiagnosticsResult,
+  sanitizeAppSettings,
   type AppSettings,
+  type ImageExportOverwriteMode,
+  type ImageExportWriteEntry,
+  type ImageExportWriteResult,
   type LithoHotFolderIncomingFile,
   type LithoJobPreset,
   type LithoPlateSizePreset,
@@ -250,8 +260,17 @@ app.on('second-instance', (_event, commandLine, workingDirectory) => {
 
 async function createMainWindow(): Promise<void> {
   const userDataDir = app.getPath('userData');
-  sessionStore = new SessionStore(userDataDir);
+  const documentsDir = app.getPath('documents');
+  sessionStore = new SessionStore(userDataDir, documentsDir);
   virtualPrinterManager = new VirtualPrinterManager(sessionStore, userDataDir);
+  void sessionStore
+    .loadSettings()
+    .then((savedSettings) => {
+      const sanitized = sanitizeAppSettings(savedSettings);
+      const retentionDays = sanitized.autoBackupRetentionDays ?? 7;
+      return sessionStore.cleanupAutoBackups(retentionDays);
+    })
+    .catch(() => undefined);
   // Start spool watcher and printer sidecar in parallel without blocking BrowserWindow creation or UI load.
   void virtualPrinterManager
     .startWatching((payload) => {
@@ -929,6 +948,105 @@ function registerIpcHandlers(): void {
     return sessionStore.readAutoSave();
   });
 
+  ipcMain.handle(
+    IPC_CHANNELS.PROJECT_SAVE_PSP,
+    async (_e, payload: ProjectSaveRequest): Promise<ProjectSaveResult> => {
+      if (!payload || !payload.project) {
+        throw new Error('Invalid project payload');
+      }
+      const ensurePrspName = (raw?: string): string => {
+        const clean = String(raw || '')
+          .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
+          .trim();
+        if (!clean) return 'PrintStudio-Project.prsp';
+        if (clean.toLowerCase().endsWith('.prsp')) return clean;
+        if (clean.toLowerCase().endsWith('.psp')) return `${clean.slice(0, -4)}.prsp`;
+        return `${clean}.prsp`;
+      };
+
+      if (
+        !payload.forceDialog &&
+        typeof payload.targetPath === 'string' &&
+        path.isAbsolute(payload.targetPath) &&
+        PROJECT_FILE_EXTENSIONS.test(payload.targetPath)
+      ) {
+        const resolved = path.resolve(payload.targetPath);
+        await sessionStore.writePlainPspFile(resolved, payload.project);
+        return {
+          canceled: false,
+          filePath: resolved,
+          fileName: path.basename(resolved),
+        };
+      }
+
+      const defaultBaseDir = path.join(app.getPath('documents'), 'PrintStudio Pro');
+      await fs.mkdir(defaultBaseDir, { recursive: true }).catch(() => undefined);
+      const defaultPath = path.join(defaultBaseDir, ensurePrspName(payload.defaultName));
+      const dialogOpts = {
+        title: 'Save Project (.prsp)',
+        defaultPath,
+        filters: [
+          { name: 'PrintStudio Pro Project (*.prsp)', extensions: ['prsp'] },
+          { name: 'All Files', extensions: ['*'] },
+        ],
+      };
+      const res = mainWindow
+        ? await dialog.showSaveDialog(mainWindow, dialogOpts)
+        : await dialog.showSaveDialog(dialogOpts);
+      if (res.canceled || !res.filePath) {
+        return { canceled: true };
+      }
+      let finalPath = path.resolve(res.filePath);
+      if (!PROJECT_FILE_EXTENSIONS.test(finalPath)) {
+        finalPath = `${finalPath}.prsp`;
+      }
+      await sessionStore.writePlainPspFile(finalPath, payload.project);
+      return {
+        canceled: false,
+        filePath: finalPath,
+        fileName: path.basename(finalPath),
+      };
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.PROJECT_WRITE_DOCUMENT_BACKUP,
+    async (
+      _e,
+      payload: { project: PspProjectFile; projectName?: string; retentionDays?: number }
+    ) => {
+      if (!payload?.project) {
+        return {
+          ok: false,
+          backupDir: sessionStore.getAutoBackupDir(),
+          deletedOldCount: 0,
+        };
+      }
+      return sessionStore.writeDocumentAutoBackup(payload.project, {
+        projectName: payload.projectName,
+        retentionDays: payload.retentionDays,
+      });
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.PROJECT_CLEANUP_DOCUMENT_BACKUPS,
+    async (_e, retentionDays: number) => {
+      return sessionStore.cleanupAutoBackups(Number(retentionDays));
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.PROJECT_GET_BACKUP_STATUS, async () => {
+    return sessionStore.getAutoBackupStats();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.PROJECT_OPEN_BACKUP_FOLDER, async () => {
+    const dir = sessionStore.getAutoBackupDir();
+    await fs.mkdir(dir, { recursive: true });
+    const err = await shell.openPath(dir);
+    return !err;
+  });
+
   ipcMain.handle(IPC_CHANNELS.SETTINGS_SAVE, async (_e, settings: AppSettings) => {
     return sessionStore.saveSettings(settings);
   });
@@ -1111,6 +1229,132 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.LITHO_HOT_FOLDER_STOP, async () => {
     stopLithoHotFolderWatcher();
     return true;
+  });
+
+  const getDefaultImagesOutputDir = (): string => {
+    return path.join(app.getPath('documents'), 'PrintStudio Pro', 'Images');
+  };
+
+  const sanitizeImageOutputName = (rawName: string): string => {
+    const clean = path.basename(String(rawName || '')).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim();
+    if (!clean || clean === '.' || clean === '..') {
+      throw new Error(`Invalid output file name: ${rawName}`);
+    }
+    return clean;
+  };
+
+  ipcMain.handle(IPC_CHANNELS.EXPORT_IMAGES_GET_DEFAULT_FOLDER, async () => {
+    return getDefaultImagesOutputDir();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.EXPORT_IMAGES_SELECT_FOLDER, async (_e, currentPath?: string) => {
+    const fallback = getDefaultImagesOutputDir();
+    const initialPath =
+      typeof currentPath === 'string' && path.isAbsolute(currentPath) && fsSync.existsSync(currentPath)
+        ? currentPath
+        : fallback;
+    await fs.mkdir(fallback, { recursive: true }).catch(() => undefined);
+    const opts = {
+      title: 'Select Image Export Folder',
+      defaultPath: initialPath,
+      properties: ['openDirectory', 'createDirectory'] as ('openDirectory' | 'createDirectory')[],
+    };
+    const res = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, opts)
+      : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.EXPORT_IMAGES_CHECK_CONFLICTS,
+    async (_e, payload: { folderPath: string; fileNames: string[] }): Promise<string[]> => {
+      if (!payload || typeof payload.folderPath !== 'string' || !path.isAbsolute(payload.folderPath)) {
+        return [];
+      }
+      const baseDir = path.resolve(payload.folderPath);
+      if (!fsSync.existsSync(baseDir)) return [];
+      const conflicts: string[] = [];
+      for (const rawName of Array.isArray(payload.fileNames) ? payload.fileNames : []) {
+        try {
+          const cleanName = sanitizeImageOutputName(rawName);
+          const resolvedTarget = path.resolve(baseDir, cleanName);
+          if (!resolvedTarget.startsWith(baseDir + path.sep)) continue;
+          if (fsSync.existsSync(resolvedTarget)) {
+            conflicts.push(cleanName);
+          }
+        } catch {
+          // Ignore invalid filename candidates
+        }
+      }
+      return conflicts;
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.EXPORT_IMAGES_WRITE_FILES,
+    async (
+      _e,
+      payload: {
+        folderPath: string;
+        files: ImageExportWriteEntry[];
+        overwriteMode: ImageExportOverwriteMode;
+      }
+    ): Promise<ImageExportWriteResult> => {
+      if (!payload || typeof payload.folderPath !== 'string' || !path.isAbsolute(payload.folderPath)) {
+        throw new Error('مسیر پوشه خروجی معتبر نیست');
+      }
+      const baseDir = path.resolve(payload.folderPath);
+      await fs.mkdir(baseDir, { recursive: true });
+      const writtenFiles: string[] = [];
+      const skippedFiles: string[] = [];
+      const mode: ImageExportOverwriteMode = payload.overwriteMode || 'overwrite';
+
+      for (const entry of Array.isArray(payload.files) ? payload.files : []) {
+        const cleanName = sanitizeImageOutputName(entry.fileName);
+        let resolvedTarget = path.resolve(baseDir, cleanName);
+        if (!resolvedTarget.startsWith(baseDir + path.sep)) {
+          throw new Error(`Path traversal rejected for ${cleanName}`);
+        }
+
+        const exists = fsSync.existsSync(resolvedTarget);
+        if (exists) {
+          if (mode === 'skip') {
+            skippedFiles.push(cleanName);
+            continue;
+          }
+          if (mode === 'rename') {
+            const parsed = path.parse(cleanName);
+            let counter = 1;
+            let candidatePath = resolvedTarget;
+            while (fsSync.existsSync(candidatePath) && counter < 10000) {
+              const candidateName = `${parsed.name} (${counter})${parsed.ext}`;
+              candidatePath = path.resolve(baseDir, candidateName);
+              counter += 1;
+            }
+            if (!candidatePath.startsWith(baseDir + path.sep)) {
+              throw new Error(`Path traversal rejected for ${cleanName}`);
+            }
+            resolvedTarget = candidatePath;
+          }
+        }
+
+        await fs.writeFile(resolvedTarget, Buffer.from(entry.bytes));
+        writtenFiles.push(resolvedTarget);
+      }
+
+      return { folderPath: baseDir, writtenFiles, skippedFiles };
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.EXPORT_IMAGES_OPEN_FOLDER, async (_e, folderPath: string) => {
+    if (typeof folderPath !== 'string' || !path.isAbsolute(folderPath)) {
+      return false;
+    }
+    const baseDir = path.resolve(folderPath);
+    await fs.mkdir(baseDir, { recursive: true }).catch(() => undefined);
+    const err = await shell.openPath(baseDir);
+    return err === '';
   });
 }
 

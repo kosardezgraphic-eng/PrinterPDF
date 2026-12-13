@@ -3,6 +3,7 @@
  */
 
 import { create } from 'zustand';
+import type { AutoBackupStatus } from '@shared/ipc-channels';
 import type {
   AppSettings,
   BatchJobItem,
@@ -11,6 +12,8 @@ import type {
   CustomCellSlot,
   DuplexMode,
   EffectsSettings,
+  ImageExportOptions,
+  ImageExportOverwriteMode,
   LayoutSettings,
   MarginsMm,
   PageItem,
@@ -130,6 +133,14 @@ import {
 import { defaultShapeStyle, normalizeShapeStyle, shapeCapabilities } from '../engine/shapes';
 import { resolveMultiOverlayAlignUpdates, type AlignDirection } from '../engine/alignEngine';
 import { isImageFile, measureImage, readFileAsDataUrl } from '../engine/imageImport';
+import {
+  DEFAULT_IMAGE_EXPORT_OPTIONS,
+  IMAGE_FORMAT_MIME,
+  buildImageExportFilenames,
+  formatFileSizeHuman,
+  getExportScopeResolution,
+  sanitizeImageFilenamePrefix,
+} from '../engine/imageExportService';
 import { centeredAspectCrop, cropToMm, IDENTITY_TRANSFORM, normalizeInsets, pageCropFractions, type Insets } from '../engine/pageGeometry';
 import {
   DEFAULT_PERSPECTIVE_QUAD,
@@ -543,6 +554,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   colorPageTariffRials: 65_000,
   duplexDiscountPercent: 12,
   autoSaveIntervalSec: 30,
+  autoBackupEnabled: true,
+  autoBackupIntervalMinutes: 10,
+  autoBackupRetentionDays: 7,
   autoSelectPrinterByPaperAndColor: true,
   autoDeskewOnImport: false,
   defaultPrinterName: '',
@@ -729,6 +743,17 @@ interface AppState {
   showOnboardingTour: boolean;
   showShortcutsModal: boolean;
   showSaveAsModal: boolean;
+  saveAsDefaultFormat: 'pdf' | 'prsp';
+  showExportImagesModal: boolean;
+  imageExportFolderPath: string;
+  imageExportOptions: ImageExportOptions;
+  isExportingImages: boolean;
+  exportImagesProgress: number;
+  imageExportConflicts: string[];
+  currentProjectFilePath: string | null;
+  currentProjectFileName: string | null;
+  autoBackupStatus: AutoBackupStatus | null;
+  lastAutoBackupAt: string | null;
   showCustomizeMenusModal: boolean;
   ribbonMenuConfig: RibbonMenuConfig;
   lastCustomMarginsMm: MarginsMm | null;
@@ -925,8 +950,21 @@ interface AppState {
   exportMergedOrImposedPdf: (onlyHighlighted?: boolean, customFileName?: string) => Promise<void>;
   openPdfPreviewModal: () => Promise<void>;
   closePdfPreviewModal: () => void;
-  savePspProject: (customFileName?: string) => void;
+  openSaveAsModal: (defaultFormat?: 'pdf' | 'prsp') => void;
+  openExportImagesModal: () => Promise<void>;
+  setImageExportOptions: (patch: Partial<ImageExportOptions>) => void;
+  browseImageExportFolder: () => Promise<string | null>;
+  clearImageExportConflicts: () => void;
+  exportPagesAsImages: (overrides?: {
+    overwriteModeOverride?: ImageExportOverwriteMode;
+  }) => Promise<{ status: 'exported' | 'conflict' | 'canceled' | 'empty' | 'error'; fileCount?: number }>;
+  savePspProject: (customFileName?: string, options?: { saveAs?: boolean }) => void;
+  savePspProjectAs: () => void;
   openPspProjectFile: (file: File) => Promise<void>;
+  runAutoBackup: (options?: { force?: boolean; silent?: boolean }) => Promise<boolean>;
+  cleanupAutoBackupsNow: () => Promise<number>;
+  refreshAutoBackupStatus: () => Promise<void>;
+  openAutoBackupFolder: () => Promise<void>;
 
   // Printers & Spooler
   selectPrinter: (printerName: string, options?: { preserveLayout?: boolean }) => void;
@@ -1077,6 +1115,7 @@ interface AppState {
       | 'tour'
       | 'shortcuts'
       | 'saveAs'
+      | 'exportImages'
       | 'customizeMenus',
     open: boolean
   ) => void;
@@ -1589,6 +1628,17 @@ export const useAppStore = create<AppState>((set, get) => {
     showOnboardingTour: false,
     showShortcutsModal: false,
     showSaveAsModal: false,
+    saveAsDefaultFormat: 'pdf',
+    showExportImagesModal: false,
+    imageExportFolderPath: '',
+    imageExportOptions: { ...DEFAULT_IMAGE_EXPORT_OPTIONS },
+    isExportingImages: false,
+    exportImagesProgress: 0,
+    imageExportConflicts: [],
+    currentProjectFilePath: null,
+    currentProjectFileName: null,
+    autoBackupStatus: null,
+    lastAutoBackupAt: null,
     showCustomizeMenusModal: false,
     ribbonMenuConfig: loadStoredRibbonMenuConfig(),
     lastCustomMarginsMm: null,
@@ -1810,6 +1860,8 @@ export const useAppStore = create<AppState>((set, get) => {
         activeSheetIndex: 0,
         previewPageRequest: null,
         zoomMode: 'fit-width',
+        currentProjectFilePath: null,
+        currentProjectFileName: null,
       });
       clearCrispPreviewCache();
       pushUndo('پاک‌سازی میز کار', 'Clear Workspace', before, captureSnapshot(get()));
@@ -5718,11 +5770,32 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     updateSettings: (patch) => {
+      const prevRetention = get().settings.autoBackupRetentionDays ?? 7;
+      let nextRetention = prevRetention;
       set((state) => {
-        const next = { ...state.settings, ...patch };
+        const next: AppSettings = { ...state.settings, ...patch };
+        if (typeof next.autoBackupIntervalMinutes === 'number') {
+          next.autoBackupIntervalMinutes = Math.max(
+            1,
+            Math.min(1440, Math.round(next.autoBackupIntervalMinutes))
+          );
+        }
+        if (typeof next.autoBackupRetentionDays === 'number') {
+          next.autoBackupRetentionDays = Math.max(
+            0,
+            Math.min(3650, Math.round(next.autoBackupRetentionDays))
+          );
+        }
+        nextRetention = next.autoBackupRetentionDays ?? 7;
         void ipcBridge.saveSettings(next);
         return { settings: next };
       });
+      if ('autoBackupRetentionDays' in patch && nextRetention > 0 && nextRetention !== prevRetention) {
+        void ipcBridge
+          .cleanupDocumentBackups(nextRetention)
+          .then(() => get().refreshAutoBackupStatus())
+          .catch(() => undefined);
+      }
       syncCrispPreview();
     },
 
@@ -5762,6 +5835,8 @@ export const useAppStore = create<AppState>((set, get) => {
         return {
           settings: mergedSettings,
           printers: updatedPrinters,
+          imageExportFolderPath:
+            state.imageExportFolderPath || mergedSettings.defaultImageExportFolder || '',
           // Anything saved during this session wins over the file; the stored list is the base, not the word.
           settingsPresets: [
             ...storedPresets.filter(stored => !state.settingsPresets.some(item => item.id === stored.id)),
@@ -6070,6 +6145,282 @@ export const useAppStore = create<AppState>((set, get) => {
       }
     },
 
+    openExportImagesModal: async () => {
+      if (get().textEdit) get().finishTextEdit();
+      const state = get();
+      let folderPath =
+        state.imageExportFolderPath || state.settings.defaultImageExportFolder || '';
+      if (!folderPath) {
+        folderPath = await ipcBridge.getDefaultImageExportFolder().catch(() => '');
+      }
+      const rawProjectStem = state.currentProjectFileName
+        ? state.currentProjectFileName.replace(/\.(prsp|psp)$/i, '')
+        : state.documents[0]?.name
+          ? state.documents[0].name.replace(/\.[^.]+$/, '')
+          : '';
+      const nextPrefix =
+        state.imageExportOptions.filenamePrefix.trim() ||
+        sanitizeImageFilenamePrefix(rawProjectStem, 'PrintStudio-Page');
+      set((prev) => ({
+        showExportImagesModal: true,
+        imageExportConflicts: [],
+        imageExportFolderPath: folderPath || prev.imageExportFolderPath,
+        imageExportOptions: {
+          ...prev.imageExportOptions,
+          filenamePrefix: nextPrefix,
+        },
+      }));
+    },
+
+    setImageExportOptions: (patch) =>
+      set((state) => ({
+        imageExportConflicts: [],
+        imageExportOptions: { ...state.imageExportOptions, ...patch },
+      })),
+
+    clearImageExportConflicts: () => set({ imageExportConflicts: [] }),
+
+    browseImageExportFolder: async () => {
+      const state = get();
+      const current = state.imageExportFolderPath || state.settings.defaultImageExportFolder || '';
+      const isElectron =
+        typeof window !== 'undefined' && Boolean(window.printStudioAPI?.isElectron);
+      if (isElectron) {
+        const picked = await ipcBridge.selectImageExportFolder(current || undefined);
+        if (picked) {
+          set({ imageExportFolderPath: picked, imageExportConflicts: [] });
+          get().updateSettings({ defaultImageExportFolder: picked });
+        }
+        return picked;
+      }
+
+      if (
+        typeof window !== 'undefined' &&
+        typeof (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker === 'function'
+      ) {
+        try {
+          const handle = await (
+            window as unknown as {
+              showDirectoryPicker: (opts?: { mode?: 'read' | 'readwrite' }) => Promise<FileSystemDirectoryHandle>;
+            }
+          ).showDirectoryPicker({ mode: 'readwrite' });
+          (globalThis as Record<string, unknown>).__printStudioImageDirHandle = handle;
+          set({ imageExportFolderPath: handle.name, imageExportConflicts: [] });
+          return handle.name;
+        } catch {
+          return null;
+        }
+      }
+
+      state.addToast({
+        type: 'info',
+        title:
+          state.settings.language === 'fa'
+            ? 'انتخاب پوشه در مرورگر'
+            : 'Browser Folder Export',
+        message:
+          state.settings.language === 'fa'
+            ? 'در این مرورگر تصاویر مستقیماً به‌صورت فایل یا آرشیو ZIP دانلود می‌شوند.'
+            : 'In this browser, exported images download directly as image files or a ZIP bundle.',
+      });
+      return null;
+    },
+
+    exportPagesAsImages: async (overrides) => {
+      if (get().textEdit) get().finishTextEdit();
+      const state = get();
+      const isFa = state.settings.language === 'fa';
+      const opts = state.imageExportOptions;
+      const effectiveOverwrite: ImageExportOverwriteMode =
+        overrides?.overwriteModeOverride ?? opts.overwriteMode;
+
+      const scope = getExportScopeResolution({
+        pages: state.pages,
+        layout: state.layout,
+        activePageId: state.activePageId,
+        options: opts,
+      });
+
+      if (scope.outputCount === 0) {
+        state.addToast({
+          type: 'warning',
+          title: isFa ? 'هیچ صفحه‌ای برای خروجی تصویر انتخاب نشده است' : 'No pages selected for image export',
+        });
+        return { status: 'empty' };
+      }
+
+      const isElectron =
+        typeof window !== 'undefined' && Boolean(window.printStudioAPI?.isElectron);
+      const browserDirHandle = (globalThis as Record<string, unknown>)
+        .__printStudioImageDirHandle as FileSystemDirectoryHandle | undefined;
+
+      let folderPath =
+        state.imageExportFolderPath || state.settings.defaultImageExportFolder || '';
+      if (isElectron && !folderPath) {
+        folderPath = await ipcBridge.getDefaultImageExportFolder().catch(() => '');
+        if (folderPath) {
+          set({ imageExportFolderPath: folderPath });
+        }
+      }
+
+      const candidateNames = buildImageExportFilenames(
+        opts.filenamePrefix,
+        scope.outputCount,
+        opts.format
+      );
+
+      if (effectiveOverwrite === 'ask') {
+        if (isElectron && folderPath) {
+          const conflicts = await ipcBridge.checkImageExportConflicts(folderPath, candidateNames);
+          if (conflicts.length > 0) {
+            set({ imageExportConflicts: conflicts });
+            return { status: 'conflict' };
+          }
+        } else if (browserDirHandle) {
+          const conflicts: string[] = [];
+          for (const name of candidateNames) {
+            try {
+              await browserDirHandle.getFileHandle(name);
+              conflicts.push(name);
+            } catch {
+              // File does not exist
+            }
+          }
+          if (conflicts.length > 0) {
+            set({ imageExportConflicts: conflicts });
+            return { status: 'conflict' };
+          }
+        }
+      }
+
+      set({ isExportingImages: true, exportImagesProgress: 5, imageExportConflicts: [] });
+      ipcBridge.reportTaskProgress({ active: true, percent: 5, mode: 'normal' });
+      await yieldBackgroundTurn();
+
+      try {
+        const { renderWorkspaceToImageFiles } = await import('../engine/imageExportService');
+        const rendered = await renderWorkspaceToImageFiles({
+          documents: state.documents,
+          pages: state.pages,
+          layout: state.layout,
+          effects: state.effects,
+          watermark: state.watermark,
+          pageNumbering: state.pageNumbering,
+          overlays: state.overlays,
+          userName: state.settings.userName,
+          activePageId: state.activePageId,
+          options: opts,
+          onProgress: (percent) => {
+            set({ exportImagesProgress: percent });
+            ipcBridge.reportTaskProgress({ active: true, percent, mode: 'normal' });
+          },
+        });
+
+        if (isElectron && folderPath) {
+          const writeRes = await ipcBridge.writeImageExportFiles(
+            folderPath,
+            rendered.files,
+            effectiveOverwrite
+          );
+          if (opts.openFolderAfterExport) {
+            await ipcBridge.openImageExportFolder(folderPath);
+          }
+          const writtenCount = writeRes?.writtenFiles.length ?? rendered.files.length;
+          const skippedCount = writeRes?.skippedFiles.length ?? 0;
+          state.addToast({
+            type: 'success',
+            title: isFa
+              ? `${writtenCount} تصویر با موفقیت ذخیره شد (${formatFileSizeHuman(rendered.actualTotalBytes)})`
+              : `Saved ${writtenCount} image(s) (${formatFileSizeHuman(rendered.actualTotalBytes)})`,
+            message: isFa
+              ? `${folderPath}${skippedCount > 0 ? ` • ${skippedCount} فایل رد شد` : ''}`
+              : `${folderPath}${skippedCount > 0 ? ` • ${skippedCount} skipped` : ''}`,
+          });
+          set({ showExportImagesModal: false });
+          return { status: 'exported', fileCount: writtenCount };
+        }
+
+        if (browserDirHandle) {
+          let writtenCount = 0;
+          let skippedCount = 0;
+          for (const entry of rendered.files) {
+            let targetName = entry.fileName;
+            let exists = false;
+            try {
+              await browserDirHandle.getFileHandle(targetName);
+              exists = true;
+            } catch {
+              exists = false;
+            }
+            if (exists && effectiveOverwrite === 'skip') {
+              skippedCount += 1;
+              continue;
+            }
+            if (exists && effectiveOverwrite === 'rename') {
+              const dot = targetName.lastIndexOf('.');
+              const stem = dot >= 0 ? targetName.slice(0, dot) : targetName;
+              const ext = dot >= 0 ? targetName.slice(dot) : '';
+              let n = 1;
+              while (n < 1000) {
+                const candidate = `${stem} (${n})${ext}`;
+                try {
+                  await browserDirHandle.getFileHandle(candidate);
+                  n += 1;
+                } catch {
+                  targetName = candidate;
+                  break;
+                }
+              }
+            }
+            const fileHandle = await browserDirHandle.getFileHandle(targetName, { create: true });
+            const writable = await fileHandle.createWritable();
+            const copy = new Uint8Array(entry.bytes);
+            await writable.write(copy.buffer);
+            await writable.close();
+            writtenCount += 1;
+          }
+          state.addToast({
+            type: 'success',
+            title: isFa
+              ? `${writtenCount} تصویر در پوشه انتخاب‌شده ذخیره شد`
+              : `Saved ${writtenCount} image(s) to selected folder`,
+            message: skippedCount > 0 ? `${skippedCount} skipped` : undefined,
+          });
+          set({ showExportImagesModal: false });
+          return { status: 'exported', fileCount: writtenCount };
+        }
+
+        // Pure browser download fallback (single image or ZIP archive)
+        if (rendered.files.length === 1) {
+          const single = rendered.files[0];
+          triggerBlobDownload(single.bytes, single.fileName, IMAGE_FORMAT_MIME[opts.format]);
+        } else {
+          const { createZipArchive } = await import('../engine/lithographyExport');
+          const zipBytes = createZipArchive(rendered.files);
+          const prefix = sanitizeImageFilenamePrefix(opts.filenamePrefix);
+          triggerBlobDownload(zipBytes, `${prefix}-${rendered.files.length}p.zip`, 'application/zip');
+        }
+        state.addToast({
+          type: 'success',
+          title: isFa
+            ? `${rendered.files.length} تصویر با موفقیت خروجی گرفته شد (${formatFileSizeHuman(rendered.actualTotalBytes)})`
+            : `Exported ${rendered.files.length} image(s) (${formatFileSizeHuman(rendered.actualTotalBytes)})`,
+        });
+        set({ showExportImagesModal: false });
+        return { status: 'exported', fileCount: rendered.files.length };
+      } catch (error) {
+        state.addToast({
+          type: 'error',
+          title: isFa ? 'خروجی تصویر ناموفق بود' : 'Image export failed',
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return { status: 'error' };
+      } finally {
+        ipcBridge.reportTaskProgress({ active: false, percent: 0 });
+        set({ isExportingImages: false, exportImagesProgress: 0 });
+      }
+    },
+
     openPdfPreviewModal: async () => {
       if (get().textEdit) get().finishTextEdit();
       const state = get();
@@ -6153,82 +6504,75 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ pdfPreviewModal: null });
     },
 
-    savePspProject: (customFileName?: string) => {
-      if(get().textEdit)get().finishTextEdit();
+    savePspProject: (customFileName?: string, options?: { saveAs?: boolean }) => {
+      if (get().textEdit) get().finishTextEdit();
       const state = get();
-      const serializedDocs: SerializedSourceDocument[] = state.documents.map((doc) => {
-        const { rawBytes, preDeskewRawBytes, ...rest } = doc;
-        const rawBytesBase64 =
-          rawBytes && rawBytes.byteLength > 0 ? uint8ArrayToBase64(rawBytes) : undefined;
-        const preDeskewRawBytesBase64 =
-          preDeskewRawBytes && preDeskewRawBytes.byteLength > 0
-            ? uint8ArrayToBase64(preDeskewRawBytes)
-            : undefined;
-        return {
-          ...rest,
-          ...(rawBytesBase64 ? { rawBytesBase64 } : {}),
-          ...(preDeskewRawBytesBase64 ? { preDeskewRawBytesBase64 } : {}),
-        };
-      });
-      const serializedDocMap = new Map(serializedDocs.map((d) => [d.id, d]));
-      const embeddedPages: PageItem[] = state.pages.map((p) => {
-        const ownerDoc = serializedDocMap.get(p.documentId);
-        const embeddedImageDataUrl =
-          ownerDoc?.fileType === 'image' && ownerDoc.rawBytesBase64
-            ? `data:${ownerDoc.mimeType || 'image/png'};base64,${ownerDoc.rawBytesBase64}`
-            : undefined;
-        const nextThumb =
-          p.thumbnailDataUrl && !p.thumbnailDataUrl.startsWith('blob:')
-            ? p.thumbnailDataUrl
-            : embeddedImageDataUrl;
-        let nextOverrides = p.overrides;
-        if (
-          p.overrides?.perspectiveSource?.thumbnailDataUrl?.startsWith('blob:')
-        ) {
-          nextOverrides = {
-            ...p.overrides,
-            perspectiveSource: {
-              ...p.overrides.perspectiveSource,
-              thumbnailDataUrl: embeddedImageDataUrl,
-            },
-          };
-        }
-        return {
-          ...p,
-          ...(nextThumb ? { thumbnailDataUrl: nextThumb } : { thumbnailDataUrl: undefined }),
-          ...(nextOverrides !== p.overrides ? { overrides: nextOverrides } : {}),
-        };
-      });
-
-      const project: PspProjectFile = {
-        version: '1.0.0',
-        savedAt: new Date().toISOString(),
-        appSettings: state.settings,
-        layout: state.layout,
-        effects: state.effects,
-        watermark: state.watermark,
-        pageNumbering: state.pageNumbering,
-        overlays: state.overlays,
-        documents: serializedDocs,
-        pages: embeddedPages,
-        bookmarks: state.bookmarks,
-      };
+      const project = buildPspProjectFile(state);
       void ipcBridge.saveAutoSaveSession(project);
       const cleanCustom = customFileName
         ?.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '')
         .trim();
-      const fileName = cleanCustom
-        ? cleanCustom.toLowerCase().endsWith('.prsp')
-          ? cleanCustom
-          : cleanCustom.toLowerCase().endsWith('.psp')
-            ? `${cleanCustom.slice(0, -4)}.prsp`
-            : `${cleanCustom}.prsp`
-        : `PrintStudio-Session-${Date.now()}.prsp`;
+      const fallbackBase =
+        state.currentProjectFileName ||
+        (state.documents.length === 1 && state.documents[0]?.name
+          ? state.documents[0].name.replace(/\.[^.]+$/, '')
+          : `PrintStudio-Session-${Date.now()}`);
+      const ensurePrsp = (name: string): string => {
+        const lower = name.toLowerCase();
+        if (lower.endsWith('.prsp')) return name;
+        if (lower.endsWith('.psp')) return `${name.slice(0, -4)}.prsp`;
+        return `${name}.prsp`;
+      };
+      const fileName = ensurePrsp(cleanCustom || fallbackBase);
+
+      if (ipcBridge.isElectronProjectSaveAvailable()) {
+        const targetPath =
+          !options?.saveAs && !cleanCustom && state.currentProjectFilePath
+            ? state.currentProjectFilePath
+            : undefined;
+        void ipcBridge
+          .saveProjectFile({
+            project,
+            targetPath,
+            defaultName: fileName,
+            forceDialog: Boolean(options?.saveAs) || !targetPath,
+          })
+          .then((res) => {
+            if (!res || res.canceled) return;
+            const savedName = res.fileName || fileName;
+            set({
+              currentProjectFilePath: res.filePath ?? state.currentProjectFilePath,
+              currentProjectFileName: savedName,
+            });
+            lastAutoBackupRevision = workspaceBackupRevision;
+            get().addToast({
+              type: 'success',
+              title:
+                get().settings.language === 'fa'
+                  ? `پروژه (${savedName}) با فرمت .prsp ذخیره شد`
+                  : `Project (${savedName}) saved as .prsp file`,
+            });
+          })
+          .catch((error) => {
+            get().addToast({
+              type: 'error',
+              title:
+                get().settings.language === 'fa'
+                  ? 'ذخیره فایل پروژه انجام نشد'
+                  : 'Failed to save project file',
+              message: error instanceof Error ? error.message : String(error),
+            });
+          });
+        return;
+      }
+
       triggerBlobDownload(
         JSON.stringify(project, null, 2),
         fileName,
         'application/json'
       );
+      set({ currentProjectFileName: fileName });
+      lastAutoBackupRevision = workspaceBackupRevision;
       state.addToast({
         type: 'success',
         title:
@@ -6236,6 +6580,127 @@ export const useAppStore = create<AppState>((set, get) => {
             ? `پروژه (${fileName}) با فرمت .prsp ذخیره شد`
             : `Project (${fileName}) saved as .prsp file`,
       });
+    },
+
+    savePspProjectAs: () => {
+      if (ipcBridge.isElectronProjectSaveAvailable()) {
+        get().savePspProject(undefined, { saveAs: true });
+        return;
+      }
+      get().openSaveAsModal('prsp');
+    },
+
+    runAutoBackup: async (options) => {
+      const state = get();
+      const hasWorkspaceContent =
+        state.documents.length > 0 || state.pages.length > 0 || state.overlays.length > 0;
+      const retentionDays = Math.max(
+        0,
+        Math.min(3650, Math.round(state.settings.autoBackupRetentionDays ?? 7))
+      );
+
+      if (!hasWorkspaceContent) {
+        if (retentionDays > 0) {
+          await ipcBridge.cleanupDocumentBackups(retentionDays).catch(() => undefined);
+          await get().refreshAutoBackupStatus().catch(() => undefined);
+        }
+        if (options?.force && !options?.silent) {
+          state.addToast({
+            type: 'info',
+            title:
+              state.settings.language === 'fa'
+                ? 'پروژه‌ای برای بکاپ باز نیست'
+                : 'No open project content to back up',
+          });
+        }
+        return false;
+      }
+
+      if (!options?.force && workspaceBackupRevision === lastAutoBackupRevision) {
+        if (retentionDays > 0) {
+          await ipcBridge.cleanupDocumentBackups(retentionDays).catch(() => undefined);
+        }
+        return false;
+      }
+
+      const project = buildPspProjectFile(state);
+      void ipcBridge.saveAutoSaveSession(project);
+      const preferredName =
+        state.currentProjectFileName ||
+        (state.documents.length === 1 && state.documents[0]?.name
+          ? state.documents[0].name
+          : `PrintStudio-${state.layout.rows}x${state.layout.cols}`);
+      const res = await ipcBridge
+        .writeDocumentBackup({
+          project,
+          projectName: preferredName,
+          retentionDays,
+        })
+        .catch(() => null);
+
+      if (!res?.ok) {
+        if (options?.force && !options?.silent) {
+          state.addToast({
+            type: 'error',
+            title:
+              state.settings.language === 'fa'
+                ? 'ذخیره بکاپ خودکار ناموفق بود'
+                : 'Automatic backup failed',
+          });
+        }
+        return false;
+      }
+
+      lastAutoBackupRevision = workspaceBackupRevision;
+      set({ lastAutoBackupAt: new Date().toISOString() });
+      await get().refreshAutoBackupStatus().catch(() => undefined);
+      if (options?.force && !options?.silent) {
+        state.addToast({
+          type: 'success',
+          title:
+            state.settings.language === 'fa'
+              ? `بکاپ پروژه در پوشه Documents ذخیره شد`
+              : 'Project backup saved to Documents folder',
+          message: res.fileName || res.backupDir,
+        });
+      }
+      return true;
+    },
+
+    cleanupAutoBackupsNow: async () => {
+      const state = get();
+      const retentionDays = Math.max(
+        0,
+        Math.min(3650, Math.round(state.settings.autoBackupRetentionDays ?? 7))
+      );
+      const res = await ipcBridge.cleanupDocumentBackups(retentionDays);
+      await get().refreshAutoBackupStatus().catch(() => undefined);
+      state.addToast({
+        type: 'info',
+        title:
+          state.settings.language === 'fa'
+            ? res.deletedCount > 0
+              ? `${res.deletedCount} فایل بکاپ قدیمی پاک شد`
+              : 'فایل بکاپ قدیمی‌تر از بازه تعیین‌شده وجود نداشت'
+            : res.deletedCount > 0
+              ? `Removed ${res.deletedCount} expired backup file(s)`
+              : 'No expired backup files to remove',
+      });
+      return res.deletedCount;
+    },
+
+    refreshAutoBackupStatus: async () => {
+      const status = await ipcBridge.getDocumentBackupStatus().catch(() => null);
+      if (status) {
+        set({
+          autoBackupStatus: status,
+          ...(status.latestSavedAt ? { lastAutoBackupAt: status.latestSavedAt } : {}),
+        });
+      }
+    },
+
+    openAutoBackupFolder: async () => {
+      await ipcBridge.openDocumentBackupFolder().catch(() => false);
     },
 
     openPspProjectFile: async (file) => {
@@ -6346,6 +6811,11 @@ export const useAppStore = create<AppState>((set, get) => {
             pages: restoredPages,
             bookmarks: parsed.bookmarks ?? [],
             activeSheetIndex: 0,
+            currentProjectFilePath: (() => {
+              const maybePath = (file as File & { path?: unknown }).path;
+              return typeof maybePath === 'string' && maybePath ? maybePath : null;
+            })(),
+            currentProjectFileName: file.name || null,
           };
         });
         if (get().layout.marginMode === 'printer' && marginKey(get()) === previousMarginKey) refreshPrinterMargins();
@@ -9451,7 +9921,17 @@ export const useAppStore = create<AppState>((set, get) => {
       if (modal === 'tour') set({ showOnboardingTour: open });
       if (modal === 'shortcuts') set({ showShortcutsModal: open });
       if (modal === 'saveAs') set({ showSaveAsModal: open });
+      if (modal === 'exportImages') {
+        if (open) {
+          void get().openExportImagesModal();
+        } else {
+          set({ showExportImagesModal: false, imageExportConflicts: [] });
+        }
+      }
       if (modal === 'customizeMenus') set({ showCustomizeMenusModal: open });
+    },
+    openSaveAsModal: (defaultFormat = 'pdf') => {
+      set({ saveAsDefaultFormat: defaultFormat, showSaveAsModal: true });
     },
     setRibbonMenuConfig: (next) => {
       const normalized = normalizeRibbonMenuConfig(next);
@@ -9611,9 +10091,83 @@ function refreshPrinterMargins() {
     });
 }
 
+let workspaceBackupRevision = 0;
+let lastAutoBackupRevision = 0;
+
+function buildPspProjectFile(state: AppState): PspProjectFile {
+  const serializedDocs: SerializedSourceDocument[] = state.documents.map((doc) => {
+    const { rawBytes, preDeskewRawBytes, ...rest } = doc;
+    const rawBytesBase64 =
+      rawBytes && rawBytes.byteLength > 0 ? uint8ArrayToBase64(rawBytes) : undefined;
+    const preDeskewRawBytesBase64 =
+      preDeskewRawBytes && preDeskewRawBytes.byteLength > 0
+        ? uint8ArrayToBase64(preDeskewRawBytes)
+        : undefined;
+    return {
+      ...rest,
+      ...(rawBytesBase64 ? { rawBytesBase64 } : {}),
+      ...(preDeskewRawBytesBase64 ? { preDeskewRawBytesBase64 } : {}),
+    };
+  });
+  const serializedDocMap = new Map(serializedDocs.map((d) => [d.id, d]));
+  const embeddedPages: PageItem[] = state.pages.map((p) => {
+    const ownerDoc = serializedDocMap.get(p.documentId);
+    const embeddedImageDataUrl =
+      ownerDoc?.fileType === 'image' && ownerDoc.rawBytesBase64
+        ? `data:${ownerDoc.mimeType || 'image/png'};base64,${ownerDoc.rawBytesBase64}`
+        : undefined;
+    const nextThumb =
+      p.thumbnailDataUrl && !p.thumbnailDataUrl.startsWith('blob:')
+        ? p.thumbnailDataUrl
+        : embeddedImageDataUrl;
+    let nextOverrides = p.overrides;
+    if (p.overrides?.perspectiveSource?.thumbnailDataUrl?.startsWith('blob:')) {
+      nextOverrides = {
+        ...p.overrides,
+        perspectiveSource: {
+          ...p.overrides.perspectiveSource,
+          thumbnailDataUrl: embeddedImageDataUrl,
+        },
+      };
+    }
+    return {
+      ...p,
+      ...(nextThumb ? { thumbnailDataUrl: nextThumb } : { thumbnailDataUrl: undefined }),
+      ...(nextOverrides !== p.overrides ? { overrides: nextOverrides } : {}),
+    };
+  });
+
+  return {
+    version: '1.0.0',
+    savedAt: new Date().toISOString(),
+    appSettings: state.settings,
+    layout: state.layout,
+    effects: state.effects,
+    watermark: state.watermark,
+    pageNumbering: state.pageNumbering,
+    overlays: state.overlays,
+    documents: serializedDocs,
+    pages: embeddedPages,
+    bookmarks: state.bookmarks,
+  };
+}
+
 useAppStore.subscribe((state, previous) => {
   if (previous && marginKey(state) !== marginKey(previous)) {
     refreshPrinterMargins();
+  }
+  if (
+    previous &&
+    (state.documents !== previous.documents ||
+      state.pages !== previous.pages ||
+      state.bookmarks !== previous.bookmarks ||
+      state.layout !== previous.layout ||
+      state.effects !== previous.effects ||
+      state.watermark !== previous.watermark ||
+      state.pageNumbering !== previous.pageNumbering ||
+      state.overlays !== previous.overlays)
+  ) {
+    workspaceBackupRevision += 1;
   }
 });
 

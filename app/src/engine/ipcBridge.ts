@@ -6,7 +6,17 @@
  */
 
 import type {
+  AutoBackupCleanupResult,
+  AutoBackupStatus,
+  AutoBackupWriteResult,
+  ProjectSaveRequest,
+  ProjectSaveResult,
+} from '@shared/ipc-channels';
+import type {
   AppSettings,
+  ImageExportOverwriteMode,
+  ImageExportWriteEntry,
+  ImageExportWriteResult,
   LithoHotFolderIncomingFile,
   LithoJobPreset,
   LithoPlateSizePreset,
@@ -372,6 +382,73 @@ export const ipcBridge = {
     }
   },
 
+  isElectronProjectSaveAvailable(): boolean {
+    const api = typeof window !== 'undefined' ? window.printStudioAPI : undefined;
+    return Boolean(api?.isElectron && typeof api.saveProjectFile === 'function');
+  },
+
+  async saveProjectFile(request: ProjectSaveRequest): Promise<ProjectSaveResult | null> {
+    const api = electronApi();
+    if (api && typeof api.saveProjectFile === 'function') {
+      return api.saveProjectFile(request);
+    }
+    return null;
+  },
+
+  async writeDocumentBackup(payload: {
+    project: PspProjectFile;
+    projectName?: string;
+    retentionDays?: number;
+  }): Promise<AutoBackupWriteResult> {
+    const api = electronApi();
+    if (api && typeof api.writeDocumentBackup === 'function') {
+      return api.writeDocumentBackup(payload);
+    }
+    try {
+      localStorage.setItem('printstudio:autosave', JSON.stringify(payload.project));
+    } catch {
+      // ignore quota errors
+    }
+    return {
+      ok: true,
+      backupDir: 'Documents\\PrintStudio Pro\\AutoBackups',
+      deletedOldCount: 0,
+    };
+  },
+
+  async cleanupDocumentBackups(retentionDays: number): Promise<AutoBackupCleanupResult> {
+    const api = electronApi();
+    if (api && typeof api.cleanupDocumentBackups === 'function') {
+      return api.cleanupDocumentBackups(retentionDays);
+    }
+    return {
+      deletedCount: 0,
+      remainingCount: 0,
+      backupDir: 'Documents\\PrintStudio Pro\\AutoBackups',
+    };
+  },
+
+  async getDocumentBackupStatus(): Promise<AutoBackupStatus> {
+    const api = electronApi();
+    if (api && typeof api.getDocumentBackupStatus === 'function') {
+      return api.getDocumentBackupStatus();
+    }
+    return {
+      backupDir: 'Documents\\PrintStudio Pro\\AutoBackups',
+      fileCount: 0,
+      totalBytes: 0,
+      latestSavedAt: null,
+    };
+  },
+
+  async openDocumentBackupFolder(): Promise<boolean> {
+    const api = electronApi();
+    if (api && typeof api.openDocumentBackupFolder === 'function') {
+      return api.openDocumentBackupFolder();
+    }
+    return false;
+  },
+
   async saveSettings(settings: AppSettings): Promise<boolean> {
     const api = electronApi();
     if (api) {
@@ -715,5 +792,49 @@ export const ipcBridge = {
     } catch {
       // Ignore bridge errors during teardown
     }
+  },
+
+  async getDefaultImageExportFolder(): Promise<string> {
+    const api = electronApi();
+    if (api && typeof api.getDefaultImageExportFolder === 'function') {
+      return api.getDefaultImageExportFolder();
+    }
+    return '';
+  },
+
+  async selectImageExportFolder(currentPath?: string): Promise<string | null> {
+    const api = electronApi();
+    if (api && typeof api.selectImageExportFolder === 'function') {
+      return api.selectImageExportFolder(currentPath);
+    }
+    return null;
+  },
+
+  async checkImageExportConflicts(folderPath: string, fileNames: string[]): Promise<string[]> {
+    const api = electronApi();
+    if (api && typeof api.checkImageExportConflicts === 'function') {
+      return api.checkImageExportConflicts(folderPath, fileNames);
+    }
+    return [];
+  },
+
+  async writeImageExportFiles(
+    folderPath: string,
+    files: ImageExportWriteEntry[],
+    overwriteMode: ImageExportOverwriteMode
+  ): Promise<ImageExportWriteResult | null> {
+    const api = electronApi();
+    if (api && typeof api.writeImageExportFiles === 'function') {
+      return api.writeImageExportFiles(folderPath, files, overwriteMode);
+    }
+    return null;
+  },
+
+  async openImageExportFolder(folderPath: string): Promise<boolean> {
+    const api = electronApi();
+    if (api && typeof api.openImageExportFolder === 'function') {
+      return api.openImageExportFolder(folderPath);
+    }
+    return false;
   },
 };
