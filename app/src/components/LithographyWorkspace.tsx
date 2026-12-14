@@ -2026,6 +2026,14 @@ export const LithographyWorkspace: React.FC = () => {
                         const midY = (line.y1Mm + line.y2Mm) / 2;
                         const strokeW = Math.max(0.5, resolvedPlate.widthMm * 0.003);
                         const fontSize = Math.max(4, resolvedPlate.widthMm * 0.025);
+                        const lenMm = res.distanceMm;
+                        const nx = lenMm > 0.001 ? -res.dyMm / lenMm : 0;
+                        const ny = lenMm > 0.001 ? res.dxMm / lenMm : 1;
+                        const capHalfMm = Math.max(3, resolvedPlate.widthMm * 0.012);
+                        let textAngleDeg = lenMm > 0.05 ? (Math.atan2(res.dyMm, res.dxMm) * 180) / Math.PI : 0;
+                        if (textAngleDeg > 90) textAngleDeg -= 180;
+                        if (textAngleDeg < -90) textAngleDeg += 180;
+                        const lineStroke = line.isDraft ? '#0284c7' : '#e11d48';
                         return (
                           <g key={line.id} data-litho-measurement-item={line.id}>
                             {Math.abs(res.dxMm) > 1 && Math.abs(res.dyMm) > 1 && (
@@ -2043,31 +2051,43 @@ export const LithographyWorkspace: React.FC = () => {
                               y1={line.y1Mm}
                               x2={line.x2Mm}
                               y2={line.y2Mm}
-                              stroke={line.isDraft ? '#0284c7' : '#e11d48'}
+                              stroke={lineStroke}
                               strokeWidth={strokeW}
                             />
-                            <circle
-                              cx={line.x1Mm}
-                              cy={line.y1Mm}
-                              r={strokeW * 1.6}
-                              fill={line.isDraft ? '#0284c7' : '#e11d48'}
+                            <line
+                              data-litho-measure-cap="start"
+                              x1={line.x1Mm - nx * capHalfMm}
+                              y1={line.y1Mm - ny * capHalfMm}
+                              x2={line.x1Mm + nx * capHalfMm}
+                              y2={line.y1Mm + ny * capHalfMm}
+                              stroke={lineStroke}
+                              strokeWidth={strokeW * 1.1}
+                              strokeLinecap="round"
                             />
-                            <circle
-                              cx={line.x2Mm}
-                              cy={line.y2Mm}
-                              r={strokeW * 1.6}
-                              fill={line.isDraft ? '#0284c7' : '#e11d48'}
-                            />
+                            {lenMm > 0.05 && (
+                              <line
+                                data-litho-measure-cap="end"
+                                x1={line.x2Mm - nx * capHalfMm}
+                                y1={line.y2Mm - ny * capHalfMm}
+                                x2={line.x2Mm + nx * capHalfMm}
+                                y2={line.y2Mm + ny * capHalfMm}
+                                stroke={lineStroke}
+                                strokeWidth={strokeW * 1.1}
+                                strokeLinecap="round"
+                              />
+                            )}
                             {res.distanceMm >= 0.3 && (
                               <text
                                 x={midX}
-                                y={midY - strokeW * 2}
+                                y={midY}
                                 textAnchor="middle"
+                                dominantBaseline="central"
+                                transform={`rotate(${textAngleDeg.toFixed(1)} ${midX} ${midY})`}
                                 fontSize={fontSize}
                                 fontWeight="700"
                                 fill={line.isDraft ? '#0369a1' : '#be123c'}
                                 stroke="#ffffff"
-                                strokeWidth={fontSize * 0.16}
+                                strokeWidth={fontSize * 0.24}
                                 paintOrder="stroke"
                               >
                                 {formatFormLength(res.distanceMm, settings.unit)}

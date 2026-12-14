@@ -1013,6 +1013,10 @@ const WIN32_DEVMODE_CSHARP = [
   '            byte[] lastGood = new byte[dmBytes];',
   '            Marshal.Copy(pDev, lastGood, 0, dmBytes);',
   '',
+  '            int dmSizeOff = Marshal.OffsetOf(typeof(DEVMODEW), "dmSize").ToInt32();',
+  '            short actualDmSize = Marshal.ReadInt16(pDev, dmSizeOff);',
+  '            if (actualDmSize < 96) return null;',
+  '',
   '            int fOff = Marshal.OffsetOf(typeof(DEVMODEW), "dmFields").ToInt32();',
   '            int oOff = Marshal.OffsetOf(typeof(DEVMODEW), "dmOrientation").ToInt32();',
   '            int psOff = Marshal.OffsetOf(typeof(DEVMODEW), "dmPaperSize").ToInt32();',
@@ -1057,24 +1061,36 @@ const WIN32_DEVMODE_CSHARP = [
   '',
   '            // Pass 2: Duplex, Tray, MediaType, Color, Copies, Collate',
   '            fields = Marshal.ReadInt32(pDev, fOff);',
-  '            fields |= DM_DUPLEX;',
-  '            short dupVal = 1;',
-  '            if (string.Equals(duplexMode, "long-edge", StringComparison.OrdinalIgnoreCase)) dupVal = 2;',
-  '            else if (string.Equals(duplexMode, "short-edge", StringComparison.OrdinalIgnoreCase)) dupVal = 3;',
-  '            Marshal.WriteInt16(pDev, dpOff, dupVal);',
+  '            if (actualDmSize >= dpOff + 2)',
+  '            {',
+  '                fields |= DM_DUPLEX;',
+  '                short dupVal = 1;',
+  '                if (string.Equals(duplexMode, "long-edge", StringComparison.OrdinalIgnoreCase)) dupVal = 2;',
+  '                else if (string.Equals(duplexMode, "short-edge", StringComparison.OrdinalIgnoreCase)) dupVal = 3;',
+  '                Marshal.WriteInt16(pDev, dpOff, dupVal);',
+  '            }',
   '',
-  '            short binId = FindBinId(printerName, tray);',
-  '            if (binId >= 0) { fields |= DM_DEFAULTSOURCE; Marshal.WriteInt16(pDev, srOff, binId); }',
+  '            if (actualDmSize >= srOff + 2)',
+  '            {',
+  '                short binId = FindBinId(printerName, tray);',
+  '                if (binId >= 0) { fields |= DM_DEFAULTSOURCE; Marshal.WriteInt16(pDev, srOff, binId); }',
+  '            }',
   '',
-  '            int mediaId = FindMediaTypeId(printerName, mediaType);',
-  '            if (mediaId >= 0) { fields |= DM_MEDIATYPE; Marshal.WriteInt32(pDev, mtOff, mediaId); }',
+  '            if (actualDmSize >= mtOff + 4)',
+  '            {',
+  '                int mediaId = FindMediaTypeId(printerName, mediaType);',
+  '                if (mediaId >= 0) { fields |= DM_MEDIATYPE; Marshal.WriteInt32(pDev, mtOff, mediaId); }',
+  '            }',
   '',
-  '            fields |= DM_COLOR;',
-  '            bool isMono = string.Equals(colorMode, "bw", StringComparison.OrdinalIgnoreCase) || string.Equals(colorMode, "monochrome", StringComparison.OrdinalIgnoreCase);',
-  '            Marshal.WriteInt16(pDev, clOff, isMono ? (short)1 : (short)2);',
+  '            if (actualDmSize >= clOff + 2)',
+  '            {',
+  '                fields |= DM_COLOR;',
+  '                bool isMono = string.Equals(colorMode, "bw", StringComparison.OrdinalIgnoreCase) || string.Equals(colorMode, "monochrome", StringComparison.OrdinalIgnoreCase);',
+  '                Marshal.WriteInt16(pDev, clOff, isMono ? (short)1 : (short)2);',
+  '            }',
   '',
-  '            if (copies >= 1) { fields |= DM_COPIES; Marshal.WriteInt16(pDev, cpOff, (short)Math.Max(1, Math.Min(999, copies))); }',
-  '            if (collateFlag >= 0) { fields |= DM_COLLATE; Marshal.WriteInt16(pDev, coOff, collateFlag > 0 ? (short)1 : (short)0); }',
+  '            if (copies >= 1 && actualDmSize >= cpOff + 2) { fields |= DM_COPIES; Marshal.WriteInt16(pDev, cpOff, (short)Math.Max(1, Math.Min(999, copies))); }',
+  '            if (collateFlag >= 0 && actualDmSize >= coOff + 2) { fields |= DM_COLLATE; Marshal.WriteInt16(pDev, coOff, collateFlag > 0 ? (short)1 : (short)0); }',
   '            Marshal.WriteInt32(pDev, fOff, fields);',
   '            if (DocumentProperties(IntPtr.Zero, hPrinter, printerName, pDev, pDev, DM_IN_BUFFER | DM_OUT_BUFFER) >= 0)',
   '                Marshal.Copy(pDev, lastGood, 0, dmBytes);',
@@ -1082,13 +1098,17 @@ const WIN32_DEVMODE_CSHARP = [
   '                Marshal.Copy(lastGood, 0, pDev, dmBytes);',
   '',
   '            // Pass 3: DPI (isolated so negative DMRES_* drivers cannot invalidate Pass 1/2)',
-  '            if (dpi >= 72)',
+  '            if (dpi >= 72 && actualDmSize >= qlOff + 2)',
   '            {',
   '                fields = Marshal.ReadInt32(pDev, fOff);',
   '                short d = (short)Math.Max(72, Math.Min(9600, dpi));',
-  '                fields |= DM_PRINTQUALITY | DM_YRESOLUTION;',
+  '                fields |= DM_PRINTQUALITY;',
   '                Marshal.WriteInt16(pDev, qlOff, d);',
-  '                Marshal.WriteInt16(pDev, yrOff, d);',
+  '                if (actualDmSize >= yrOff + 2)',
+  '                {',
+  '                    fields |= DM_YRESOLUTION;',
+  '                    Marshal.WriteInt16(pDev, yrOff, d);',
+  '                }',
   '                Marshal.WriteInt32(pDev, fOff, fields);',
   '                if (DocumentProperties(IntPtr.Zero, hPrinter, printerName, pDev, pDev, DM_IN_BUFFER | DM_OUT_BUFFER) >= 0)',
   '                    Marshal.Copy(pDev, lastGood, 0, dmBytes);',
@@ -1299,7 +1319,7 @@ export async function applyProfileToWindowsPrinterViaPowerShell(
   try {
     const { stdout } = await execFileAsync(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1File],
+      ['-NoProfile', '-NonInteractive', '-Sta', '-ExecutionPolicy', 'Bypass', '-File', ps1File],
       { timeout: 12000, windowsHide: true, maxBuffer: 512 * 1024, encoding: 'utf8' }
     );
     const parsed = parseJsonSafe<{ ok?: boolean }>(stdout);
@@ -1316,7 +1336,8 @@ export function buildWindowsPrintPowerShellScript(jsonPath: string): string {
   const escapedJsonPath = jsonPath.replace(/'/g, "''");
   return [
     "$ErrorActionPreference = 'Stop'",
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
+    'try {',
     'Add-Type -AssemblyName System.Drawing',
     "$Win32Code = @'\r\n" + WIN32_DEVMODE_CSHARP + "\r\n'@",
     'try {',
@@ -1380,7 +1401,7 @@ export function buildWindowsPrintPowerShellScript(jsonPath: string): string {
     '  $doc.OriginAtMargins = $false',
     '  $doc.PrintController = New-Object System.Drawing.Printing.StandardPrintController',
     '  $targetLandscape = ([string]$cfg.orientation -eq "landscape")',
-    '  $targetColor = ($ps.SupportsColor -and ([string]$cfg.colorMode -ne "bw"))',
+    '  $targetColor = ($ps.SupportsColor -and ([string]$cfg.colorMode -ne "bw") -and ([string]$cfg.colorMode -ne "monochrome"))',
     '  try { $doc.DefaultPageSettings.Landscape = $targetLandscape } catch {}',
     '  try { $doc.DefaultPageSettings.Color = $targetColor } catch {}',
     '  $targetTray = $null',
@@ -1430,17 +1451,17 @@ export function buildWindowsPrintPowerShellScript(jsonPath: string): string {
     '      if ($bestRes) { $doc.DefaultPageSettings.PrinterResolution = $bestRes }',
     '    } catch { $bestRes = $null }',
     '  }',
-    '  $queryHandler = [System.Drawing.Printing.QueryPageSettingsEventHandler]{',
+    '  $queryHandler = [System.Drawing.Printing.QueryPageSettingsEventHandler]({',
     '    param($sender, $e)',
     '    try { $e.PageSettings.Landscape = $targetLandscape } catch {}',
     '    try { $e.PageSettings.Color = $targetColor } catch {}',
     '    if ($matchedPaper) { try { $e.PageSettings.PaperSize = $matchedPaper } catch {} }',
     '    if (-not $safeMode -and $targetTray) { try { $e.PageSettings.PaperSource = $targetTray } catch {} }',
     '    if (-not $safeMode -and $bestRes) { try { $e.PageSettings.PrinterResolution = $bestRes } catch {} }',
-    '  }',
+    '  }.GetNewClosure())',
     '  $files = @($cfg.imagePaths)',
     '  $state = @{ Index = 0 }',
-    '  $handler = [System.Drawing.Printing.PrintPageEventHandler]{',
+    '  $handler = [System.Drawing.Printing.PrintPageEventHandler]({',
     '    param($sender, $e)',
     '    $imgPath = [string]$files[$state.Index]',
     '    $img = [System.Drawing.Image]::FromFile($imgPath)',
@@ -1458,23 +1479,17 @@ export function buildWindowsPrintPowerShellScript(jsonPath: string): string {
     '    $state.Index++',
     '    if (($state.Index % 8) -eq 0) { [System.GC]::Collect() }',
     '    $e.HasMorePages = ($state.Index -lt $files.Count)',
-    '  }',
+    '  }.GetNewClosure())',
     '  $doc.add_QueryPageSettings($queryHandler)',
     '  $doc.add_PrintPage($handler)',
     '  try { $doc.Print() } finally { $doc.remove_QueryPageSettings($queryHandler); $doc.remove_PrintPage($handler); $doc.Dispose() }',
     '}',
     '$files = @($cfg.imagePaths)',
     'try {',
-    '  try {',
-    '    Invoke-PrintDocumentDispatch $false',
-    '  } catch {',
-    '    Start-Sleep -Milliseconds 250',
-    '    Invoke-PrintDocumentDispatch $true',
-    '  }',
+    '  Invoke-PrintDocumentDispatch $false',
     '} catch {',
-    '  $errText = if ($_.Exception -and $_.Exception.Message) { [string]$_.Exception.Message } else { [string]$_ }',
-    '  [PSCustomObject]@{ __error = $errText } | ConvertTo-Json -Compress',
-    '  exit 0',
+    '  Start-Sleep -Milliseconds 250',
+    '  Invoke-PrintDocumentDispatch $true',
     '}',
     '$latestJob = $null',
     'try {',
@@ -1493,13 +1508,126 @@ export function buildWindowsPrintPowerShellScript(jsonPath: string): string {
     '  Priority = if ($latestJob -and $latestJob.Priority) { [int]$latestJob.Priority } else { 1 }',
     '  SubmittedAt = [DateTime]::UtcNow.ToString("O")',
     '} | ConvertTo-Json -Compress',
+    '} catch {',
+    '  $errText = if ($_.Exception -and $_.Exception.Message) { [string]$_.Exception.Message } else { [string]$_ }',
+    '  [PSCustomObject]@{ __error = $errText } | ConvertTo-Json -Compress',
+    '  exit 0',
+    '}',
   ].join('\r\n');
 }
 
 /**
+ * Pure managed System.Drawing GDI print script without Add-Type C#, SetHdevmode,
+ * or WPF System.Printing — compact enough to run via -EncodedCommand in an isolated STA
+ * process if the DEVMODE/PrintTicket path crashes natively or %TEMP% .ps1 execution is blocked.
+ */
+export function buildSafeMinimalWindowsPrintPowerShellScript(jsonPath: string): string[] {
+  const escapedJsonPath = jsonPath.replace(/'/g, "''");
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    'try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}',
+    'try {',
+    '  Add-Type -AssemblyName System.Drawing',
+    `  $cfg = Get-Content -LiteralPath '${escapedJsonPath}' -Raw -Encoding UTF8 | ConvertFrom-Json`,
+    '  $ps = New-Object System.Drawing.Printing.PrinterSettings',
+    '  $ps.PrinterName = [string]$cfg.printerName',
+    '  if (-not $ps.IsValid) { throw ("Printer is unavailable or not installed: " + $cfg.printerName) }',
+    '  $maxCopies = if ($ps.MaximumCopies -gt 0) { [int]$ps.MaximumCopies } else { 999 }',
+    '  $copies = [int][Math]::Max(1, [Math]::Min($maxCopies, [int]$cfg.copies))',
+    '  try { $ps.Copies = $copies } catch {}',
+    '  try { $ps.Collate = [bool]$cfg.collate } catch {}',
+    '  try {',
+    '    switch ([string]$cfg.duplexMode) {',
+    '      "long-edge" { $ps.Duplex = [System.Drawing.Printing.Duplex]::Vertical }',
+    '      "short-edge" { $ps.Duplex = [System.Drawing.Printing.Duplex]::Horizontal }',
+    '      default { $ps.Duplex = [System.Drawing.Printing.Duplex]::Simplex }',
+    '    }',
+    '  } catch {}',
+    '  $doc = New-Object System.Drawing.Printing.PrintDocument',
+    '  $doc.PrinterSettings = $ps',
+    '  $doc.DocumentName = [string]$cfg.jobTitle',
+    '  $doc.OriginAtMargins = $false',
+    '  $doc.PrintController = New-Object System.Drawing.Printing.StandardPrintController',
+    '  $isLand = ([string]$cfg.orientation -eq "landscape")',
+    '  $isCol = ($ps.SupportsColor -and ([string]$cfg.colorMode -ne "bw") -and ([string]$cfg.colorMode -ne "monochrome"))',
+    '  try { $doc.DefaultPageSettings.Landscape = $isLand } catch {}',
+    '  try { $doc.DefaultPageSettings.Color = $isCol } catch {}',
+    '  $matchedPaper = $null',
+    '  try {',
+    '    if ([double]$cfg.paperWidthMm -gt 10 -and [double]$cfg.paperHeightMm -gt 10) {',
+    '      $tS = [Math]::Min([double]$cfg.paperWidthMm, [double]$cfg.paperHeightMm)',
+    '      $tL = [Math]::Max([double]$cfg.paperWidthMm, [double]$cfg.paperHeightMm)',
+    '      foreach ($sz in $ps.PaperSizes) {',
+    '        $w = $sz.Width * 0.254; $h = $sz.Height * 0.254',
+    '        if ([Math]::Abs([Math]::Min($w, $h) - $tS) -le 2.5 -and [Math]::Abs([Math]::Max($w, $h) - $tL) -le 2.5) { $matchedPaper = $sz; break }',
+    '      }',
+    '    }',
+    '    if (-not $matchedPaper -and $cfg.paperSize -and $cfg.paperSize -ne "Custom") {',
+    '      $matchedPaper = @($ps.PaperSizes | Where-Object { $_.PaperName -match ("\\b" + [Regex]::Escape([string]$cfg.paperSize) + "\\b") } | Select-Object -First 1)[0]',
+    '    }',
+    '    if ($matchedPaper) { $doc.DefaultPageSettings.PaperSize = $matchedPaper }',
+    '  } catch { $matchedPaper = $null }',
+    '  $files = @($cfg.imagePaths)',
+    '  $state = @{ Index = 0 }',
+    '  $qH = [System.Drawing.Printing.QueryPageSettingsEventHandler]({ param($s,$e) try { $e.PageSettings.Landscape = $isLand } catch {}; try { $e.PageSettings.Color = $isCol } catch {}; if ($matchedPaper) { try { $e.PageSettings.PaperSize = $matchedPaper } catch {} } }.GetNewClosure())',
+    '  $pH = [System.Drawing.Printing.PrintPageEventHandler]({ param($s,$e) $img = [System.Drawing.Image]::FromFile([string]$files[$state.Index]); try { try { $e.Graphics.TranslateTransform(-[single]$e.PageSettings.HardMarginX, -[single]$e.PageSettings.HardMarginY) } catch {}; $b = $e.PageBounds; $e.Graphics.DrawImage($img, (New-Object System.Drawing.RectangleF(0, 0, [single]$b.Width, [single]$b.Height))) } finally { $img.Dispose() }; $state.Index++; $e.HasMorePages = ($state.Index -lt $files.Count) }.GetNewClosure())',
+    '  $doc.add_QueryPageSettings($qH)',
+    '  $doc.add_PrintPage($pH)',
+    '  try { $doc.Print() } finally { $doc.remove_QueryPageSettings($qH); $doc.remove_PrintPage($pH); $doc.Dispose() }',
+    '  [PSCustomObject]@{ PrinterName = [string]$cfg.printerName; DocumentTitle = [string]$cfg.jobTitle; UserName = [string]$env:USERNAME; Status = "Spooling"; TotalPages = [int]$files.Count; PagesPrinted = 0; SizeBytes = 0; Priority = 1; SubmittedAt = [DateTime]::UtcNow.ToString("O") } | ConvertTo-Json -Compress',
+    '} catch {',
+    '  $errText = if ($_.Exception -and $_.Exception.Message) { [string]$_.Exception.Message } else { [string]$_ }',
+    '  [PSCustomObject]@{ __error = $errText } | ConvertTo-Json -Compress',
+    '  exit 0',
+    '}',
+  ];
+}
+
+interface ParsedPsPrintResult {
+  __error?: string;
+  JobId?: number;
+  PrinterName?: string;
+  DocumentTitle?: string;
+  UserName?: string;
+  Status?: string;
+  TotalPages?: number;
+  PagesPrinted?: number;
+  SizeBytes?: number;
+  Priority?: number;
+  SubmittedAt?: string;
+}
+
+function formatPowerShellFailureDetail(err: unknown, timeoutMs: number): string {
+  const anyErr = err as {
+    stderr?: string;
+    stdout?: string;
+    message?: string;
+    code?: number | string | null;
+    signal?: string | null;
+    killed?: boolean;
+  };
+  const extraOut = anyErr?.stdout ? parseJsonSafe<{ __error?: string }>(anyErr.stdout)?.__error : undefined;
+  if (extraOut) return extraOut;
+  const stderrText = typeof anyErr?.stderr === 'string' ? anyErr.stderr.trim() : '';
+  if (stderrText) return stderrText.split(/\r?\n/).slice(0, 4).join(' ');
+  if (anyErr?.killed) {
+    return `Windows print dispatch timed out after ${Math.round(timeoutMs / 1000)}s (printer driver dialog or spooler stalled).`;
+  }
+  if (typeof anyErr?.code === 'number') {
+    const unsigned = anyErr.code >>> 0;
+    const hex = '0x' + unsigned.toString(16).toUpperCase().padStart(8, '0');
+    if (unsigned === 0xc0000005 || unsigned === 0xc000041d) {
+      return `Windows printer driver crashed natively (${hex})`;
+    }
+    return `PowerShell print dispatch exited with code ${anyErr.code} (${hex})`;
+  }
+  return anyErr?.message || String(err);
+}
+
+/**
  * Dispatches rendered imposed sheet images directly to a Windows Spooler printer queue
- * using 2-pass Win32 DocumentProperties DEVMODE + SetHdevmode + QueryPageSettings + PrintTicket sync
- * so paper size, media type, tray, orientation, duplex, and finishing always match and take effect.
+ * using 2-pass Win32 DocumentProperties DEVMODE + SetHdevmode + QueryPageSettings + PrintTicket sync,
+ * and falls back to an isolated clean GDI -EncodedCommand STA process if DEVMODE/WPF/.ps1 fails.
  */
 export async function printToWindowsPrinterViaPowerShell(
   request: PrintJobRequest,
@@ -1548,48 +1676,68 @@ export async function printToWindowsPrinterViaPowerShell(
 
   const psTimeoutMs = Math.min(600000, Math.max(120000, 90000 + imagePaths.length * 15000));
 
-  try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1File],
-      { timeout: psTimeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }
-    );
-    const parsed = parseJsonSafe<{
-      __error?: string;
-      JobId?: number;
-      PrinterName?: string;
-      DocumentTitle?: string;
-      UserName?: string;
-      Status?: string;
-      TotalPages?: number;
-      PagesPrinted?: number;
-      SizeBytes?: number;
-      Priority?: number;
-      SubmittedAt?: string;
-    }>(stdout);
+  const toSpoolerJobInfo = (parsed: ParsedPsPrintResult | null): SpoolerJobInfo => ({
+    jobId: Number(parsed?.JobId) || Math.floor(Date.now() % 100000),
+    printerName: parsed?.PrinterName || request.printerName,
+    documentTitle: parsed?.DocumentTitle || request.jobTitle || 'PrintStudio Document',
+    userName: parsed?.UserName || 'Windows User',
+    status: mapWin32JobStatus(parsed?.Status),
+    totalPages: Math.max(1, Number(parsed?.TotalPages) || imagePaths.length),
+    pagesPrinted: Math.max(0, Number(parsed?.PagesPrinted) || 0),
+    sizeBytes: Math.max(0, Number(parsed?.SizeBytes) || 0),
+    priority: Math.max(1, Math.min(99, Number(parsed?.Priority) || 1)),
+    submittedAt: parsed?.SubmittedAt || new Date().toISOString(),
+  });
 
-    if (parsed?.__error) {
-      throw new Error(parsed.__error);
+  let primaryErrorDetail: string | null = null;
+
+  try {
+    try {
+      const { stdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Sta', '-ExecutionPolicy', 'Bypass', '-File', ps1File],
+        { timeout: psTimeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }
+      );
+      const parsed = parseJsonSafe<ParsedPsPrintResult>(stdout);
+      if (parsed?.__error) {
+        primaryErrorDetail = parsed.__error;
+      } else if (parsed) {
+        return toSpoolerJobInfo(parsed);
+      } else {
+        primaryErrorDetail = 'Empty response from Windows print dispatcher';
+      }
+    } catch (err) {
+      primaryErrorDetail = formatPowerShellFailureDetail(err, psTimeoutMs);
     }
 
-    return {
-      jobId: Number(parsed?.JobId) || Math.floor(Date.now() % 100000),
-      printerName: parsed?.PrinterName || request.printerName,
-      documentTitle: parsed?.DocumentTitle || request.jobTitle || 'PrintStudio Document',
-      userName: parsed?.UserName || 'Windows User',
-      status: mapWin32JobStatus(parsed?.Status),
-      totalPages: Math.max(1, Number(parsed?.TotalPages) || imagePaths.length),
-      pagesPrinted: Math.max(0, Number(parsed?.PagesPrinted) || 0),
-      sizeBytes: Math.max(0, Number(parsed?.SizeBytes) || 0),
-      priority: Math.max(1, Math.min(99, Number(parsed?.Priority) || 1)),
-      submittedAt: parsed?.SubmittedAt || new Date().toISOString(),
-    };
-  } catch (err) {
-    const anyErr = err as { stderr?: string; stdout?: string; message?: string };
-    const extraOut = anyErr?.stdout ? parseJsonSafe<{ __error?: string }>(anyErr.stdout)?.__error : undefined;
-    const stderrText = typeof anyErr?.stderr === 'string' ? anyErr.stderr.trim() : '';
-    const detail = extraOut || (stderrText ? stderrText.split(/\r?\n/).slice(0, 4).join(' ') : anyErr?.message || String(err));
-    throw new Error(detail);
+    // Do not retry if the selected printer genuinely does not exist in Windows.
+    if (primaryErrorDetail && /unavailable or not installed/i.test(primaryErrorDetail)) {
+      throw new Error(primaryErrorDetail);
+    }
+
+    // Pass 2: isolated clean GDI print via -Sta -EncodedCommand (avoids DEVMODE/WPF crashes and Temp .ps1 blocks)
+    try {
+      const safeEncoded = encodePowerShellCommand(buildSafeMinimalWindowsPrintPowerShellScript(jobFile));
+      const { stdout: safeStdout } = await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-Sta', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', safeEncoded],
+        { timeout: psTimeoutMs, windowsHide: true, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }
+      );
+      const safeParsed = parseJsonSafe<ParsedPsPrintResult>(safeStdout);
+      if (safeParsed?.__error) {
+        throw new Error(safeParsed.__error);
+      }
+      if (safeParsed) {
+        return toSpoolerJobInfo(safeParsed);
+      }
+      throw new Error('Empty response from safe GDI print dispatcher');
+    } catch (safeErr) {
+      const safeDetail = formatPowerShellFailureDetail(safeErr, psTimeoutMs);
+      if (primaryErrorDetail && primaryErrorDetail !== safeDetail) {
+        throw new Error(`${safeDetail} (DEVMODE pass: ${primaryErrorDetail})`);
+      }
+      throw new Error(safeDetail || primaryErrorDetail || 'Windows print dispatch failed.');
+    }
   } finally {
     await fs.rm(jobFile, { force: true }).catch(() => undefined);
     await fs.rm(ps1File, { force: true }).catch(() => undefined);

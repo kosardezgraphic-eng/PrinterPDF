@@ -26,6 +26,7 @@ import { VirtualPrinterCard } from './VirtualPrinterCard';
 import { PageCanvasCell } from './PageCanvasCell';
 import { PrinterRetryButton, PrinterServiceStatus } from './PrinterStatus';
 import { LayoutGuides, MeasurementTool } from './SheetTools';
+import { SheetLoupe, type LoupeCursorCoords } from './SheetLoupe';
 import { RulerGuideProvider, SheetRuler, GuidePaperRef, UserGuideLines } from './RulerGuides';
 import { SmartGuideProvider } from './SmartGuidesOverlay';
 import { TextOverlayLayer } from './TextOverlayLayer';
@@ -113,6 +114,10 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     cornerMagnifierEnabled,
     setCornerMagnifierEnabled,
     transparentMode,
+    sheetMeasurements,
+    addSheetMeasurement,
+    removeSheetMeasurement,
+    clearSheetMeasurements,
     activeRibbonTab,
     workspaceDrawer,
     setWorkspaceDrawer,
@@ -258,10 +263,10 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     setPictureDropSheet(prev => (prev === null ? prev : null));
     pictureDropPos.current = null;
   };
-  const [loupeCoords, setLoupeCoords] = useState<{
-    xPercent: number;
-    yPercent: number;
-  } | null>(null);
+  const [loupeCoords, setLoupeCoords] = useState<LoupeCursorCoords | null>(null);
+  useEffect(() => {
+    if (!loupeEnabled) setLoupeCoords(null);
+  }, [loupeEnabled]);
 
   const layout = draftLayout ?? savedLayout;
   const lang = settings.language;
@@ -781,6 +786,8 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
           sheets.length
         )
       : '';
+    const sheetIdx0 = sheetSide.sideIndex - 1;
+    const sheetRulerLines = sheetMeasurements.filter((m) => m.sheetIndex === sheetIdx0);
 
     return (
       <div
@@ -918,22 +925,29 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 const rect = e.currentTarget.getBoundingClientRect();
                 const relX = Math.max(0, e.clientX - rect.left);
                 const relY = Math.max(0, e.clientY - rect.top);
-                const xMm = (relX / rect.width) * sheetSide.widthMm;
-                const yMm = (relY / rect.height) * sheetSide.heightMm;
+                const safeRectW = Math.max(1, rect.width);
+                const safeRectH = Math.max(1, rect.height);
+                const xMm = (relX / safeRectW) * sheetSide.widthMm;
+                const yMm = (relY / safeRectH) * sheetSide.heightMm;
                 onCursorMoveMm({
                   x: convertMmToUnit(xMm, settings.unit),
                   y: convertMmToUnit(yMm, settings.unit),
                 });
                 if (loupeEnabled) {
                   setLoupeCoords({
-                    xPercent: (relX / rect.width) * 100,
-                    yPercent: (relY / rect.height) * 100,
+                    sheetIndex: sheetIdx0,
+                    xPx: (relX / safeRectW) * widthPx,
+                    yPx: (relY / safeRectH) * heightPx,
+                    xMm,
+                    yMm,
+                    xPercent: (relX / safeRectW) * 100,
+                    yPercent: (relY / safeRectH) * 100,
                   });
                 }
               }}
               onMouseLeave={() => {
                 onCursorMoveMm(null);
-                setLoupeCoords(null);
+                setLoupeCoords((prev) => (prev?.sheetIndex === sheetIdx0 ? null : prev));
               }}
               style={{
                 width: widthPx,
@@ -1772,24 +1786,47 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
               {(canvasTool === 'layout' || canvasTool === 'move') && activeGuideSheet === sheetSide.sideIndex - 1 && !previewOnlyPage && <LayoutGuides sheet={sheetSide} layout={layout} pxPerMm={basePxPerMm} spaceDown={spaceDown} language={lang} unit={settings.unit} minMargins={minMargins}
                 snapToGridEnabled={snapToGridEnabled} gridSizeMm={gridSizeMm}
                 onDraft={setDraftLayout} onCommit={next => commitLayoutGuides(next.booklet?.enabled ? { marginsMm: next.marginsMm, booklet: next.booklet } : { marginsMm:next.marginsMm, horizontalGutterMm:next.horizontalGutterMm, verticalGutterMm:next.verticalGutterMm })} />}
-              {canvasTool === 'measure' && <MeasurementTool sheet={sheetSide} unit={settings.unit} language={lang} spaceDown={spaceDown} />}
-              <UserGuideLines />
-
-              {/* Precision Loupe Magnifier (J1 / F6) */}
-              {loupeEnabled && loupeCoords && (
-                <div
-                  style={{
-                    left: `${Math.min(82, Math.max(8, loupeCoords.xPercent))}%`,
-                    top: `${Math.min(82, Math.max(8, loupeCoords.yPercent))}%`,
-                  }}
-                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-sky-500 bg-slate-950/90 px-3 py-2 text-[10px] font-bold text-sky-300 shadow-2xl"
-                >
-                  🔍 250% • X:{loupeCoords.xPercent.toFixed(0)}% Y:
-                  {loupeCoords.yPercent.toFixed(0)}%
-                </div>
+              {(canvasTool === 'measure' || sheetRulerLines.length > 0) && (
+                <MeasurementTool
+                  sheet={sheetSide}
+                  unit={settings.unit}
+                  language={lang}
+                  spaceDown={spaceDown}
+                  active={canvasTool === 'measure'}
+                  pxPerMm={basePxPerMm}
+                  lines={sheetRulerLines}
+                  onAddLine={(start, end) => addSheetMeasurement(sheetIdx0, start, end)}
+                  onRemoveLine={(id) => removeSheetMeasurement(id)}
+                  onClearLines={() => clearSheetMeasurements(sheetIdx0)}
+                />
               )}
+              <UserGuideLines />
               </SmartGuideProvider>
             </div>
+            {loupeEnabled && loupeCoords && loupeCoords.sheetIndex === sheetIdx0 && (
+              <SheetLoupe
+                sheetSide={sheetSide}
+                pairedBackSide={pairedBackSide}
+                layout={layout}
+                watermark={watermark}
+                pageNumbering={pageNumbering}
+                resolvedWatermarkText={resolvedWatermarkText}
+                pageNumText={pageNumText}
+                pages={displayPages}
+                pageNumbers={pageNumbers}
+                totalSheets={outputSheets.length}
+                editScope={editScope}
+                basePxPerMm={basePxPerMm}
+                unit={settings.unit}
+                showGrid={snapToGridEnabled}
+                gridSizeMm={gridSizeMm}
+                marginsMm={{ top: marginTopMm, right: marginRightMm, bottom: marginBottomMm, left: marginLeftMm }}
+                measurements={sheetRulerLines}
+                coords={loupeCoords}
+                sheetWidthPx={widthPx}
+                sheetHeightPx={heightPx}
+              />
+            )}
             </GuidePaperRef>
           </div>
         </RulerGuideProvider>

@@ -231,59 +231,328 @@ export function LayoutGuides({ sheet, layout, pxPerMm, spaceDown, language, unit
   </div>;
 }
 
-export function MeasurementTool({ sheet, unit, language, spaceDown }: { sheet: ComputedSheetSide; unit: MeasurementUnit; language: string; spaceDown: boolean }) {
-  const [line,setLine] = useState<{ start:Point; end:Point } | null>(null);
-  const drag = useRef<{ pointer:number; start:Point } | null>(null);
+export interface MeasurementLineItem {
+  id: string;
+  start: Point;
+  end: Point;
+}
+
+export interface MeasurementToolProps {
+  sheet: ComputedSheetSide;
+  unit: MeasurementUnit;
+  language: string;
+  spaceDown: boolean;
+  /** True while the ruler tool is actively selected; false keeps committed lines visible & deletable without capturing sheet clicks. */
+  active?: boolean;
+  pxPerMm?: number;
+  lines?: MeasurementLineItem[];
+  onAddLine?: (start: Point, end: Point) => void;
+  onRemoveLine?: (id: string) => void;
+  onClearLines?: () => void;
+}
+
+function readableLineAngleDeg(dx: number, dy: number): number {
+  if (Math.hypot(dx, dy) < 0.05) return 0;
+  let deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  if (deg > 90) deg -= 180;
+  if (deg < -90) deg += 180;
+  return deg;
+}
+
+function endCapSegment(pt: Point, nx: number, ny: number, halfLen: number) {
+  return {
+    x1: pt.x - nx * halfLen,
+    y1: pt.y - ny * halfLen,
+    x2: pt.x + nx * halfLen,
+    y2: pt.y + ny * halfLen,
+  };
+}
+
+export function MeasurementTool({
+  sheet,
+  unit,
+  language,
+  spaceDown,
+  active = true,
+  pxPerMm,
+  lines: controlledLines,
+  onAddLine,
+  onRemoveLine,
+  onClearLines,
+}: MeasurementToolProps) {
+  const [localLines, setLocalLines] = useState<MeasurementLineItem[]>([]);
+  const [draftLine, setDraftLine] = useState<{ start: Point; end: Point } | null>(null);
+  const draftRef = useRef<{ start: Point; end: Point } | null>(null);
+  const drag = useRef<{ pointer: number; start: Point } | null>(null);
+
+  const isControlled = controlledLines !== undefined;
+  const committedLines = isControlled ? controlledLines : localLines;
+  const allLines: Array<{ id: string; start: Point; end: Point; isDraft: boolean }> = [
+    ...committedLines.map((item) => ({ ...item, isDraft: false })),
+    ...(draftLine ? [{ id: '__draft__', start: draftLine.start, end: draftLine.end, isDraft: true }] : []),
+  ];
+
+  const clearAll = () => {
+    drag.current = null;
+    draftRef.current = null;
+    setDraftLine(null);
+    if (onClearLines) {
+      onClearLines();
+    } else if (!isControlled) {
+      setLocalLines([]);
+    }
+  };
+
+  const removeOne = (id: string) => {
+    if (onRemoveLine) {
+      onRemoveLine(id);
+    } else if (!isControlled) {
+      setLocalLines((prev) => prev.filter((item) => item.id !== id));
+    }
+  };
+
   useEffect(() => {
+    if (!active) {
+      drag.current = null;
+      draftRef.current = null;
+      setDraftLine(null);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!line) return;
+      if (committedLines.length === 0 && !draftRef.current) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'Escape' || e.key === 'Delete' || e.key === 'Backspace') {
         drag.current = null;
-        setLine(null);
+        draftRef.current = null;
+        setDraftLine(null);
+        if (onClearLines) onClearLines();
+        else if (!isControlled) setLocalLines([]);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [line]);
+  }, [active, committedLines.length, isControlled, onClearLines]);
+
+  if (!active && allLines.length === 0) return null;
+
   const getPoint = (e: PointerEvent<HTMLDivElement>): Point => {
     const rect = e.currentTarget.getBoundingClientRect();
-    return { x: Math.max(0,Math.min(sheet.widthMm,(e.clientX-rect.left)/Math.max(1,rect.width)*sheet.widthMm)),
-      y: Math.max(0,Math.min(sheet.heightMm,(e.clientY-rect.top)/Math.max(1,rect.height)*sheet.heightMm)) };
+    return {
+      x: Math.max(0, Math.min(sheet.widthMm, ((e.clientX - rect.left) / Math.max(1, rect.width)) * sheet.widthMm)),
+      y: Math.max(0, Math.min(sheet.heightMm, ((e.clientY - rect.top) / Math.max(1, rect.height)) * sheet.heightMm)),
+    };
   };
-  const update = (e: PointerEvent<HTMLDivElement>) => {
+
+  const updateDraft = (e: PointerEvent<HTMLDivElement>) => {
     if (!drag.current || drag.current.pointer !== e.pointerId) return;
-    e.preventDefault(); e.stopPropagation();
-    setLine({ start:drag.current.start, end:measureEndpoint(drag.current.start,getPoint(e),e.shiftKey) });
+    e.preventDefault();
+    e.stopPropagation();
+    const next = { start: drag.current.start, end: measureEndpoint(drag.current.start, getPoint(e), e.shiftKey) };
+    draftRef.current = next;
+    setDraftLine(next);
   };
-  const m = line && measurement(line.start,line.end);
-  return <div data-measurement-overlay className="absolute inset-0 z-30 cursor-crosshair" style={{touchAction:spaceDown?'auto':'none'}}
-    aria-label={language === 'fa' ? 'خط‌کش اندازه‌گیری' : 'Measurement ruler'}
-    onPointerDown={e => { if (spaceDown || (e.pointerType === 'mouse' && e.button !== 0) || drag.current) return;
-      e.preventDefault(); e.stopPropagation(); const start=getPoint(e); drag.current={pointer:e.pointerId,start}; setLine({start,end:start}); e.currentTarget.setPointerCapture(e.pointerId); }}
-    onPointerMove={update} onPointerUp={e => { update(e); if (drag.current?.pointer === e.pointerId) drag.current=null; }}
-    onPointerCancel={e => { if (drag.current?.pointer === e.pointerId) { drag.current=null; setLine(null); } }}
-    onLostPointerCapture={e => { if (drag.current?.pointer === e.pointerId) { drag.current=null; setLine(null); } }}>
-    {line && m && <>
-      <svg className="pointer-events-none absolute inset-0 h-full w-full" viewBox={`0 0 ${sheet.widthMm} ${sheet.heightMm}`} preserveAspectRatio="none" aria-hidden="true">
-        <line x1={line.start.x} y1={line.start.y} x2={line.end.x} y2={line.end.y} stroke="#e11d48" strokeWidth="1" vectorEffect="non-scaling-stroke" />
-        <circle cx={line.start.x} cy={line.start.y} r="1.3" fill="#e11d48"/><circle cx={line.end.x} cy={line.end.y} r="1.3" fill="#e11d48"/>
-      </svg>
-      <div role="status" className="pointer-events-auto absolute left-2 top-2 flex items-center gap-2 rounded bg-slate-900/90 px-2 py-1 text-xs text-white shadow" dir="ltr"
-        onPointerDown={(e) => e.stopPropagation()}>
-        <span>{convertMmToUnit(m.distance,unit)} {unit} · ΔX {convertMmToUnit(Math.abs(m.dx),unit)} · ΔY {convertMmToUnit(Math.abs(m.dy),unit)}</span>
-        <button
-          type="button"
-          data-measurement-clear
-          aria-label={language === 'fa' ? 'پاک کردن اندازه' : 'Clear measurement'}
-          title={language === 'fa' ? 'پاک کردن اندازه (Esc / Delete)' : 'Clear measurement (Esc / Delete)'}
-          onClick={(e) => { e.stopPropagation(); drag.current = null; setLine(null); }}
-          className="rounded bg-rose-600/80 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-500 cursor-pointer"
-        >
-          ×
-        </button>
-      </div>
-    </>}
-  </div>;
+
+  const commitDraft = (e: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current || drag.current.pointer !== e.pointerId) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const finalLine = {
+      start: drag.current.start,
+      end: measureEndpoint(drag.current.start, getPoint(e), e.shiftKey),
+    };
+    drag.current = null;
+    draftRef.current = null;
+    setDraftLine(null);
+    const info = measurement(finalLine.start, finalLine.end);
+    if (info.distance >= 0.3) {
+      if (onAddLine) {
+        onAddLine(finalLine.start, finalLine.end);
+      } else if (!isControlled) {
+        const id =
+          globalThis.crypto?.randomUUID?.() ??
+          `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        setLocalLines((prev) => [...prev, { id, start: finalLine.start, end: finalLine.end }]);
+      }
+    }
+  };
+
+  const cancelDraft = (e: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current || drag.current.pointer !== e.pointerId) return;
+    drag.current = null;
+    draftRef.current = null;
+    setDraftLine(null);
+  };
+
+  const capHalfMm = pxPerMm && pxPerMm > 0 ? Math.max(1.8, Math.min(4.8, 7 / pxPerMm)) : 3.2;
+  const latestItem = allLines[allLines.length - 1] ?? null;
+
+  return (
+    <div
+      data-measurement-overlay
+      data-measurement-active={active ? 'true' : 'false'}
+      className={`absolute inset-0 z-30 ${
+        active ? 'pointer-events-auto cursor-crosshair' : 'pointer-events-none'
+      }`}
+      style={{ touchAction: active && !spaceDown ? 'none' : 'auto' }}
+      aria-label={language === 'fa' ? 'خط‌کش اندازه‌گیری' : 'Measurement ruler'}
+      onPointerDown={(e) => {
+        if (!active || spaceDown || (e.pointerType === 'mouse' && e.button !== 0) || drag.current) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const start = getPoint(e);
+        drag.current = { pointer: e.pointerId, start };
+        const init = { start, end: start };
+        draftRef.current = init;
+        setDraftLine(init);
+        e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={updateDraft}
+      onPointerUp={commitDraft}
+      onPointerCancel={cancelDraft}
+      onLostPointerCapture={cancelDraft}
+    >
+      {allLines.length > 0 && (
+        <>
+          <svg
+            className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+            viewBox={`0 0 ${sheet.widthMm} ${sheet.heightMm}`}
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            {allLines.map((item) => {
+              const info = measurement(item.start, item.end);
+              const len = info.distance;
+              const nx = len > 0.001 ? -info.dy / len : 0;
+              const ny = len > 0.001 ? info.dx / len : 1;
+              const capStart = endCapSegment(item.start, nx, ny, capHalfMm);
+              const capEnd = endCapSegment(item.end, nx, ny, capHalfMm);
+              const stroke = item.isDraft ? '#0284c7' : '#e11d48';
+              return (
+                <g key={item.id} data-measurement-line={item.id}>
+                  <line
+                    x1={item.start.x}
+                    y1={item.start.y}
+                    x2={item.end.x}
+                    y2={item.end.y}
+                    stroke={stroke}
+                    strokeWidth="1.6"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <line
+                    data-measurement-cap="start"
+                    x1={capStart.x1}
+                    y1={capStart.y1}
+                    x2={capStart.x2}
+                    y2={capStart.y2}
+                    stroke={stroke}
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  {len > 0.05 && (
+                    <line
+                      data-measurement-cap="end"
+                      x1={capEnd.x1}
+                      y1={capEnd.y1}
+                      x2={capEnd.x2}
+                      y2={capEnd.y2}
+                      stroke={stroke}
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      vectorEffect="non-scaling-stroke"
+                    />
+                  )}
+                </g>
+              );
+            })}
+          </svg>
+
+          {/* Dimension labels written directly on top of each ruler line */}
+          {allLines.map((item) => {
+            const info = measurement(item.start, item.end);
+            if (info.distance < 0.2 && !item.isDraft) return null;
+            const midXPct = ((item.start.x + item.end.x) / 2 / Math.max(1, sheet.widthMm)) * 100;
+            const midYPct = ((item.start.y + item.end.y) / 2 / Math.max(1, sheet.heightMm)) * 100;
+            const angleDeg = readableLineAngleDeg(info.dx, info.dy);
+            const distLabel = `${convertMmToUnit(info.distance, unit)} ${unit}`;
+            const isDiagonal = Math.abs(info.dx) >= 0.4 && Math.abs(info.dy) >= 0.4;
+            const isLatest = latestItem?.id === item.id;
+            return (
+              <div
+                key={`label-${item.id}`}
+                data-measurement-label={item.id}
+                role={isLatest ? 'status' : undefined}
+                dir="ltr"
+                onPointerDown={(e) => e.stopPropagation()}
+                style={{
+                  left: `${Math.max(4, Math.min(96, midXPct))}%`,
+                  top: `${Math.max(4, Math.min(96, midYPct))}%`,
+                  transform: `translate(-50%, -50%) rotate(${angleDeg.toFixed(1)}deg)`,
+                }}
+                className={`pointer-events-auto absolute z-10 inline-flex items-center gap-1 whitespace-nowrap rounded-full border px-2 py-0.5 text-[10.5px] font-bold shadow-md tabular-nums ${
+                  item.isDraft
+                    ? 'border-sky-300 bg-sky-700/95 text-white'
+                    : 'border-rose-300 bg-slate-950/90 text-white'
+                }`}
+              >
+                <span>
+                  {distLabel}
+                  {isDiagonal
+                    ? ` (ΔX ${convertMmToUnit(Math.abs(info.dx), unit)} · ΔY ${convertMmToUnit(Math.abs(info.dy), unit)})`
+                    : ''}
+                </span>
+                {!item.isDraft && (
+                  <button
+                    type="button"
+                    data-measurement-delete={item.id}
+                    aria-label={language === 'fa' ? 'حذف این اندازه' : 'Delete measurement'}
+                    title={language === 'fa' ? 'حذف این خط‌کش' : 'Delete this ruler'}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeOne(item.id);
+                    }}
+                    className="ml-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-600 text-[9px] leading-none text-white hover:bg-rose-500 cursor-pointer"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+            );
+          })}
+
+          {active && (
+            <div
+              className="pointer-events-auto absolute left-2 top-2 z-20 flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900/90 px-2 py-1 text-[11px] text-white shadow-lg"
+              dir="ltr"
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              {latestItem && (() => {
+                const info = measurement(latestItem.start, latestItem.end);
+                return (
+                  <span className="tabular-nums">
+                    {convertMmToUnit(info.distance, unit)} {unit} · ΔX {convertMmToUnit(Math.abs(info.dx), unit)} · ΔY {convertMmToUnit(Math.abs(info.dy), unit)}
+                  </span>
+                );
+              })()}
+              <button
+                type="button"
+                data-measurement-clear
+                aria-label={language === 'fa' ? 'پاک کردن اندازه' : 'Clear measurement'}
+                title={language === 'fa' ? 'پاک کردن همه خط‌کش‌ها (Esc / Delete)' : 'Clear all rulers (Esc / Delete)'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  clearAll();
+                }}
+                className="rounded bg-rose-600/85 px-1.5 py-0.5 text-[10px] font-bold text-white hover:bg-rose-500 cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
 }

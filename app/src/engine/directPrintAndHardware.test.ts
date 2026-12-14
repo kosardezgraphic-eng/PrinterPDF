@@ -12,6 +12,7 @@ import {
 } from '@shared/models';
 import {
   buildApplyProfilePowerShellScript,
+  buildSafeMinimalWindowsPrintPowerShellScript,
   buildWindowsPrintPowerShellScript,
   matchStandardPaperId,
 } from '../../../electron/windowsPrinterFallback';
@@ -705,6 +706,22 @@ describe('direct print & printer hardware integration', () => {
     const pass3Idx = printScript.indexOf('// Pass 3: DPI');
     expect(pass2Idx).toBeGreaterThan(-1);
     expect(pass3Idx).toBeGreaterThan(pass2Idx);
+    expect(printScript).toContain('actualDmSize >= mtOff + 4');
+    expect(printScript).toContain('.GetNewClosure()');
+  });
+
+  it('builds a compact safe-GDI fallback script suitable for -EncodedCommand without native DEVMODE or WPF', () => {
+    const safeLines = buildSafeMinimalWindowsPrintPowerShellScript('C:\\Users\\KOSARD~1\\AppData\\Local\\Temp\\job.json');
+    const safeText = safeLines.join('\r\n');
+    const encodedLen = Buffer.from(safeText, 'utf16le').toString('base64').length;
+
+    expect(encodedLen).toBeLessThan(12000);
+    expect(safeText).toContain('System.Drawing.Printing.PrintDocument');
+    expect(safeText).toContain('__error');
+    expect(safeText).toContain('.GetNewClosure()');
+    expect(safeText).not.toContain('SetHdevmode');
+    expect(safeText).not.toContain('System.Printing');
+    expect(safeText).not.toContain('PrintStudioWin32DevMode');
   });
 
   it('continues yielding and reporting print/export progress via MessageChannel even while window is hidden/minimized', async () => {

@@ -279,6 +279,13 @@ export type InspectorToolId =
 
 export type CanvasTool = 'move' | 'crop' | 'perspective-crop' | 'layout' | 'measure';
 
+export interface SheetMeasurementLine {
+  id: string;
+  sheetIndex: number;
+  start: { x: number; y: number };
+  end: { x: number; y: number };
+}
+
 export type WorkspaceDrawerState = 'batch' | 'printers' | 'closed' | null;
 
 export type PageEditScope = 'current' | 'selected' | 'all';
@@ -729,6 +736,7 @@ interface AppState {
   loupeEnabled: boolean;
   cornerMagnifierEnabled: boolean;
   transparentMode: boolean;
+  sheetMeasurements: SheetMeasurementLine[];
   isExportingPdf: boolean;
   exportProgress: number;
 
@@ -1083,6 +1091,9 @@ interface AppState {
   setActiveInspectorTool: (tool: InspectorToolId) => void;
   setInspectorCollapsed: (collapsed: boolean) => void;
   setCanvasTool: (tool: CanvasTool) => void;
+  addSheetMeasurement: (sheetIndex: number, start: { x: number; y: number }, end: { x: number; y: number }) => string;
+  removeSheetMeasurement: (id: string) => void;
+  clearSheetMeasurements: (sheetIndex?: number) => void;
   setShowPreflight: (show: boolean) => void;
   triggerFitPage: () => void;
   triggerFitWidth: () => void;
@@ -1615,6 +1626,7 @@ export const useAppStore = create<AppState>((set, get) => {
     loupeEnabled: false,
     cornerMagnifierEnabled: true,
     transparentMode: false,
+    sheetMeasurements: [],
     isExportingPdf: false,
     exportProgress: 0,
 
@@ -1860,6 +1872,7 @@ export const useAppStore = create<AppState>((set, get) => {
         activeSheetIndex: 0,
         previewPageRequest: null,
         zoomMode: 'fit-width',
+        sheetMeasurements: [],
         currentProjectFilePath: null,
         currentProjectFileName: null,
       });
@@ -6846,6 +6859,7 @@ export const useAppStore = create<AppState>((set, get) => {
             pages: restoredPages,
             bookmarks: parsed.bookmarks ?? [],
             activeSheetIndex: 0,
+            sheetMeasurements: [],
             currentProjectFilePath: (() => {
               const maybePath = (file as File & { path?: unknown }).path;
               return typeof maybePath === 'string' && maybePath ? maybePath : null;
@@ -9945,6 +9959,29 @@ export const useAppStore = create<AppState>((set, get) => {
     setLoupeEnabled: (enabled) => set({ loupeEnabled: enabled }),
     setCornerMagnifierEnabled: (enabled) => set({ cornerMagnifierEnabled: enabled }),
     setTransparentMode: (enabled) => set({ transparentMode: enabled }),
+    addSheetMeasurement: (sheetIndex, start, end) => {
+      const id =
+        globalThis.crypto?.randomUUID?.() ??
+        `measure-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      set((state) => ({
+        sheetMeasurements: [
+          ...state.sheetMeasurements,
+          { id, sheetIndex, start: { ...start }, end: { ...end } },
+        ],
+      }));
+      return id;
+    },
+    removeSheetMeasurement: (id) =>
+      set((state) => ({
+        sheetMeasurements: state.sheetMeasurements.filter((m) => m.id !== id),
+      })),
+    clearSheetMeasurements: (sheetIndex) =>
+      set((state) => ({
+        sheetMeasurements:
+          typeof sheetIndex === 'number'
+            ? state.sheetMeasurements.filter((m) => m.sheetIndex !== sheetIndex)
+            : [],
+      })),
 
     setModalState: (modal, open) => {
       if (modal === 'counter') set({ showCounterModal: open });

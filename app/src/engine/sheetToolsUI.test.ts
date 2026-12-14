@@ -25,7 +25,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLElement.prototype,'setPointerCapture',{configurable:true,value:vi.fn()});
   useAppStore.setState({pages:[page],documents:[],layout:{...DEFAULT_LAYOUT,paperSize:'Custom',customWidthMm:200,customHeightMm:300,
     rows:2,cols:2,duplexMode:'none',marginsMm:{left:10,right:10,top:10,bottom:10},horizontalGutterMm:6,verticalGutterMm:6},
-    settings:{...DEFAULT_SETTINGS,language:'en',unit:'mm'},activeSheetIndex:0,viewMode:'single',activeInspectorTool:'margins',inspectorCollapsed:false,canvasTool:'move'});
+    settings:{...DEFAULT_SETTINGS,language:'en',unit:'mm'},activeSheetIndex:0,viewMode:'single',activeInspectorTool:'margins',inspectorCollapsed:false,canvasTool:'move',loupeEnabled:false,sheetMeasurements:[]});
   container=document.createElement('div');document.body.appendChild(container);root=createRoot(container);
   act(() => root.render(React.createElement(React.Fragment,null,React.createElement(TopToolRibbon),React.createElement(PreviewWorkspace,{onCursorMoveMm:()=>{}}),React.createElement(ToolPanel))));
 });
@@ -245,4 +245,100 @@ describe('sheet tool pointer interactions', () => {
     pointer(rowHandle, 'pointerup', 200, 276);
     expect(useAppStore.getState().layout.verticalGutterMm).toBeCloseTo(16, 1);
   });
+
+  it('draws perpendicular end-caps, labels on the line, and keeps ruler lines when switching away from Measure', () => {
+    clickTool('Measure');
+    const overlay = () => container.querySelector('[data-measurement-overlay]') as HTMLElement;
+    vi.spyOn(overlay(), 'getBoundingClientRect').mockReturnValue(rect);
+
+    // Draw line 1: horizontal 30 mm
+    pointer(overlay(), 'pointerdown', 20, 40);
+    pointer(overlay(), 'pointermove', 80, 40);
+    pointer(overlay(), 'pointerup', 80, 40);
+
+    // Draw line 2: vertical 45 mm
+    pointer(overlay(), 'pointerdown', 120, 40);
+    pointer(overlay(), 'pointermove', 120, 130);
+    pointer(overlay(), 'pointerup', 120, 130);
+
+    expect(container.querySelectorAll('[data-measurement-line]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-measurement-cap="start"]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-measurement-cap="end"]')).toHaveLength(2);
+
+    const labels = container.querySelectorAll('[data-measurement-label]');
+    expect(labels).toHaveLength(2);
+    expect(labels[0].textContent).toContain('30 mm');
+    expect(labels[1].textContent).toContain('45 mm');
+
+    // Switch back to Select/Move tool — ruler lines MUST remain visible on the sheet
+    act(() => useAppStore.getState().setCanvasTool('move'));
+    expect(overlay().getAttribute('data-measurement-active')).toBe('false');
+    expect(container.querySelectorAll('[data-measurement-line]')).toHaveLength(2);
+    expect(container.querySelectorAll('[data-measurement-label]')).toHaveLength(2);
+
+    // Pressing Escape outside Measure mode must NOT discard user's kept ruler lines
+    act(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(container.querySelectorAll('[data-measurement-line]')).toHaveLength(2);
+
+    // Delete only the first ruler line via its × button while in Move mode
+    const firstDeleteBtn = container.querySelector<HTMLButtonElement>('[data-measurement-delete]')!;
+    expect(firstDeleteBtn).not.toBeNull();
+    act(() => firstDeleteBtn.click());
+    expect(container.querySelectorAll('[data-measurement-line]')).toHaveLength(1);
+    expect(container.querySelector('[data-measurement-label]')?.textContent).toContain('45 mm');
+
+    // Switch back to Measure and clear all remaining measurements
+    clickTool('Measure');
+    const clearAllBtn = container.querySelector<HTMLButtonElement>('[data-measurement-clear]')!;
+    expect(clearAllBtn).not.toBeNull();
+    act(() => clearAllBtn.click());
+    expect(container.querySelectorAll('[data-measurement-line]')).toHaveLength(0);
+  });
+
+  it('renders a real optical 2.5x magnifying glass loupe with magnified sheet contents on hover', () => {
+    const sheetEl = container.querySelector<HTMLElement>('[data-sheet-canvas-index="0"]')!;
+    vi.spyOn(sheetEl, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 390,
+      bottom: 585,
+      width: 390,
+      height: 585,
+      toJSON: () => ({}),
+    });
+
+    act(() => useAppStore.getState().setLoupeEnabled(true));
+    expect(container.querySelector('[data-loupe-lens]')).toBeNull();
+
+    act(() => {
+      sheetEl.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: 120, clientY: 180 })
+      );
+    });
+
+    const lens = container.querySelector<HTMLElement>('[data-loupe-lens]')!;
+    expect(lens).not.toBeNull();
+    expect(lens.querySelector('[data-loupe-handle]')).not.toBeNull();
+    expect(lens.querySelector('[data-loupe-zoom-stage]')).not.toBeNull();
+    expect(lens.querySelector('[data-canvas-page-id="p"]')).not.toBeNull();
+    expect(lens.textContent).toContain('2.5×');
+
+    act(() => {
+      sheetEl.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
+    });
+    expect(container.querySelector('[data-loupe-lens]')).toBeNull();
+
+    act(() => {
+      sheetEl.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: 120, clientY: 180 })
+      );
+    });
+    expect(container.querySelector('[data-loupe-lens]')).not.toBeNull();
+
+    act(() => useAppStore.getState().setLoupeEnabled(false));
+    expect(container.querySelector('[data-loupe-lens]')).toBeNull();
+  });
 });
+
