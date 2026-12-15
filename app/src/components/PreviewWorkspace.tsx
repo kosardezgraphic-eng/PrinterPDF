@@ -31,6 +31,7 @@ import { RulerGuideProvider, SheetRuler, GuidePaperRef, UserGuideLines } from '.
 import { SmartGuideProvider } from './SmartGuidesOverlay';
 import { TextOverlayLayer } from './TextOverlayLayer';
 import { GlobalScopeBar } from './GlobalScopeBar';
+import { CanvasTransformControls } from './CanvasTransformControls';
 import { hasImageTransfer, routeDroppedFiles } from '../engine/imageImport';
 import { ACCEPTED_DOCUMENT_INPUT_ACCEPT } from '../engine/pdfHelpers';
 import {
@@ -2140,37 +2141,104 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                       </button>
                     ))}
                   </div>
-                  {selectedCell?.page && (
-                    <button
-                      type="button"
-                      data-studio-rotate-90
-                      title={
-                        editScope === 'current' && layout.placementMode === 'step-and-repeat'
-                          ? lang === 'fa'
-                            ? 'چرخش ۹۰ درجه همین سلول'
-                            : 'Rotate this cell 90°'
-                          : lang === 'fa'
-                            ? 'چرخش ۹۰ درجه'
-                            : 'Rotate 90°'
+                  <CanvasTransformControls
+                    variant="bar"
+                    sheet={activeSheet}
+                    selectedCell={selectedCell}
+                    selectedOverlay={selectedOverlay}
+                    activePageId={currentEditPageId}
+                    unit={settings.unit}
+                    language={lang}
+                    onCommitCellTransform={(pageId, occurrenceKey, nextTransform) => {
+                      if (editScope === 'current' && occurrenceKey) {
+                        applyCellTransform(pageId, occurrenceKey, nextTransform);
+                      } else {
+                        applyPageGeometry(pageId, editScope, { kind: 'transform', transform: nextTransform });
                       }
-                      onClick={() => {
-                        if (editScope === 'current' && layout.placementMode === 'step-and-repeat' && selectedCell.occurrenceKey) {
-                          rotateCell(selectedCell.page!.id, selectedCell.occurrenceKey, 90);
-                        } else if (editScope === 'all') {
-                          rotatePages(pages.map((p) => p.id), 90);
-                        } else if (editScope === 'selected') {
-                          const targetIds = pages.filter((p) => p.isHighlighted).map((p) => p.id);
-                          rotatePages(targetIds.length ? targetIds : [selectedCell.page!.id], 90);
-                        } else {
-                          rotatePages([selectedCell.page!.id], 90);
-                        }
-                      }}
-                      className="flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
-                    >
-                      <RotateCw className="h-3 w-3" aria-hidden="true" />
-                      <span>90°</span>
-                    </button>
-                  )}
+                    }}
+                    onUpdateOverlay={updateOverlay}
+                  />
+                  {(selectedCell?.page || selectedOverlay) && (() => {
+                    const rotateBy = (delta: 90 | 180 | 270) => {
+                      if (selectedOverlay) {
+                        const nextRot = Math.round((((selectedOverlay.rotation + delta) % 360 + 360) % 360) * 10) / 10;
+                        updateOverlay(selectedOverlay.id, { rotation: nextRot });
+                        return;
+                      }
+                      if (!selectedCell?.page) return;
+                      if (editScope === 'current' && layout.placementMode === 'step-and-repeat' && selectedCell.occurrenceKey) {
+                        rotateCell(selectedCell.page.id, selectedCell.occurrenceKey, delta);
+                      } else if (editScope === 'all') {
+                        rotatePages(pages.map((p) => p.id), delta);
+                      } else if (editScope === 'selected') {
+                        const targetIds = pages.filter((p) => p.isHighlighted).map((p) => p.id);
+                        rotatePages(targetIds.length ? targetIds : [selectedCell.page.id], delta);
+                      } else {
+                        rotatePages([selectedCell.page.id], delta);
+                      }
+                    };
+                    const isCellScoped = !selectedOverlay && editScope === 'current' && layout.placementMode === 'step-and-repeat';
+                    return (
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          data-studio-rotate-ccw-90
+                          title={
+                            isCellScoped
+                              ? lang === 'fa'
+                                ? 'چرخش ۹۰ درجه پادساعتگرد همین سلول'
+                                : 'Rotate this cell 90° CCW'
+                              : lang === 'fa'
+                                ? 'چرخش ۹۰ درجه پادساعتگرد'
+                                : 'Rotate 90° CCW'
+                          }
+                          aria-label={lang === 'fa' ? 'چرخش ۹۰ درجه پادساعتگرد' : 'Rotate 90° CCW'}
+                          onClick={() => rotateBy(270)}
+                          className="flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          <span>-90°</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-studio-rotate-90
+                          title={
+                            isCellScoped
+                              ? lang === 'fa'
+                                ? 'چرخش ۹۰ درجه ساعتگرد همین سلول'
+                                : 'Rotate this cell 90° CW'
+                              : lang === 'fa'
+                                ? 'چرخش ۹۰ درجه ساعتگرد'
+                                : 'Rotate 90° CW'
+                          }
+                          aria-label={lang === 'fa' ? 'چرخش ۹۰ درجه ساعتگرد' : 'Rotate 90° CW'}
+                          onClick={() => rotateBy(90)}
+                          className="flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                        >
+                          <RotateCw className="h-3 w-3" aria-hidden="true" />
+                          <span>+90°</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-studio-rotate-180
+                          title={
+                            isCellScoped
+                              ? lang === 'fa'
+                                ? 'چرخش ۱۸۰ درجه همین سلول'
+                                : 'Rotate this cell 180°'
+                              : lang === 'fa'
+                                ? 'چرخش ۱۸۰ درجه'
+                                : 'Rotate 180°'
+                          }
+                          aria-label={lang === 'fa' ? 'چرخش ۱۸۰ درجه' : 'Rotate 180°'}
+                          onClick={() => rotateBy(180)}
+                          className="flex items-center gap-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                        >
+                          <span>180°</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               );
             })()}
@@ -3538,6 +3606,73 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
               >
                 <Maximize2 className="h-3.5 w-3.5 text-slate-600 dark:text-slate-300 shrink-0" aria-hidden="true" />
                 <span>{lang === 'fa' ? 'جاگیری کامل در صفحه' : 'Fit page to view'}</span>
+              </button>
+              <div className="my-1 h-px bg-slate-200 dark:bg-slate-700/80" />
+              <button
+                role="menuitem"
+                type="button"
+                data-context-action="rotate-sheet-cw"
+                disabled={pages.length === 0}
+                className="flex w-full items-center gap-2 rounded px-3 py-2 text-start hover:bg-slate-100 disabled:opacity-45 dark:hover:bg-slate-700 cursor-pointer"
+                onClick={() => {
+                  const sheetPageIds = Array.from(
+                    new Set(
+                      (sheets[safeSheetIdx]?.cells ?? [])
+                        .map((c) => c.page?.id)
+                        .filter((id): id is string => Boolean(id))
+                    )
+                  );
+                  const targets = sheetPageIds.length ? sheetPageIds : pages.map((p) => p.id);
+                  rotatePages(targets, 90);
+                  setSheetContextMenu(null);
+                }}
+              >
+                <RotateCw className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                <span>{lang === 'fa' ? 'چرخش ۹۰° ساعتگرد صفحات برگه' : 'Rotate sheet pages 90° CW'}</span>
+              </button>
+              <button
+                role="menuitem"
+                type="button"
+                data-context-action="rotate-sheet-ccw"
+                disabled={pages.length === 0}
+                className="flex w-full items-center gap-2 rounded px-3 py-2 text-start hover:bg-slate-100 disabled:opacity-45 dark:hover:bg-slate-700 cursor-pointer"
+                onClick={() => {
+                  const sheetPageIds = Array.from(
+                    new Set(
+                      (sheets[safeSheetIdx]?.cells ?? [])
+                        .map((c) => c.page?.id)
+                        .filter((id): id is string => Boolean(id))
+                    )
+                  );
+                  const targets = sheetPageIds.length ? sheetPageIds : pages.map((p) => p.id);
+                  rotatePages(targets, 270);
+                  setSheetContextMenu(null);
+                }}
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                <span>{lang === 'fa' ? 'چرخش ۹۰° پادساعتگرد صفحات برگه' : 'Rotate sheet pages 90° CCW'}</span>
+              </button>
+              <button
+                role="menuitem"
+                type="button"
+                data-context-action="rotate-sheet-180"
+                disabled={pages.length === 0}
+                className="flex w-full items-center gap-2 rounded px-3 py-2 text-start hover:bg-slate-100 disabled:opacity-45 dark:hover:bg-slate-700 cursor-pointer"
+                onClick={() => {
+                  const sheetPageIds = Array.from(
+                    new Set(
+                      (sheets[safeSheetIdx]?.cells ?? [])
+                        .map((c) => c.page?.id)
+                        .filter((id): id is string => Boolean(id))
+                    )
+                  );
+                  const targets = sheetPageIds.length ? sheetPageIds : pages.map((p) => p.id);
+                  rotatePages(targets, 180);
+                  setSheetContextMenu(null);
+                }}
+              >
+                <RotateCw className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                <span>{lang === 'fa' ? 'چرخش ۱۸۰° صفحات برگه' : 'Rotate sheet pages 180°'}</span>
               </button>
               <div className="my-1 h-px bg-slate-200 dark:bg-slate-700/80" />
               <button

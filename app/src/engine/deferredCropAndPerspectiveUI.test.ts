@@ -144,6 +144,56 @@ describe('Deferred full-image Crop mode and Perspective Crop UI', () => {
     expect(useAppStore.getState().pages[0].overrides?.cropBoxMm).toEqual(beforeCrop);
   });
 
+  it('starts a fresh crop rectangle from wherever the mouse is placed and dragged', () => {
+    // Start with an uncropped page (default full 0..100% area)
+    act(() => {
+      const p = useAppStore.getState().pages[0];
+      useAppStore.setState({
+        pages: [{ ...p, overrides: { ...(p.overrides ?? {}), cropBoxMm: undefined } }],
+      });
+    });
+
+    const cropBtn = container.querySelector<HTMLButtonElement>('[data-ribbon-tool="crop"]')!;
+    act(() => cropBtn.click());
+
+    const overlay = container.querySelector('[data-crop-overlay]')!;
+    expect(overlay).not.toBeNull();
+
+    // 1) Drag from (39, 39) -> (156, 136.5) on the 195x195 box (20%, 20% to 80%, 70%)
+    pointer(overlay, 'pointerdown', 39, 39);
+    pointer(overlay, 'pointermove', 156, 136.5);
+    expect(container.querySelector('[data-crop-tooltip="marquee"]')).not.toBeNull();
+    pointer(overlay, 'pointerup', 156, 136.5);
+
+    const firstDraft = useAppStore.getState().cropDrafts['p1'];
+    expect(firstDraft).toBeDefined();
+    expect(firstDraft.left).toBeCloseTo(0.2, 2);
+    expect(firstDraft.top).toBeCloseTo(0.2, 2);
+    expect(firstDraft.right).toBeCloseTo(0.2, 2);
+    expect(firstDraft.bottom).toBeCloseTo(0.3, 2);
+
+    // Dedicated Move handle appears when cropped and pans the crop window
+    const moveGrip = container.querySelector('[data-crop-move]')!;
+    expect(moveGrip).not.toBeNull();
+    pointer(moveGrip, 'pointerdown', 50, 39);
+    pointer(moveGrip, 'pointermove', 69.5, 58.5);
+    pointer(moveGrip, 'pointerup', 69.5, 58.5);
+    const pannedDraft = useAppStore.getState().cropDrafts['p1'];
+    expect(pannedDraft.left).toBeCloseTo(0.3, 2);
+    expect(pannedDraft.top).toBeCloseTo(0.3, 2);
+
+    // 2) Placing mouse inside or outside an existing crop box and dragging starts a new crop from that cursor point
+    pointer(overlay, 'pointerdown', 117, 117); // (60%, 60%)
+    pointer(overlay, 'pointermove', 19.5, 39); // drag up-left to (10%, 20%)
+    pointer(overlay, 'pointerup', 19.5, 39);
+
+    const redrawnDraft = useAppStore.getState().cropDrafts['p1'];
+    expect(redrawnDraft.left).toBeCloseTo(0.1, 2);
+    expect(redrawnDraft.top).toBeCloseTo(0.2, 2);
+    expect(redrawnDraft.right).toBeCloseTo(0.4, 2);
+    expect(redrawnDraft.bottom).toBeCloseTo(0.4, 2);
+  });
+
   it('provides Perspective Crop tool with 4 draggable corners and rectifies skewed raster pages with Undo', async () => {
     const raw = new Uint8ClampedArray(20 * 20 * 4);
     for (let i = 0; i < raw.length; i += 4) {

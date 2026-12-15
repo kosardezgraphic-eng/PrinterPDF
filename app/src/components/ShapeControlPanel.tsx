@@ -14,6 +14,7 @@ import {
   Maximize2,
   Move,
   Plus,
+  RotateCcw,
   RotateCw,
   Trash2,
   Ungroup,
@@ -40,6 +41,8 @@ import {
   type AlignDirection,
   type AlignReferenceMode,
 } from '../engine/alignEngine';
+import { formatUnitShort, mmToUnitValue, unitStepValue, unitValueToMm } from '../engine/pageGeometry';
+import { NumericInput } from './NumericInput';
 
 type PanelAlignRef = 'auto' | AlignReferenceMode;
 
@@ -83,6 +86,7 @@ export function ShapeControlPanel() {
   const overlays = useAppStore((state) => state.overlays);
   const selectedOverlayId = useAppStore((state) => state.selectedOverlayId);
   const selectedOverlayIds = useAppStore((state) => state.selectedOverlayIds);
+  const activePageId = useAppStore((state) => state.activePageId);
   const activeSheetIndex = useAppStore((state) => state.activeSheetIndex);
   const updateOverlay = useAppStore((state) => state.updateOverlay);
   const removeOverlay = useAppStore((state) => state.removeOverlay);
@@ -147,8 +151,13 @@ export function ShapeControlPanel() {
   const caps = shapeCapabilities(item.type);
   const patch = (value: Partial<PageOverlayShape>) => updateOverlay(item.id, normalizeShapeStyle(value));
   const sheet = sheets[Math.min(activeSheetIndex, Math.max(0, sheets.length - 1))];
-  const frame = overlayPanelFrame(sheet, item);
+  const frame = overlayPanelFrame(sheet, item, activePageId);
   const box = { width: frame.boxWidthMm, height: frame.boxHeightMm };
+  const unit = settings.unit;
+  const unitCode = unit === 'inch' ? 'in' : unit;
+  const unitShort = formatUnitShort(unit, isFa);
+  const stepVal = unitStepValue(unit);
+  const decimals = unit === 'inch' ? 3 : 2;
   const pageIndices = new Map(pages.map((p, idx) => [p.id, idx]));
   const peers = collectStudioSheetPeers(sheet, sheets.length, pages, overlays, pageIndices, `overlay:${item.id}`, settings.language);
   const effAlignRef: PanelAlignRef = alignRef === 'others' && peers.length === 0 ? 'auto' : alignRef;
@@ -310,7 +319,7 @@ export function ShapeControlPanel() {
               {shapeLabel(item.type, isFa)}
             </div>
             <div className="text-[10px] text-slate-500 tabular-nums dark:text-slate-400">
-              {widthMm.toFixed(1)} × {heightMm.toFixed(1)} {isFa ? 'م‌م' : 'mm'}
+              {mmToUnitValue(widthMm, unit).toFixed(unit === 'inch' ? 2 : 1)} × {mmToUnitValue(heightMm, unit).toFixed(unit === 'inch' ? 2 : 1)} {unitShort}
             </div>
           </div>
         </div>
@@ -950,15 +959,45 @@ export function ShapeControlPanel() {
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                title={isFa ? 'چرخش ۹۰ درجه' : 'Rotate +90°'}
-                onClick={() => patch({ rotation: (item.rotation + 90) % 360 })}
+                data-shape-rotate-ccw-90
+                title={isFa ? 'چرخش ۹۰ درجه پادساعتگرد' : 'Rotate 90° CCW'}
+                aria-label={isFa ? 'چرخش ۹۰ درجه پادساعتگرد' : 'Rotate 90° CCW'}
+                onClick={() => patch({ rotation: Math.round((((item.rotation + 270) % 360 + 360) % 360) * 10) / 10 })}
+                className={`${btnCls} px-1.5 py-0.5 text-[10px]`}
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                data-shape-rotate-90
+                title={isFa ? 'چرخش ۹۰ درجه ساعتگرد' : 'Rotate 90° CW'}
+                aria-label={isFa ? 'چرخش ۹۰ درجه ساعتگرد' : 'Rotate 90° CW'}
+                onClick={() => patch({ rotation: Math.round(((item.rotation + 90) % 360) * 10) / 10 })}
                 className={`${btnCls} px-1.5 py-0.5 text-[10px]`}
               >
                 <RotateCw className="h-3 w-3" aria-hidden="true" />
               </button>
-              <span className="font-mono text-[11px] tabular-nums text-slate-700 dark:text-slate-200">
-                {item.rotation.toFixed(1)}°
-              </span>
+              <button
+                type="button"
+                data-shape-rotate-180
+                title={isFa ? 'چرخش ۱۸۰ درجه' : 'Rotate 180°'}
+                aria-label={isFa ? 'چرخش ۱۸۰ درجه' : 'Rotate 180°'}
+                onClick={() => patch({ rotation: Math.round(((item.rotation + 180) % 360) * 10) / 10 })}
+                className={`${btnCls} px-1.5 py-0.5 text-[10px]`}
+              >
+                <span>{isFa ? '۱۸۰°' : '180°'}</span>
+              </button>
+              <NumericInput
+                data-shape-rotation-input
+                aria-label={isFa ? 'مقدار عددی چرخش شکل' : 'Shape rotation degrees'}
+                min={-360}
+                max={360}
+                step={1}
+                decimals={1}
+                value={item.rotation}
+                onCommit={(v) => patch({ rotation: Math.round((((v % 360) + 360) % 360) * 10) / 10 })}
+                className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-slate-800 focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
             </div>
           </div>
           <input
@@ -990,7 +1029,7 @@ export function ShapeControlPanel() {
       {/* 6. Size, Position & Alignment */}
       <div className={sectionCls}>
         <div className="flex items-center justify-between gap-1">
-          <span className={sectionTitleCls}>{isFa ? 'ابعاد و موقعیت (م‌م)' : 'Size & position (mm)'}</span>
+          <span className={sectionTitleCls}>{isFa ? `ابعاد و موقعیت (${unitShort})` : `Size & position (${unitCode})`}</span>
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -1025,16 +1064,16 @@ export function ShapeControlPanel() {
 
         <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-1.5">
           <label className="block space-y-0.5">
-            <span className="text-[10px] text-slate-500 dark:text-slate-400">{isFa ? 'عرض' : 'Width'}</span>
-            <input
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">{isFa ? `عرض (${unitShort})` : `Width (${unitCode})`}</span>
+            <NumericInput
               data-shape-width
-              type="number"
-              dir="ltr"
-              min="0.5"
-              step="0.1"
+              aria-label={isFa ? 'عرض شکل' : 'Shape width'}
+              min={mmToUnitValue(0.5, unit)}
+              step={stepVal}
+              decimals={decimals}
               className={fieldCls}
-              value={Number(widthMm.toFixed(2))}
-              onChange={(e) => setSize('width', Number(e.target.value))}
+              value={mmToUnitValue(widthMm, unit)}
+              onCommit={(v) => setSize('width', unitValueToMm(v, unit))}
             />
           </label>
           <label
@@ -1055,43 +1094,43 @@ export function ShapeControlPanel() {
             {item.lockAspect ? <Lock className="h-3.5 w-3.5" aria-hidden="true" /> : <Unlock className="h-3.5 w-3.5" aria-hidden="true" />}
           </label>
           <label className="block space-y-0.5">
-            <span className="text-[10px] text-slate-500 dark:text-slate-400">{isFa ? 'ارتفاع' : 'Height'}</span>
-            <input
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">{isFa ? `ارتفاع (${unitShort})` : `Height (${unitCode})`}</span>
+            <NumericInput
               data-shape-height
-              type="number"
-              dir="ltr"
-              min="0.5"
-              step="0.1"
+              aria-label={isFa ? 'ارتفاع شکل' : 'Shape height'}
+              min={mmToUnitValue(0.5, unit)}
+              step={stepVal}
+              decimals={decimals}
               className={fieldCls}
-              value={Number(heightMm.toFixed(2))}
-              onChange={(e) => setSize('height', Number(e.target.value))}
+              value={mmToUnitValue(heightMm, unit)}
+              onCommit={(v) => setSize('height', unitValueToMm(v, unit))}
             />
           </label>
         </div>
 
         <div className="grid grid-cols-2 gap-1.5">
           <label className="block space-y-0.5">
-            <span className="text-[10px] text-slate-500 dark:text-slate-400">X (mm)</span>
-            <input
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">X ({unitCode})</span>
+            <NumericInput
               data-shape-x
-              type="number"
-              dir="ltr"
-              step="0.1"
+              aria-label={isFa ? 'موقعیت X شکل' : 'Shape X'}
+              step={stepVal}
+              decimals={decimals}
               className={fieldCls}
-              value={Number(((item.xPercent * box.width) / 100).toFixed(2))}
-              onChange={(e) => setPosition('x', Number(e.target.value))}
+              value={mmToUnitValue((item.xPercent * box.width) / 100, unit)}
+              onCommit={(v) => setPosition('x', unitValueToMm(v, unit))}
             />
           </label>
           <label className="block space-y-0.5">
-            <span className="text-[10px] text-slate-500 dark:text-slate-400">Y (mm)</span>
-            <input
+            <span className="text-[10px] text-slate-500 dark:text-slate-400">Y ({unitCode})</span>
+            <NumericInput
               data-shape-y
-              type="number"
-              dir="ltr"
-              step="0.1"
+              aria-label={isFa ? 'موقعیت Y شکل' : 'Shape Y'}
+              step={stepVal}
+              decimals={decimals}
               className={fieldCls}
-              value={Number(((item.yPercent * box.height) / 100).toFixed(2))}
-              onChange={(e) => setPosition('y', Number(e.target.value))}
+              value={mmToUnitValue((item.yPercent * box.height) / 100, unit)}
+              onCommit={(v) => setPosition('y', unitValueToMm(v, unit))}
             />
           </label>
         </div>

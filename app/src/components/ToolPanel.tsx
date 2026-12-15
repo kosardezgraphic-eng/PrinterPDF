@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useMemo, useRef } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -11,6 +11,8 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { t } from '../i18n/translations';
 import { resolvePrinterMinMargins } from '../engine/sheetInteraction';
+import { computeImpositionSheets } from '../engine/layoutEngine';
+import { IDENTITY_TRANSFORM } from '../engine/pageGeometry';
 import { SHAPE_TYPES } from '../engine/shapes';
 import { ToolButton } from './ToolButton';
 import { Ribbon } from './Ribbon';
@@ -25,6 +27,7 @@ import { EraserControlPanel } from './EraserControlPanel';
 import { WatermarkControlPanel } from './WatermarkControlPanel';
 import { BookletControlPanel } from './BookletControlPanel';
 import { PosterControlPanel } from './PosterControlPanel';
+import { CanvasTransformControls } from './CanvasTransformControls';
 
 export const ToolPanel: React.FC = () => {
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -40,6 +43,10 @@ export const ToolPanel: React.FC = () => {
     printerMargins,
     activeInspectorTool,
     inspectorCollapsed,
+    activeSheetIndex,
+    activePageId,
+    activeOccurrenceKey,
+    editScope,
     setActiveInspectorTool,
     setInspectorCollapsed,
     setRibbonCollapsed,
@@ -50,6 +57,12 @@ export const ToolPanel: React.FC = () => {
     addShapeOverlay,
     updateMargins,
     updateLayout,
+    applyCellTransform,
+    applyPageGeometry,
+    resetCellGeometry,
+    rotatePages,
+    rotateCell,
+    updateOverlay,
     resetMarginsToPrinter,
     refreshPrinterMargins,
     openPageSetup,
@@ -65,6 +78,15 @@ export const ToolPanel: React.FC = () => {
   const numberingOverlays = overlays.filter((o) => o.kind === 'numbering');
   const imageOverlays = overlays.filter((o) => o.kind === 'image');
   const shapeOverlays = overlays.filter((o) => o.kind === 'shape');
+  const sheets = useMemo(() => computeImpositionSheets(pages, layout), [pages, layout]);
+  const activeSheet = sheets[Math.min(Math.max(0, activeSheetIndex), Math.max(0, sheets.length - 1))];
+  const selectedCell = activeSheet
+    ? activeSheet.cells.find((c) => c.occurrenceKey === activeOccurrenceKey && c.page) ??
+      activeSheet.cells.find((c) => c.page?.id === activePageId && c.page.isHighlighted) ??
+      activeSheet.cells.find((c) => c.page?.isHighlighted) ??
+      activeSheet.cells.find((c) => c.page?.id === activePageId) ??
+      activeSheet.cells.find((c) => c.page)
+    : undefined;
 
   const selectedPrinter = printers.find((p) => p.name === selectedPrinterName);
   const marginMinimums = resolvePrinterMinMargins(printerMargins, selectedPrinter) ?? {
@@ -265,6 +287,44 @@ export const ToolPanel: React.FC = () => {
       }
       return (
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-xs">
+          {activeSheet && selectedCell?.page && (
+            <CanvasTransformControls
+              variant="panel"
+              sheet={activeSheet}
+              selectedCell={selectedCell}
+              activePageId={activePageId}
+              unit={settings.unit}
+              language={lang}
+              onCommitCellTransform={(pageId, occurrenceKey, nextTransform) => {
+                if (editScope === 'current' && occurrenceKey) {
+                  applyCellTransform(pageId, occurrenceKey, nextTransform);
+                } else {
+                  applyPageGeometry(pageId, editScope, { kind: 'transform', transform: nextTransform });
+                }
+              }}
+              onResetCellTransform={(pageId, occurrenceKey) => {
+                if (editScope === 'current' && occurrenceKey) {
+                  resetCellGeometry(pageId, occurrenceKey);
+                } else {
+                  applyPageGeometry(pageId, editScope, { kind: 'transform', transform: { ...IDENTITY_TRANSFORM } });
+                }
+              }}
+              onRotate90={(delta) => {
+                if (!selectedCell.page) return;
+                if (layout.placementMode === 'step-and-repeat' && editScope === 'current' && selectedCell.occurrenceKey) {
+                  rotateCell(selectedCell.page.id, selectedCell.occurrenceKey, delta);
+                } else if (editScope === 'all') {
+                  rotatePages(pages.map((p) => p.id), delta);
+                } else if (editScope === 'selected') {
+                  const targetIds = pages.filter((p) => p.isHighlighted).map((p) => p.id);
+                  rotatePages(targetIds.length ? targetIds : [selectedCell.page.id], delta);
+                } else {
+                  rotatePages([selectedCell.page.id], delta);
+                }
+              }}
+              onUpdateOverlay={updateOverlay}
+            />
+          )}
           <input
             ref={imageInputRef}
             type="file"

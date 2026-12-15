@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Trash2,
+  RotateCcw,
   RotateCw,
   Copy,
   FilePlus,
@@ -463,6 +464,24 @@ export const SidebarPages: React.FC = () => {
             <div className="flex items-center gap-1">
               <button
                 type="button"
+                data-sidebar-rotate-ccw-90
+                onClick={() =>
+                  rotatePages(
+                    highlightedIds.length > 0
+                      ? highlightedIds
+                      : pages.slice(0, 1).map((p) => p.id),
+                    270
+                  )
+                }
+                title={tr.sidebar.rotateLeft}
+                aria-label={tr.sidebar.rotateLeft}
+                className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                data-sidebar-rotate-90
                 onClick={() =>
                   rotatePages(
                     highlightedIds.length > 0
@@ -472,9 +491,27 @@ export const SidebarPages: React.FC = () => {
                   )
                 }
                 title={`${tr.sidebar.rotateRight} (Ctrl+R)`}
+                aria-label={tr.sidebar.rotateRight}
                 className="rounded border border-slate-200 bg-white p-1 text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
               >
                 <RotateCw className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                data-sidebar-rotate-180
+                onClick={() =>
+                  rotatePages(
+                    highlightedIds.length > 0
+                      ? highlightedIds
+                      : pages.slice(0, 1).map((p) => p.id),
+                    180
+                  )
+                }
+                title={lang === 'fa' ? 'چرخش ۱۸۰°' : 'Rotate 180°'}
+                aria-label={lang === 'fa' ? 'چرخش ۱۸۰°' : 'Rotate 180°'}
+                className="rounded border border-slate-200 bg-white px-1 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              >
+                {lang === 'fa' ? '۱۸۰°' : '180°'}
               </button>
               <button
                 type="button"
@@ -1299,7 +1336,35 @@ export const SidebarPages: React.FC = () => {
           >
             <RotateCw className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
             <span>
-              {lang === 'fa' ? `چرخش ۹۰° راست (${contextLabel})` : `Rotate 90° CW (${contextLabel})`}
+              {lang === 'fa' ? `چرخش ۹۰° راست (ساعتگرد) (${contextLabel})` : `Rotate 90° CW (${contextLabel})`}
+            </span>
+          </button>
+          <button
+            type="button"
+            data-context-action="rotate-ccw"
+            onClick={() => {
+              rotatePages(contextTargets, 270);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+            <span>
+              {lang === 'fa' ? `چرخش ۹۰° چپ (پادساعتگرد) (${contextLabel})` : `Rotate 90° CCW (${contextLabel})`}
+            </span>
+          </button>
+          <button
+            type="button"
+            data-context-action="rotate-180"
+            onClick={() => {
+              rotatePages(contextTargets, 180);
+              setContextMenu(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            <RotateCw className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+            <span>
+              {lang === 'fa' ? `چرخش ۱۸۰° (${contextLabel})` : `Rotate 180° (${contextLabel})`}
             </span>
           </button>
           <button

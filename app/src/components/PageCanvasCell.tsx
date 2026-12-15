@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Contrast, Copy, RotateCcw, RotateCw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Contrast, Copy, Move, RotateCcw, RotateCw, SlidersHorizontal, Trash2 } from 'lucide-react';
 import type { ComputedCellPlacement, PageItem, PageRotation, PageTransform } from '@shared/models';
 import { useAppStore, type CanvasTool, type PageEditScope } from '../store/useAppStore';
 import {
   dragFullCrop,
   IDENTITY_TRANSFORM,
+  marqueeFullCrop,
   normalizeAngle,
   pageCropFractions,
   panFullCrop,
@@ -58,7 +59,7 @@ const PERSPECTIVE_CORNERS: { key: PerspectiveCornerKey; cursor: string }[] = [
   { key: 'bl', cursor: 'nesw-resize' },
 ];
 
-type GestureHandle = Handle | PerspectiveCornerKey | 'move' | 'rotate';
+type GestureHandle = Handle | PerspectiveCornerKey | 'move' | 'rotate' | 'marquee';
 
 type Gesture = {
   x: number;
@@ -71,6 +72,7 @@ type Gesture = {
   quad: PerspectiveQuad;
   centerX: number;
   centerY: number;
+  marqueeStart?: { x: number; y: number };
 };
 
 interface Props {
@@ -225,6 +227,7 @@ export function PageCanvasCell({
   const isPerCellMode = scope === 'current' && placementMode === 'step-and-repeat';
   const interaction = useRef<Gesture | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const cropOverlayRef = useRef<HTMLDivElement>(null);
   const [delta, setDelta] = useState({ x: 0, y: 0, shift: false });
   const [snappedDisplay, setSnappedDisplay] = useState<Rect | null>(null);
   const [active, setActive] = useState(false);
@@ -328,6 +331,20 @@ export function PageCanvasCell({
     active && gesture && isCropMode && gesture.handle !== 'rotate'
       ? (() => {
           const local = rotateVector(delta.x, delta.y, -baseAngle);
+          if (gesture.handle === 'marquee' && gesture.marqueeStart) {
+            if (Math.hypot(delta.x, delta.y) < 2) return gesture.crop;
+            const endX = Math.max(0, Math.min(base.width, gesture.marqueeStart.x + local.x));
+            const endY = Math.max(0, Math.min(base.height, gesture.marqueeStart.y + local.y));
+            return marqueeFullCrop(
+              cell.effectiveRotation,
+              gesture.marqueeStart.x,
+              gesture.marqueeStart.y,
+              endX,
+              endY,
+              base.width,
+              base.height
+            );
+          }
           if (gesture.handle === 'move') {
             return panFullCrop(gesture.crop, cell.effectiveRotation, local.x, local.y, base.width, base.height);
           }
@@ -427,7 +444,7 @@ export function PageCanvasCell({
     : undefined;
 
   const computeSnappedRect = (start: Gesture, dx: number, dy: number, commit: boolean): Rect | null => {
-    if (!smartGuides || tool !== 'move' || start.handle === 'rotate' || isPerspectiveCorner(start.handle)) {
+    if (!smartGuides || tool !== 'move' || start.handle === 'rotate' || start.handle === 'marquee' || isPerspectiveCorner(start.handle)) {
       return null;
     }
     const gAngle = normalizeAngle(start.transform.rotationDeg ?? 0);
@@ -460,18 +477,34 @@ export function PageCanvasCell({
     event.preventDefault();
     event.stopPropagation();
     onCurrentPage(page.id, true, occurrenceKey);
-    const bounds = contentRef.current?.getBoundingClientRect();
+    const bounds = (handle === 'marquee' ? (cropOverlayRef.current ?? contentRef.current) : contentRef.current)?.getBoundingClientRect();
+    const hasRealBounds = Boolean(bounds && bounds.width > 1 && bounds.height > 1);
+    const centerX = hasRealBounds ? bounds!.left + bounds!.width / 2 : effectiveBase.x + effectiveBase.width / 2;
+    const centerY = hasRealBounds ? bounds!.top + bounds!.height / 2 : effectiveBase.y + effectiveBase.height / 2;
+    const transform: PageTransform = perspFullRect ? IDENTITY_TRANSFORM : (cell.transform ?? IDENTITY_TRANSFORM);
+    let marqueeStart: { x: number; y: number } | undefined;
+    if (handle === 'marquee') {
+      const gAngle = normalizeAngle(transform.rotationDeg ?? 0);
+      const localFromCenter = rotateVector(effPointerX(event.clientX, centerX) - centerX, event.clientY - centerY, -gAngle);
+      const boxW = hasRealBounds && Math.abs(gAngle) < 0.01 ? bounds!.width : effectiveBase.width;
+      const boxH = hasRealBounds && Math.abs(gAngle) < 0.01 ? bounds!.height : effectiveBase.height;
+      marqueeStart = {
+        x: Math.max(0, Math.min(effectiveBase.width, localFromCenter.x * (effectiveBase.width / Math.max(1, boxW)) + effectiveBase.width / 2)),
+        y: Math.max(0, Math.min(effectiveBase.height, localFromCenter.y * (effectiveBase.height / Math.max(1, boxH)) + effectiveBase.height / 2)),
+      };
+    }
     interaction.current = {
       x: event.clientX,
       y: event.clientY,
       pointerId: event.pointerId,
       handle,
       rect: effectiveBase,
-      transform: perspFullRect ? IDENTITY_TRANSFORM : (cell.transform ?? IDENTITY_TRANSFORM),
+      transform,
       crop: { ...storedCrop },
       quad: clonePerspectiveQuad(storedQuad),
       centerX: bounds ? bounds.left + bounds.width / 2 : event.clientX,
       centerY: bounds ? bounds.top + bounds.height / 2 : event.clientY,
+      marqueeStart,
     };
     event.currentTarget.setPointerCapture(event.pointerId);
     setDelta({ x: 0, y: 0, shift: false });
@@ -514,7 +547,8 @@ export function PageCanvasCell({
     setDelta({ x: 0, y: 0, shift: false });
     setSnappedDisplay(null);
     smartGuides?.clearGuides();
-    if (canceled || Math.hypot(dx, dy) < (event.pointerType === 'touch' ? 8 : 0.5)) return;
+    const minTravel = start.handle === 'marquee' ? (event.pointerType === 'touch' ? 8 : 2) : (event.pointerType === 'touch' ? 8 : 0.5);
+    if (canceled || Math.hypot(dx, dy) < minTravel) return;
 
     if (tool === 'move' && start.handle === 'rotate') {
       const rotationDeg = rotationFromPointer(
@@ -533,19 +567,29 @@ export function PageCanvasCell({
     } else if (tool === 'crop' && start.handle !== 'rotate') {
       const local = rotateVector(dx, dy, -(start.transform.rotationDeg ?? 0));
       const nextCrop =
-        start.handle === 'move'
-          ? panFullCrop(start.crop, cell.effectiveRotation, local.x, local.y, start.rect.width, start.rect.height)
-          : isRectHandle(start.handle)
-            ? dragFullCrop(
-                start.crop,
-                cell.effectiveRotation,
-                start.handle,
-                local.x,
-                local.y,
-                start.rect.width,
-                start.rect.height
-              )
-            : start.crop;
+        start.handle === 'marquee' && start.marqueeStart
+          ? marqueeFullCrop(
+              cell.effectiveRotation,
+              start.marqueeStart.x,
+              start.marqueeStart.y,
+              Math.max(0, Math.min(start.rect.width, start.marqueeStart.x + local.x)),
+              Math.max(0, Math.min(start.rect.height, start.marqueeStart.y + local.y)),
+              start.rect.width,
+              start.rect.height
+            )
+          : start.handle === 'move'
+            ? panFullCrop(start.crop, cell.effectiveRotation, local.x, local.y, start.rect.width, start.rect.height)
+            : isRectHandle(start.handle)
+              ? dragFullCrop(
+                  start.crop,
+                  cell.effectiveRotation,
+                  start.handle,
+                  local.x,
+                  local.y,
+                  start.rect.width,
+                  start.rect.height
+                )
+              : start.crop;
       // Hold in deferred draft state while Crop tool stays open so full image stays visible.
       if (isPerCellMode) {
         setCellCropDraft(occurrenceKey, nextCrop);
@@ -563,7 +607,7 @@ export function PageCanvasCell({
         start.rect.height
       );
       setPerspectiveDraft(page.id, nextQuad, { effectiveRotation: effectivePageRotation });
-    } else if (tool === 'move' && start.handle !== 'rotate' && !isPerspectiveCorner(start.handle)) {
+    } else if (tool === 'move' && start.handle !== 'rotate' && start.handle !== 'marquee' && !isPerspectiveCorner(start.handle)) {
       const rawRect =
         start.handle === 'move'
           ? { ...start.rect, x: start.rect.x + dx, y: start.rect.y + dy }
@@ -929,16 +973,21 @@ export function PageCanvasCell({
       {/* Deferred Crop Mode: full uncropped image underneath + darkened outside scrim + draggable crop box & 8 handles */}
       {canEdit && isCropMode && (
         <div
+          ref={cropOverlayRef}
           data-crop-overlay
           data-has-detected-boundaries={detectedDispQuad ? 'true' : undefined}
+          onPointerDown={(e) => begin(e, e.altKey ? 'move' : 'marquee')}
+          onClick={(e) => e.stopPropagation()}
+          {...pointerEvents}
           style={{
             left: display.x,
             top: display.y,
             width: display.width,
             height: display.height,
             transform: `rotate(${angle}deg)`,
+            touchAction: 'none',
           }}
-          className="pointer-events-none absolute z-20"
+          className="pointer-events-auto absolute z-20 cursor-crosshair"
         >
           {detectedDispQuad && isConvexQuad(detectedDispQuad, 0.06) && (
             <svg
@@ -986,7 +1035,7 @@ export function PageCanvasCell({
             />
           </div>
 
-          {/* Crop Box + Rule-of-thirds + 8 Handles */}
+          {/* Crop Box + Rule-of-thirds + 8 Handles (+ subtle Move grip on top edge when cropped) */}
           <div
             data-crop-box
             style={{
@@ -994,18 +1043,37 @@ export function PageCanvasCell({
               top: cropBoxRect.y,
               width: cropBoxRect.width,
               height: cropBoxRect.height,
-              touchAction: 'none',
             }}
-            onPointerDown={(e) => begin(e, 'move')}
-            onClick={(e) => e.stopPropagation()}
-            {...pointerEvents}
-            className="pointer-events-auto absolute border-2 border-amber-500 cursor-move"
+            className="pointer-events-none absolute border-2 border-amber-500"
           >
             {/* Rule-of-thirds interior lines */}
             <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/3 w-px bg-white/40" />
             <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-white/40" />
             <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/3 h-px bg-white/40" />
             <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-2/3 h-px bg-white/40" />
+
+            {(liveRotCrop.left > 0.005 || liveRotCrop.right > 0.005 || liveRotCrop.top > 0.005 || liveRotCrop.bottom > 0.005) &&
+              cropBoxRect.width >= 60 && (
+                <button
+                  type="button"
+                  data-crop-move
+                  aria-label={fa ? 'جابجایی کادر برش' : 'Move crop box'}
+                  title={fa ? 'جابجایی کادر برش (یا Alt+کشیدن)' : 'Move crop area (or Alt+drag)'}
+                  onPointerDown={(e) => begin(e, 'move')}
+                  onClick={(e) => e.stopPropagation()}
+                  {...pointerEvents}
+                  style={{
+                    left: '25%',
+                    top: '0%',
+                    cursor: 'move',
+                    touchAction: 'none',
+                    transform: 'translate(-50%, -50%)',
+                  }}
+                  className="pointer-events-auto absolute flex h-5 w-5 items-center justify-center rounded-sm border-2 border-white bg-slate-800 text-white shadow"
+                >
+                  <Move className="h-3 w-3" aria-hidden="true" />
+                </button>
+              )}
 
             {HANDLES.map((handle) => (
               <button
@@ -1032,7 +1100,9 @@ export function PageCanvasCell({
           </div>
           {(() => {
             const draggedCropHandle =
-              active && gesture && isRectHandle(gesture.handle) ? gesture.handle : null;
+              active && gesture && (isRectHandle(gesture.handle) || gesture.handle === 'marquee')
+                ? gesture.handle
+                : null;
             const inspectedCropHandle = draggedCropHandle ?? hoveredCropHandle;
             if (!inspectedCropHandle) return null;
             const rot = cell.effectiveRotation;
@@ -1051,11 +1121,14 @@ export function PageCanvasCell({
               : inspectedCropHandle.includes('e')
                 ? rightPct
                 : (leftPct + rightPct) / 2;
-            const hy = inspectedCropHandle.includes('n')
-              ? topPct
-              : inspectedCropHandle.includes('s')
-                ? bottomPct
-                : (topPct + bottomPct) / 2;
+            const hy =
+              inspectedCropHandle === 'marquee'
+                ? topPct
+                : inspectedCropHandle.includes('n')
+                  ? topPct
+                  : inspectedCropHandle.includes('s')
+                    ? bottomPct
+                    : (topPct + bottomPct) / 2;
             const placeBelow = hy < 22;
             return (
               <div
@@ -1070,7 +1143,7 @@ export function PageCanvasCell({
                 }}
                 className="pointer-events-none absolute z-30 whitespace-nowrap rounded border border-amber-400/70 bg-slate-950/95 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-100 shadow-lg"
               >
-                {inspectedCropHandle.toUpperCase()} · {cropWMm.toFixed(1)}×{cropHMm.toFixed(1)} {unitSuffix}
+                {inspectedCropHandle === 'marquee' ? 'CROP' : inspectedCropHandle.toUpperCase()} · {cropWMm.toFixed(1)}×{cropHMm.toFixed(1)} {unitSuffix}
               </div>
             );
           })()}
@@ -1328,11 +1401,61 @@ export function PageCanvasCell({
                 <span>
                   {isPerCellMode
                     ? fa
-                      ? 'چرخش ۹۰° همین سلول'
-                      : 'Rotate cell 90°'
+                      ? 'چرخش ۹۰° ساعتگرد همین سلول'
+                      : 'Rotate cell 90° CW'
                     : fa
-                      ? 'چرخش ۹۰ درجه'
-                      : 'Rotate 90°'}
+                      ? 'چرخش ۹۰° ساعتگرد'
+                      : 'Rotate 90° CW'}
+                </span>
+              </button>
+              <button
+                role="menuitem"
+                type="button"
+                data-context-action="rotate-page-ccw"
+                className="flex w-full items-center gap-2 rounded px-3 py-2 text-start hover:bg-slate-700"
+                onClick={() => {
+                  if (isPerCellMode) {
+                    rotateCell(page.id, occurrenceKey, 270);
+                  } else {
+                    rotatePages([page.id], 270);
+                  }
+                  setMenu(null);
+                }}
+              >
+                <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {isPerCellMode
+                    ? fa
+                      ? 'چرخش ۹۰° پادساعتگرد همین سلول'
+                      : 'Rotate cell 90° CCW'
+                    : fa
+                      ? 'چرخش ۹۰° پادساعتگرد'
+                      : 'Rotate 90° CCW'}
+                </span>
+              </button>
+              <button
+                role="menuitem"
+                type="button"
+                data-context-action="rotate-page-180"
+                className="flex w-full items-center gap-2 rounded px-3 py-2 text-start hover:bg-slate-700"
+                onClick={() => {
+                  if (isPerCellMode) {
+                    rotateCell(page.id, occurrenceKey, 180);
+                  } else {
+                    rotatePages([page.id], 180);
+                  }
+                  setMenu(null);
+                }}
+              >
+                <RotateCw className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>
+                  {isPerCellMode
+                    ? fa
+                      ? 'چرخش ۱۸۰° همین سلول'
+                      : 'Rotate cell 180°'
+                    : fa
+                      ? 'چرخش ۱۸۰°'
+                      : 'Rotate 180°'}
                 </span>
               </button>
               <button

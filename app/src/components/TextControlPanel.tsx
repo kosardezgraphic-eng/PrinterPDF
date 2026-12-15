@@ -1,5 +1,5 @@
 import React, {useMemo, useState} from 'react';
-import { AlignCenter, AlignJustify, AlignLeft, AlignRight } from 'lucide-react';
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight, RotateCcw, RotateCw } from 'lucide-react';
 import type {OverlayScope,OverlayTarget,PageOverlayText} from '@shared/models';
 import {computeImpositionSheets} from '../engine/layoutEngine';
 import {useSystemFonts} from '../engine/systemFonts';
@@ -11,7 +11,9 @@ import {
   type AlignDirection,
   type AlignReferenceMode,
 } from '../engine/alignEngine';
-import { boxWithinLimits, overlayPanelFrame } from '../engine/overlayGeometry';
+import { overlayPanelFrame } from '../engine/overlayGeometry';
+import { formatUnitShort, mmToUnitValue, unitStepValue, unitValueToMm } from '../engine/pageGeometry';
+import { NumericInput } from './NumericInput';
 const input='w-full rounded border border-slate-300 bg-white p-1 text-xs text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-white';
 
 export function TextControlPanel(){
@@ -44,16 +46,26 @@ export function TextControlPanel(){
    const moved=resolveStudioOverlayAlignPercent(sheet,selected,dir,effAlignRef,otherBoxes);
    if(moved)patch({xPercent:moved.xPercent,yPercent:moved.yPercent});
  };
-  const boxFrame=selected?overlayPanelFrame(sheet,selected):null;
-  const boxWidthMm=selected&&boxFrame?Math.round((selected.widthPercent/100)*boxFrame.boxWidthMm*10)/10:0;
-  const boxHeightMm=selected&&boxFrame?Math.round((selected.heightPercent/100)*boxFrame.boxHeightMm*10)/10:0;
+  const boxFrame=selected?overlayPanelFrame(sheet,selected,activePageId):null;
+  const unit=settings.unit;
+  const unitCode=unit==='inch'?'in':unit;
+  const unitShort=formatUnitShort(unit,fa);
+  const stepVal=unitStepValue(unit);
+  const decimals=unit==='inch'?3:2;
+  const boxWidthMm=selected&&boxFrame?(selected.widthPercent/100)*boxFrame.boxWidthMm:0;
+  const boxHeightMm=selected&&boxFrame?(selected.heightPercent/100)*boxFrame.boxHeightMm:0;
+  const boxXMm=selected&&boxFrame?(selected.xPercent/100)*boxFrame.boxWidthMm:0;
+  const boxYMm=selected&&boxFrame?(selected.yPercent/100)*boxFrame.boxHeightMm:0;
   const updateBoxSizeMm=(axis:'w'|'h',mmValue:number)=>{
     if(!selected||!boxFrame||!Number.isFinite(mmValue))return;
     const clampedMm=Math.max(5,mmValue);
     const nextWidthPct=axis==='w'&&boxFrame.boxWidthMm>0?(clampedMm/boxFrame.boxWidthMm)*100:selected.widthPercent;
     const nextHeightPct=axis==='h'&&boxFrame.boxHeightMm>0?(clampedMm/boxFrame.boxHeightMm)*100:selected.heightPercent;
-    const bounded=boxWithinLimits({...selected,widthPercent:Math.max(1,nextWidthPct),heightPercent:Math.max(1,nextHeightPct)},boxFrame.limits);
-    patch({xPercent:bounded.xPercent,yPercent:bounded.yPercent,widthPercent:bounded.widthPercent,heightPercent:bounded.heightPercent});
+    patch({widthPercent:Math.max(1,nextWidthPct),heightPercent:Math.max(1,nextHeightPct)});
+  };
+  const updateBoxPosMm=(axis:'x'|'y',mmValue:number)=>{
+    if(!selected||!boxFrame||!Number.isFinite(mmValue))return;
+    patch(axis==='x'&&boxFrame.boxWidthMm>0?{xPercent:(mmValue/boxFrame.boxWidthMm)*100}:axis==='y'&&boxFrame.boxHeightMm>0?{yPercent:(mmValue/boxFrame.boxHeightMm)*100}:{});
   };
  const scopes:OverlayScope[]=['current','all','even','odd','first','last','selected','document','selected-documents'];
  const scopeLabels=fa?['صفحه / برگه جاری','همه','زوج','فرد','اول','آخر','صفحات تیک‌خورده','سند فعال','سندهای صفحات انتخاب‌شده']:['Current','All','Even','Odd','First','Last','Checked pages','Active document','Documents of highlighted pages'];
@@ -88,8 +100,10 @@ export function TextControlPanel(){
     <label className="block">{fa?'رنگ متن':'Text color'} <input aria-label={fa?'انتخاب رنگ متن':'Pick text color'} type="color" value={/^#[0-9a-f]{6}$/i.test(selected.color)?selected.color:'#000000'} onChange={e=>patch({color:e.target.value})}/><input aria-label={fa?'مقدار رنگ متن':'Text color value'} className={input} value={selected.color} onChange={e=>patch({color:e.target.value})} /></label>
     <label className="block">{fa?'رنگ پس‌زمینه (اختیاری)':'Background (optional)'} <input type="color" aria-label={fa?'انتخاب رنگ پس‌زمینه':'Pick background color'} value={/^#[0-9a-f]{6}$/i.test(selected.backgroundColor??'')?selected.backgroundColor:'#ffffff'} onChange={e=>patch({backgroundColor:e.target.value})}/><input aria-label={fa?'مقدار رنگ پس‌زمینه':'Background color value'} className={input} placeholder="transparent" value={selected.backgroundColor??''} onChange={e=>patch({backgroundColor:e.target.value||undefined})}/></label>
     <div className="grid grid-cols-2 gap-1.5">
-      <label className="block">{fa?'عرض باکس (mm)':'Box width (mm)'}<input aria-label={fa?'عرض باکس متن (mm)':'Text box width (mm)'} type="number" dir="ltr" min="5" step="0.5" value={boxWidthMm} onChange={e=>updateBoxSizeMm('w',+e.target.value)} className={input}/></label>
-      <label className="block">{fa?'ارتفاع باکس (mm)':'Box height (mm)'}<input aria-label={fa?'ارتفاع باکس متن (mm)':'Text box height (mm)'} type="number" dir="ltr" min="5" step="0.5" value={boxHeightMm} onChange={e=>updateBoxSizeMm('h',+e.target.value)} className={input}/></label>
+      <label className="block">{fa?`عرض باکس (${unitShort})`:`Box width (${unitCode})`}<NumericInput aria-label={unit==='mm'?(fa?'عرض باکس متن (mm)':'Text box width (mm)'):(fa?`عرض باکس متن (${unitShort})`:`Text box width (${unitCode})`)} min={mmToUnitValue(5,unit)} step={stepVal} decimals={decimals} value={mmToUnitValue(boxWidthMm,unit)} onCommit={v=>updateBoxSizeMm('w',unitValueToMm(v,unit))} className={input}/></label>
+      <label className="block">{fa?`ارتفاع باکس (${unitShort})`:`Box height (${unitCode})`}<NumericInput aria-label={unit==='mm'?(fa?'ارتفاع باکس متن (mm)':'Text box height (mm)'):(fa?`ارتفاع باکس متن (${unitShort})`:`Text box height (${unitCode})`)} min={mmToUnitValue(5,unit)} step={stepVal} decimals={decimals} value={mmToUnitValue(boxHeightMm,unit)} onCommit={v=>updateBoxSizeMm('h',unitValueToMm(v,unit))} className={input}/></label>
+      <label className="block">X ({unitCode})<NumericInput data-text-x aria-label={unit==='mm'?(fa?'موقعیت X باکس متن (mm)':'Text box X (mm)'):(fa?`موقعیت X باکس متن (${unitShort})`:`Text box X (${unitCode})`)} step={stepVal} decimals={decimals} value={mmToUnitValue(boxXMm,unit)} onCommit={v=>updateBoxPosMm('x',unitValueToMm(v,unit))} className={input}/></label>
+      <label className="block">Y ({unitCode})<NumericInput data-text-y aria-label={unit==='mm'?(fa?'موقعیت Y باکس متن (mm)':'Text box Y (mm)'):(fa?`موقعیت Y باکس متن (${unitShort})`:`Text box Y (${unitCode})`)} step={stepVal} decimals={decimals} value={mmToUnitValue(boxYMm,unit)} onCommit={v=>updateBoxPosMm('y',unitValueToMm(v,unit))} className={input}/></label>
     </div>
     <div className="flex flex-wrap gap-1">{(['bold','italic','underline'] as const).map((key,i)=><button type="button" key={key} aria-label={(fa?['درشت','کج','زیرخط']:['Bold','Italic','Underline'])[i]} aria-pressed={selected[key]} onClick={()=>patch({[key]:!selected[key]})} className={`rounded px-2 py-1 cursor-pointer ${selected[key]?'bg-sky-600 text-white':'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}>{['B','I','U'][i]}</button>)}
     {([
@@ -133,7 +147,45 @@ export function TextControlPanel(){
       </div>
     </div>
     <label className="block">{fa?'شفافیت':'Opacity'} {Math.round(selected.opacity*100)}%<input aria-label={fa?'شفافیت':'Opacity'} type="range" min="10" max="100" value={selected.opacity*100} onChange={e=>patch({opacity:+e.target.value/100})} className="w-full"/></label>
-    <label className="block">{fa?'چرخش':'Rotation'} {selected.rotation}°<input aria-label={fa?'چرخش متن':'Text rotation'} type="range" min="0" max="360" value={selected.rotation} onChange={e=>patch({rotation:+e.target.value})} className="w-full"/></label>
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-2">
+        <span>{fa?'چرخش':'Rotation'}</span>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            data-text-rotate-ccw-90
+            title={fa ? 'چرخش ۹۰ درجه پادساعتگرد' : 'Rotate 90° CCW'}
+            aria-label={fa ? 'چرخش ۹۰ درجه پادساعتگرد' : 'Rotate 90° CCW'}
+            onClick={() => patch({ rotation: Math.round((((selected.rotation + 270) % 360 + 360) % 360) * 10) / 10 })}
+            className="inline-flex items-center justify-center rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-text-rotate-90
+            title={fa ? 'چرخش ۹۰ درجه ساعتگرد' : 'Rotate 90° CW'}
+            aria-label={fa ? 'چرخش ۹۰ درجه ساعتگرد' : 'Rotate 90° CW'}
+            onClick={() => patch({ rotation: Math.round(((selected.rotation + 90) % 360) * 10) / 10 })}
+            className="inline-flex items-center justify-center rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            <RotateCw className="h-3 w-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            data-text-rotate-180
+            title={fa ? 'چرخش ۱۸۰ درجه' : 'Rotate 180°'}
+            aria-label={fa ? 'چرخش ۱۸۰ درجه' : 'Rotate 180°'}
+            onClick={() => patch({ rotation: Math.round(((selected.rotation + 180) % 360) * 10) / 10 })}
+            className="inline-flex items-center justify-center rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            <span>{fa ? '۱۸۰°' : '180°'}</span>
+          </button>
+          <NumericInput data-text-rotation-input aria-label={fa?'مقدار عددی چرخش متن':'Text rotation degrees'} min={-360} max={360} step={1} decimals={1} value={selected.rotation} onCommit={v=>patch({rotation:Math.round((((v%360)+360)%360)*10)/10})} className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs tabular-nums text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-white"/>
+        </div>
+      </div>
+      <input aria-label={fa?'چرخش متن':'Text rotation'} type="range" min="0" max="360" value={selected.rotation} onChange={e=>patch({rotation:+e.target.value})} className="w-full"/>
+    </div>
     <label className="block">{fa?'مبنای مختصات':'Attach to'}<select aria-label={fa?'مبنای متن':'Text target'} value={selected.target} onChange={e=>{const target=e.target.value as OverlayTarget;patch(scopePatch(target==='sheet' && (selected.targetScope==='document'||selected.targetScope==='selected-documents')?'current':selected.targetScope,target));}} className={input}><option value="sheet">{fa?'برگه خروجی':'Output sheet'}</option><option value="page">{fa?'صفحه سند':'Document page'}</option></select></label>
     <label className="block">{fa?'دامنه اصلی':'Base scope'}<select aria-label={fa?'دامنه متن':'Text scope'} value={selected.targetScope} onChange={e=>patch(scopePatch(e.target.value as OverlayScope,selected.target))} className={input}>{scopes.map((s,i)=><option key={s} value={s}>{scopeLabels[i]}</option>)}</select></label>
     <TextCoverageControls key={selected.id} text={selected} pages={pages} sheetCount={sheets.length} fa={fa} update={patch}/>

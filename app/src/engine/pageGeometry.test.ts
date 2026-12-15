@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PageItem, PageRotation } from '@shared/models';
-import { centeredAspectCrop, cropToMm, dragCrop, pageCropFractions, resizeRect, rotateInsets } from './pageGeometry';
+import { centeredAspectCrop, cropToMm, dragCrop, marqueeFullCrop, pageCropFractions, resizeRect, rotateInsets } from './pageGeometry';
 import { computeImpositionSheets } from './layoutEngine';
 import { DEFAULT_LAYOUT, useAppStore } from '../store/useAppStore';
 
@@ -21,6 +21,25 @@ describe('graphical page editing', () => {
       expect(rotateInsets(rotateInsets(crop, angle), ((360-angle)%360) as PageRotation)).toEqual(crop);
     }
     expect(dragCrop(zero,0,'w',999,0,100,100).left).toBeCloseTo(.98);
+  });
+  it('starts a crop marquee from any cursor position and direction across rotations', () => {
+    const c0 = marqueeFullCrop(0, 30, 25, 80, 75, 100, 100);
+    expect(c0.left).toBeCloseTo(0.3);
+    expect(c0.top).toBeCloseTo(0.25);
+    expect(c0.right).toBeCloseTo(0.2);
+    expect(c0.bottom).toBeCloseTo(0.25);
+
+    // Dragging bottom-right to top-left produces the identical crop box
+    const cRev = marqueeFullCrop(0, 80, 75, 30, 25, 100, 100);
+    expect(cRev).toEqual(c0);
+
+    // With 90° page rotation, display-space crop round-trips cleanly back through rotateInsets
+    const c90 = marqueeFullCrop(90, 20, 10, 70, 60, 100, 100);
+    const rot90 = rotateInsets(c90, 90);
+    expect(rot90.left).toBeCloseTo(0.2);
+    expect(rot90.top).toBeCloseTo(0.1);
+    expect(rot90.right).toBeCloseTo(0.3);
+    expect(rot90.bottom).toBeCloseTo(0.4);
   });
   it('computes centered source ratios within existing asymmetric crops', () => {
     const original = {...makePage('one'),overrides:{cropBoxMm:{left:10,right:20,top:20,bottom:40}}};

@@ -1,4 +1,5 @@
 import React,{useEffect,useMemo,useState} from 'react';
+import { RotateCcw, RotateCw } from 'lucide-react';
 import type {OverlayScope,OverlayTarget,PageOverlayImage} from '@shared/models';
 import {computeImpositionSheets} from '../engine/layoutEngine';
 import {parseCoverageSelection,formatCoverageSelection} from '../engine/coverageSelection';
@@ -15,6 +16,8 @@ import {
   type AlignDirection,
   type AlignReferenceMode,
 } from '../engine/alignEngine';
+import { formatUnitShort, mmToUnitValue, unitStepValue, unitValueToMm } from '../engine/pageGeometry';
+import { NumericInput } from './NumericInput';
 
 type PanelAlignRef = 'auto' | AlignReferenceMode;
 
@@ -48,11 +51,17 @@ export function ImageControlPanel(){
  const page=pages.find(p=>p.id===activePageId)??sheet?.cells.find(c=>c.page)?.page??pages[0];
  // The box the percentages mean and the area the picture may travel in, from the same helper the drag
  // uses: a field that disagrees with the mouse is what makes an operator think the picture is stuck.
- const frame=overlayPanelFrame(sheet,item);
+ const frame=overlayPanelFrame(sheet,item,page?.id);
  const box={width:frame.boxWidthMm,height:frame.boxHeightMm};
+ const unit=settings.unit;
+ const unitCode=unit==='inch'?'in':unit;
+ const unitShort=formatUnitShort(unit,fa);
+ const stepVal=unitStepValue(unit);
+ const decimals=unit==='inch'?3:2;
  const eraseCount=sanitizeEraseShapes(item.erase??[]).length;
  const pendingHere=pendingOverlayId===item.id;
  const widthMm=item.widthPercent*box.width/100, heightMm=item.heightPercent*box.height/100;
+ const xMm=item.xPercent*box.width/100, yMm=item.yPercent*box.height/100;
  const ratio=heightMm>0?widthMm/heightMm:1;
  const setMm=(key:'width'|'height',value:number)=>{
    if(!(value>0))return;
@@ -128,14 +137,14 @@ export function ImageControlPanel(){
      : 'Placed once on the sheet and printed once — it is not repeated by the matrix.'}</p>}
    <label className="block">{fa?'جایگزینی تصویر':'Replace picture'}<input data-image-source type="file" accept="image/*,.tif,.tiff,.psd,.webp,.heic,.heif,.bmp,.svg" className={input} onChange={e=>void replace(e.target.files?.[0])}/></label>
    <div className="flex gap-1">
-     <label className="flex-1">{fa?'عرض (میلی‌متر)':'Width (mm)'}<input aria-label={fa?'عرض تصویر':'Image width'} type="number" min="1" max="2000" step="0.1" className={input} value={Number(widthMm.toFixed(2))} onChange={e=>setMm('width',Number(e.target.value))}/></label>
-     <label className="flex-1">{fa?'ارتفاع (میلی‌متر)':'Height (mm)'}<input aria-label={fa?'ارتفاع تصویر':'Image height'} type="number" min="1" max="2000" step="0.1" className={input} value={Number(heightMm.toFixed(2))} onChange={e=>setMm('height',Number(e.target.value))}/></label>
+     <label className="flex-1">{fa?`عرض (${unitShort})`:`Width (${unitCode})`}<NumericInput aria-label={fa?'عرض تصویر':'Image width'} min={mmToUnitValue(1,unit)} max={mmToUnitValue(2000,unit)} step={stepVal} decimals={decimals} className={input} value={mmToUnitValue(widthMm,unit)} onCommit={v=>setMm('width',unitValueToMm(v,unit))}/></label>
+     <label className="flex-1">{fa?`ارتفاع (${unitShort})`:`Height (${unitCode})`}<NumericInput aria-label={fa?'ارتفاع تصویر':'Image height'} min={mmToUnitValue(1,unit)} max={mmToUnitValue(2000,unit)} step={stepVal} decimals={decimals} className={input} value={mmToUnitValue(heightMm,unit)} onCommit={v=>setMm('height',unitValueToMm(v,unit))}/></label>
    </div>
    <label className="flex items-center gap-1.5"><input type="checkbox" aria-label={fa?'قفل نسبت ابعاد':'Lock aspect ratio'} checked={!!item.lockAspect} onChange={e=>patch({lockAspect:e.target.checked})}/>
      {fa?'قفل نسبت ابعاد':'Lock aspect ratio'} <span className="text-slate-500 dark:text-slate-400">({fa?'Shift هنگام کشیدن':'Shift while dragging'})</span></label>
    <div className="flex gap-1">
-     <label className="flex-1">{fa?'X (میلی‌متر)':'X (mm)'}<input aria-label={fa?'مختصاف X تصویر':'Image X'} data-image-x type="number" step="0.1" className={input} value={Number((item.xPercent*box.width/100).toFixed(2))} onChange={e=>setPosition('x',Number(e.target.value))}/></label>
-     <label className="flex-1">{fa?'Y (میلی‌متر)':'Y (mm)'}<input aria-label={fa?'مختصاف Y تصویر':'Image Y'} data-image-y type="number" step="0.1" className={input} value={Number((item.yPercent*box.height/100).toFixed(2))} onChange={e=>setPosition('y',Number(e.target.value))}/></label>
+     <label className="flex-1">{`X (${unitShort})`}<NumericInput aria-label={fa?'مختصات X تصویر':'Image X'} data-image-x step={stepVal} decimals={decimals} className={input} value={mmToUnitValue(xMm,unit)} onCommit={v=>setPosition('x',unitValueToMm(v,unit))}/></label>
+     <label className="flex-1">{`Y (${unitShort})`}<NumericInput aria-label={fa?'مختصات Y تصویر':'Image Y'} data-image-y step={stepVal} decimals={decimals} className={input} value={mmToUnitValue(yMm,unit)} onCommit={v=>setPosition('y',unitValueToMm(v,unit))}/></label>
    </div>
    <div className="space-y-1">
      <label className="block">{fa?'مبنای تراز':'Align reference'}
@@ -172,7 +181,45 @@ export function ImageControlPanel(){
      <button type="button" aria-pressed={!!item.flipVertical} onClick={()=>patch({flipVertical:!item.flipVertical})} className={`rounded px-2 py-1 cursor-pointer ${item.flipVertical?'bg-sky-600 text-white':'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}>{fa?'آینه عمودی':'Flip V'}</button>
      {([0,90,180,270] as const).map(deg=><button key={deg} type="button" onClick={()=>patch({rotation:deg})} className={`rounded px-2 py-1 cursor-pointer ${item.rotation===deg?'bg-sky-600 text-white':'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}>{deg}°</button>)}
    </div>
-   <label className="block">{fa?'چرخش':'Rotation'} {item.rotation}°<input aria-label={fa?'چرخش تصویر':'Image rotation'} type="range" min="0" max="360" step="0.1" value={item.rotation} onChange={e=>patch({rotation:+e.target.value})} className="w-full"/></label>
+   <div className="space-y-1">
+     <div className="flex items-center justify-between gap-2">
+       <span>{fa?'چرخش':'Rotation'}</span>
+       <div className="flex items-center gap-1">
+         <button
+           type="button"
+           data-image-rotate-ccw-90
+           title={fa ? 'چرخش ۹۰ درجه پادساعتگرد' : 'Rotate 90° CCW'}
+           aria-label={fa ? 'چرخش ۹۰ درجه پادساعتگرد' : 'Rotate 90° CCW'}
+           onClick={() => patch({ rotation: Math.round((((item.rotation + 270) % 360 + 360) % 360) * 10) / 10 })}
+           className="inline-flex items-center justify-center rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer"
+         >
+           <RotateCcw className="h-3 w-3" aria-hidden="true" />
+         </button>
+         <button
+           type="button"
+           data-image-rotate-90
+           title={fa ? 'چرخش ۹۰ درجه ساعتگرد' : 'Rotate 90° CW'}
+           aria-label={fa ? 'چرخش ۹۰ درجه ساعتگرد' : 'Rotate 90° CW'}
+           onClick={() => patch({ rotation: Math.round(((item.rotation + 90) % 360) * 10) / 10 })}
+           className="inline-flex items-center justify-center rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer"
+         >
+           <RotateCw className="h-3 w-3" aria-hidden="true" />
+         </button>
+         <button
+           type="button"
+           data-image-rotate-180
+           title={fa ? 'چرخش ۱۸۰ درجه' : 'Rotate 180°'}
+           aria-label={fa ? 'چرخش ۱۸۰ درجه' : 'Rotate 180°'}
+           onClick={() => patch({ rotation: Math.round(((item.rotation + 180) % 360) * 10) / 10 })}
+           className="inline-flex items-center justify-center rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer"
+         >
+           <span>{fa ? '۱۸۰°' : '180°'}</span>
+         </button>
+         <NumericInput data-image-rotation-input aria-label={fa?'مقدار عددی چرخش تصویر':'Image rotation degrees'} min={-360} max={360} step={1} decimals={1} value={item.rotation} onCommit={v=>patch({rotation:Math.round((((v%360)+360)%360)*10)/10})} className="w-16 rounded border border-slate-300 bg-white px-1.5 py-0.5 text-xs tabular-nums text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-white"/>
+       </div>
+     </div>
+     <input aria-label={fa?'چرخش تصویر':'Image rotation'} type="range" min="0" max="360" step="0.1" value={item.rotation} onChange={e=>patch({rotation:+e.target.value})} className="w-full"/>
+   </div>
    <label className="block">{fa?'شفافیت':'Opacity'} {Math.round(item.opacity*100)}%<input aria-label={fa?'شفافیت تصویر':'Image opacity'} type="range" min="10" max="100" value={item.opacity*100} onChange={e=>patch({opacity:+e.target.value/100})} className="w-full"/></label>
    <div className="space-y-1 border-t border-slate-200 pt-2 dark:border-slate-700" data-erase-panel>
      <div className="flex items-center justify-between"><strong>{fa?'پاک‌کن':'Eraser'}</strong>

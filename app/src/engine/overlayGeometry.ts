@@ -145,10 +145,18 @@ export interface OverlayPanelFrame {
  */
 export function overlayPanelFrame(
   sheet: ComputedSheetSide | undefined,
-  item: { target: OverlayTarget; targetPageIds: string[] }
+  item: { target: OverlayTarget; targetPageIds: string[] },
+  activePageId?: string | null
 ): OverlayPanelFrame {
   const sheetMm = { width: sheet?.widthMm ?? 210, height: sheet?.heightMm ?? 297 };
-  const cell = item.target === 'page' ? sheet?.cells.find(candidate => candidate.page?.id === item.targetPageIds[0]) : undefined;
+  const targetIds = item.targetPageIds.length ? new Set(item.targetPageIds) : null;
+  const cell =
+    item.target !== 'sheet'
+      ? (targetIds
+          ? sheet?.cells.find((candidate) => candidate.page && targetIds.has(candidate.page.id))
+          : (activePageId ? sheet?.cells.find((candidate) => candidate.page?.id === activePageId) : undefined) ??
+            sheet?.cells.find((candidate) => candidate.page))
+      : undefined;
   const box: BoxMm = cell
     ? { x: cell.contentXMm, y: cell.contentYMm, width: cell.contentWidthMm, height: cell.contentHeightMm }
     : { x: 0, y: 0, width: sheetMm.width, height: sheetMm.height };

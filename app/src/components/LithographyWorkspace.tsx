@@ -1567,8 +1567,25 @@ export const LithographyWorkspace: React.FC = () => {
               </button>
               <button
                 type="button"
+                data-litho-rotate-ccw-90
+                title={isFa ? 'چرخش ۹۰ درجه پادساعتگرد' : 'Rotate 90° CCW'}
+                aria-label={isFa ? 'چرخش ۹۰ درجه پادساعتگرد' : 'Rotate 90° CCW'}
+                onClick={() =>
+                  updateLithoFormPlacement((prev) => ({
+                    ...prev,
+                    rotationDeg: prev.rotationDeg - 90,
+                  }))
+                }
+                className="flex h-6.5 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>{isFa ? '−۹۰°' : '-90°'}</span>
+              </button>
+              <button
+                type="button"
                 data-litho-rotate-90
                 title={isFa ? 'چرخش ۹۰ درجه ساعتگرد' : 'Rotate 90° CW'}
+                aria-label={isFa ? 'چرخش ۹۰ درجه ساعتگرد' : 'Rotate 90° CW'}
                 onClick={() =>
                   updateLithoFormPlacement((prev) => ({
                     ...prev,
@@ -1578,7 +1595,22 @@ export const LithographyWorkspace: React.FC = () => {
                 className="flex h-6.5 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
               >
                 <RotateCw className="h-3 w-3" />
-                <span>۹۰°</span>
+                <span>{isFa ? '+۹۰°' : '+90°'}</span>
+              </button>
+              <button
+                type="button"
+                data-litho-rotate-180
+                title={isFa ? 'چرخش ۱۸۰ درجه' : 'Rotate 180°'}
+                aria-label={isFa ? 'چرخش ۱۸۰ درجه' : 'Rotate 180°'}
+                onClick={() =>
+                  updateLithoFormPlacement((prev) => ({
+                    ...prev,
+                    rotationDeg: prev.rotationDeg + 180,
+                  }))
+                }
+                className="flex h-6.5 items-center gap-1 rounded border border-slate-200 bg-white px-1.5 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                <span>{isFa ? '۱۸۰°' : '180°'}</span>
               </button>
               <button
                 type="button"

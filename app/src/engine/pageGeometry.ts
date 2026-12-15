@@ -1,4 +1,11 @@
-import type { PageItem, PageRotation, PagePerPageOverrides } from '@shared/models';
+import type {
+  ComputedCellPlacement,
+  MeasurementUnit,
+  PageItem,
+  PagePerPageOverrides,
+  PageRotation,
+  PageTransform,
+} from '@shared/models';
 
 export interface Insets { top: number; right: number; bottom: number; left: number }
 export const ZERO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -105,6 +112,40 @@ export function panFullCrop(
   return normalizeInsets(rotateInsets(c, ((360 - rotation) % 360) as PageRotation));
 }
 
+/** Define a crop rectangle directly from arbitrary pointer start and end points inside a full uncropped display box. */
+export function marqueeFullCrop(
+  rotation: PageRotation,
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  fullDisplayWidth: number,
+  fullDisplayHeight: number
+): Insets {
+  const w = Math.max(1, fullDisplayWidth);
+  const h = Math.max(1, fullDisplayHeight);
+  const sx = Math.max(0, Math.min(w, startX));
+  const sy = Math.max(0, Math.min(h, startY));
+  const ex = Math.max(0, Math.min(w, endX));
+  const ey = Math.max(0, Math.min(h, endY));
+
+  let left = Math.min(sx, ex) / w;
+  let right = 1 - Math.max(sx, ex) / w;
+  let top = Math.min(sy, ey) / h;
+  let bottom = 1 - Math.max(sy, ey) / h;
+
+  if (left + right > 0.98) {
+    if (ex >= sx) right = Math.max(0, 0.98 - left);
+    else left = Math.max(0, 0.98 - right);
+  }
+  if (top + bottom > 0.98) {
+    if (ey >= sy) bottom = Math.max(0, 0.98 - top);
+    else top = Math.max(0, 0.98 - bottom);
+  }
+
+  return normalizeInsets(rotateInsets({ top, right, bottom, left }, ((360 - rotation) % 360) as PageRotation));
+}
+
 /** Largest centered rectangle of the requested source-width/source-height ratio inside the existing crop.
  * Returns null when it cannot be represented with the engine's 2% minimum remaining size. */
 export function centeredAspectCrop(page: PageItem, ratio: number, cropBoxOverride?: PagePerPageOverrides['cropBoxMm']): Insets | null {
@@ -142,4 +183,101 @@ export function rotatedBounds(rect: Rect, angle: number): Rect {
   const r=normalizeAngle(angle)*Math.PI/180, c=Math.abs(Math.cos(r)), s=Math.abs(Math.sin(r));
   const width=rect.width*c+rect.height*s, height=rect.width*s+rect.height*c;
   return {x:rect.x+(rect.width-width)/2,y:rect.y+(rect.height-height)/2,width,height};
+}
+
+export function unitFactorFromMm(unit: MeasurementUnit): number {
+  if (unit === 'cm') return 0.1;
+  if (unit === 'inch') return 1 / 25.4;
+  return 1;
+}
+
+export function mmToUnitValue(mm: number, unit: MeasurementUnit): number {
+  return mm * unitFactorFromMm(unit);
+}
+
+export function unitValueToMm(value: number, unit: MeasurementUnit): number {
+  const factor = unitFactorFromMm(unit);
+  return factor > 0 ? value / factor : value;
+}
+
+export function unitStepValue(unit: MeasurementUnit): number {
+  if (unit === 'inch') return 0.05;
+  if (unit === 'cm') return 0.1;
+  return 0.5;
+}
+
+export function formatUnitShort(unit: MeasurementUnit, isFa: boolean): string {
+  if (unit === 'cm') return isFa ? 'س‌م' : 'cm';
+  if (unit === 'inch') return isFa ? 'اینچ' : 'in';
+  return isFa ? 'م‌م' : 'mm';
+}
+
+/**
+ * Computes an exact `PageTransform` so a cell's rendered content box lands at the requested
+ * sheet position (`xMm`, `yMm`), size (`widthMm`, `heightMm`), and `rotationDeg`, keeping
+ * the top-left corner anchored whenever only width or height is changed.
+ */
+export function computeCellTransformForBox(
+  cell: Pick<
+    ComputedCellPlacement,
+    'contentXMm' | 'contentYMm' | 'contentWidthMm' | 'contentHeightMm' | 'cellWidthMm' | 'cellHeightMm' | 'transform'
+  >,
+  next: Partial<{ xMm: number; yMm: number; widthMm: number; heightMm: number; rotationDeg: number }>,
+  options?: { lockAspect?: boolean; changedAxis?: 'width' | 'height' }
+): PageTransform {
+  const baseTransform: PageTransform = cell.transform ?? IDENTITY_TRANSFORM;
+  const curScaleX = Math.max(0.05, Math.min(10, baseTransform.scaleX || 1));
+  const curScaleY = Math.max(0.05, Math.min(10, baseTransform.scaleY || 1));
+  const curW = Math.max(0.1, cell.contentWidthMm);
+  const curH = Math.max(0.1, cell.contentHeightMm);
+  const baseW = Math.max(0.1, curW / curScaleX);
+  const baseH = Math.max(0.1, curH / curScaleY);
+  const ratio = curW / curH;
+
+  let nextW = curW;
+  let nextH = curH;
+  const clampScaleDim = (val: number, baseDim: number) =>
+    Math.max(Math.max(0.1, baseDim * 0.05), Math.min(baseDim * 10, val));
+
+  if (options?.lockAspect && (options.changedAxis === 'width' || options.changedAxis === 'height')) {
+    if (options.changedAxis === 'width' && next.widthMm !== undefined && Number.isFinite(next.widthMm)) {
+      const minW = Math.max(0.1, baseW * 0.05, baseH * 0.05 * ratio);
+      const maxW = Math.max(minW, Math.min(baseW * 10, baseH * 10 * ratio));
+      nextW = Math.max(minW, Math.min(maxW, next.widthMm));
+      nextH = nextW / ratio;
+    } else if (options.changedAxis === 'height' && next.heightMm !== undefined && Number.isFinite(next.heightMm)) {
+      const minH = Math.max(0.1, baseH * 0.05, (baseW * 0.05) / ratio);
+      const maxH = Math.max(minH, Math.min(baseH * 10, (baseW * 10) / ratio));
+      nextH = Math.max(minH, Math.min(maxH, next.heightMm));
+      nextW = nextH * ratio;
+    }
+  } else {
+    if (next.widthMm !== undefined && Number.isFinite(next.widthMm)) {
+      nextW = clampScaleDim(next.widthMm, baseW);
+    }
+    if (next.heightMm !== undefined && Number.isFinite(next.heightMm)) {
+      nextH = clampScaleDim(next.heightMm, baseH);
+    }
+  }
+
+  const nextX = next.xMm !== undefined && Number.isFinite(next.xMm) ? next.xMm : cell.contentXMm;
+  const nextY = next.yMm !== undefined && Number.isFinite(next.yMm) ? next.yMm : cell.contentYMm;
+
+  const cellW = Math.max(0.01, cell.cellWidthMm);
+  const cellH = Math.max(0.01, cell.cellHeightMm);
+  const deltaX = nextX - cell.contentXMm;
+  const deltaY = nextY - cell.contentYMm;
+  const deltaW = nextW - curW;
+  const deltaH = nextH - curH;
+
+  return {
+    x: Math.round((baseTransform.x + (deltaX + deltaW / 2) / cellW) * 100000) / 100000,
+    y: Math.round((baseTransform.y + (deltaY + deltaH / 2) / cellH) * 100000) / 100000,
+    scaleX: Math.round(Math.max(0.05, Math.min(10, nextW / baseW)) * 100000) / 100000,
+    scaleY: Math.round(Math.max(0.05, Math.min(10, nextH / baseH)) * 100000) / 100000,
+    rotationDeg:
+      next.rotationDeg !== undefined && Number.isFinite(next.rotationDeg)
+        ? Math.round(normalizeAngle(next.rotationDeg) * 10) / 10
+        : baseTransform.rotationDeg,
+  };
 }
