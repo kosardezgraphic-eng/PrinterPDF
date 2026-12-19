@@ -1,5 +1,5 @@
 import type { PageOverlay, PageOverlayNumbering } from '@shared/models';
-import { MM_PER_PT, applyShapeCommands, sanitizeShapeColor, shapeColorComponents, shapeCommands, shapeDashPattern, shapeHasFill } from './shapes';
+import { MM_PER_PT, applyShapeCommands, sanitizeShapeColor, shapeColorComponents, shapeCommands, shapeDashPattern, shapeHasFill, shapeIsStrokedOnly } from './shapes';
 
 export interface OverlayContext { pageIndex: number; total: number; pageId?: string; documentId?: string; sheetIndex: number; sheetPageIds: string[] }
 export interface OverlayRect { x: number; y: number; width: number; height: number; pixelsPerPoint: number }
@@ -84,8 +84,8 @@ export function formatOverlayNumber(settings: PageOverlayNumbering, index: numbe
 
 /** Canvas output uses the same renderer in preview and exported PDF. */
 export function renderOverlaysOnCanvas(ctx:CanvasRenderingContext2D, overlays:PageOverlay[], rect:OverlayRect, context:OverlayContext): void {
-  for (const item of [...overlays.filter(o=>o.kind==='shape'), ...overlays.filter(o=>o.kind==='text'), ...overlays.filter(o=>o.kind==='numbering')]) {
-    if (!matchesOverlayScope(item,context) || (item.kind==='numbering' && !item.enabled)) continue;
+  for (const item of overlays) {
+    if (item.kind === 'image' || !matchesOverlayScope(item,context) || (item.kind==='numbering' && !item.enabled)) continue;
     const x=rect.x+rect.width*item.xPercent/100,y=rect.y+rect.height*item.yPercent/100,w=rect.width*item.widthPercent/100,h=rect.height*item.heightPercent/100;
     if (w<=0||h<=0) continue;
     ctx.save();
@@ -105,7 +105,8 @@ export function renderOverlaysOnCanvas(ctx:CanvasRenderingContext2D, overlays:Pa
       applyShapeCommands(ctx, commands);
       ctx.lineWidth = lineWidth;
       ctx.setLineDash(shapeDashPattern(item.strokeStyle, lineWidth) ?? []);
-      ctx.lineCap = item.lineCap === 'round' ? 'round' : item.lineCap === 'square' ? 'square' : 'butt';
+      const effectiveCap = item.lineCap ?? (shapeIsStrokedOnly(item.type) ? 'round' : 'butt');
+      ctx.lineCap = effectiveCap === 'round' ? 'round' : effectiveCap === 'square' ? 'square' : 'butt';
       ctx.lineJoin = 'round';
       if (shapeHasFill(item)) { ctx.fillStyle = sanitizeShapeColor(item.fillColor, 'transparent'); ctx.fill(); }
       if (lineWidth > 0 && shapeColorComponents(item.strokeColor)) {

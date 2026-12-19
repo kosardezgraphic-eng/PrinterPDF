@@ -11,6 +11,7 @@ import {overlayPanelFrame} from '../engine/overlayGeometry';
 import {formatUnitShort,mmToUnitValue,unitStepValue,unitValueToMm} from '../engine/pageGeometry';
 import {useAppStore} from '../store/useAppStore';
 import {NumericInput} from './NumericInput';
+import {OverlayScopeControl,getOverlaySelectedTargets} from './OverlayScopeControl';
 
 const input='w-full rounded border border-slate-300 bg-white p-1 text-xs text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-white';
 export function NumberingControlPanel(){
@@ -50,11 +51,24 @@ export function NumberingControlPanel(){
  let previewText:string|null=null,formulaError:string|undefined;
  try{previewText=resolveNumberingTemplate(item,previewIndex,previewTotal).text;}catch(error){formulaError=(error as Error).message;}
  const setScope=(scope:OverlayScope,target:OverlayTarget=item.target)=>{
-   const sheet=Math.min(activeSheetIndex+1,Math.max(1,sheets.length));
-   const pageIds=scope==='current'?(page?[page.id]:[]):scope==='selected'?pages.filter(p=>p.selectedForPrint).map(p=>p.id):[];
-   const sheetIds=scope==='selected'?sheets.filter(s=>s.cells.some(c=>c.page?.selectedForPrint)).map(s=>s.sideIndex):[];
-   patch({target,targetScope:scope,targetPageIds:pageIds,targetSheetIndex:sheet,targetSheetIndices:target==='sheet'?sheetIds:undefined});
-   setRange(scope==='selected'?formatCoverageSelection(target==='sheet'?sheetIds:pages.flatMap((p,i)=>pageIds.includes(p.id)?[i+1]:[])):'');setRangeError(false);
+   const resolved=getOverlaySelectedTargets(scope,target,pages,sheets,page,previewSheet);
+   patch({
+     target,
+     targetScope:scope,
+     targetPageIds:resolved.targetPageIds,
+     targetSheetIndex:resolved.targetSheetIndex,
+     ...(target==='sheet'?{targetSheetIndices:resolved.targetSheetIndices}:{targetSheetIndices:undefined}),
+   });
+   setRange(
+     scope==='selected'
+       ? formatCoverageSelection(
+           target==='sheet'
+             ? (resolved.targetSheetIndices??[])
+             : pages.flatMap((p,i)=>resolved.targetPageIds.includes(p.id)?[i+1]:[])
+         )
+       : ''
+   );
+   setRangeError(false);
  };
  const applyRange=()=>{try{const numbers=parseCoverageSelection(range,item.target==='sheet'?sheets.length:pages.length);
    patch(item.target==='sheet'?{targetScope:'selected',targetSheetIndices:numbers}:{targetScope:'selected',targetPageIds:numbers.map(n=>pages[n-1].id)});setRangeError(false);
@@ -179,6 +193,15 @@ export function NumberingControlPanel(){
      </div>
      <input aria-label={fa?'چرخش شماره':'Number rotation'} type="range" min="0" max="360" value={item.rotation} onChange={e=>patch({rotation:+e.target.value})} className="w-full"/>
    </div>
+   <OverlayScopeControl
+     item={item}
+     pages={pages}
+     sheets={sheets}
+     activePage={page}
+     activeSheet={previewSheet}
+     fa={fa}
+     onQuickScope={s=>setScope(s,item.target)}
+   />
    <label className="block">{fa?'مبنا':'Attach to'}<select aria-label={fa?'مبنای شماره':'Number target'} className={input} value={item.target} onChange={e=>setScope(item.targetScope,e.target.value as OverlayTarget)}><option value="page">{fa?'داخل محتوای صفحه':'Inside document page'}</option><option value="cell">{fa?'هر سلول / خانه چاپی':'Each imposed cell'}</option><option value="sheet">{fa?'کل برگه خروجی':'Whole output sheet'}</option></select></label>
    <label className="block">{fa?'مبنای شمارش':'Counting basis'}<select data-numbering-basis aria-label={fa?'مبنای شمارش':'Numbering basis'} className={input} value={item.sequenceBasis??'page'}
      onChange={e=>patch({sequenceBasis:e.target.value as NonNullable<PageOverlayNumbering['sequenceBasis']>})}>

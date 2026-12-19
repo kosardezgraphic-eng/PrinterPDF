@@ -92,6 +92,9 @@ const api: PrintStudioElectronAPI = {
     };
   },
 
+  consumePendingVirtualPrinterJobs: () =>
+    ipcRenderer.invoke(IPC_CHANNELS.VIRTUAL_PRINTER_CONSUME_PENDING_JOBS),
+
   saveAutoSaveSession: (project: PspProjectFile) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROJECT_WRITE_AUTOSAVE, project),
 

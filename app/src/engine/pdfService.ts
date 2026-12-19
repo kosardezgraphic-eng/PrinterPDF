@@ -37,10 +37,9 @@ import type {
   SourceDocument,
   WatermarkSettings,
 } from '@shared/models';
-import { textPlacements } from './textOverlays';
 import { drawVectorTextOverlay, drawVectorTextString } from './vectorPdfText';
-import { imagePlacements, imageDrawRect, shapePlacements } from './overlayPlacements';
-import { MM_PER_PT, shapeColorComponents, shapeCommands, shapeDashPattern, shapeHasFill, shapeSvgPath } from './shapes';
+import { imageDrawRect, overlayPlacements, type SheetScopeOverride } from './overlayPlacements';
+import { MM_PER_PT, shapeColorComponents, shapeCommands, shapeDashPattern, shapeHasFill, shapeIsStrokedOnly, shapeSvgPath } from './shapes';
 import { rasterizeOverlayImage } from './imageImport';
 import { eraseSignature } from './imageErase';
 import { inspectJpeg, inspectPng, planPictureEmbedding } from './imageFormat';
@@ -960,6 +959,8 @@ export type ExportImposedPdfParams = {
   exportOptions?: PdfExportOptions;
   /** When true, any Landscape sheet (width > height) is rotated 90° CCW onto Portrait dimensions. */
   forcePortraitSheetOrientation?: boolean;
+  /** Optional per-sheet original workspace context so filtered/single-page exports keep sheet-targeted overlays intact. */
+  sheetContextOverrides?: SheetScopeOverride[];
   onProgress?: (percent: number) => void;
   onMeta?: (meta: { sheetCount: number }) => void;
 };
@@ -995,6 +996,7 @@ async function exportImposedPdfCore(
     userName,
     exportOptions,
     forcePortraitSheetOrientation = false,
+    sheetContextOverrides,
     onProgress,
     onMeta,
   } = params;
@@ -1042,9 +1044,7 @@ async function exportImposedPdfCore(
       : layout.duplexMode;
   const sheets = stripTrailingEmptyDuplexSides(rawSheets, effectiveDuplex, (side, originalTotal) =>
     overlays.length > 0 &&
-    (shapePlacements(side, originalTotal, allPages, overlays, pageIndices).length > 0 ||
-      textPlacements(side, originalTotal, allPages, overlays, pageIndices).length > 0 ||
-      imagePlacements(side, originalTotal, allPages, overlays, pageIndices).length > 0)
+    overlayPlacements(side, originalTotal, allPages, overlays, pageIndices).length > 0
   );
   onMeta?.({ sheetCount: sheets.length });
 
@@ -1166,10 +1166,6 @@ async function exportImposedPdfCore(
   const embeddedSourcePdfPages = new Map<string, Awaited<ReturnType<typeof outPdf.embedPages>>[number]>();
   const loadedPdfJsTasks = new Map<string, ReturnType<PdfJsModule['getDocument']>>();
   const loadedPdfJsDocs = new Map<string, Promise<PdfJsDocumentProxy>>();
-
-  const shapeOverlays = overlays.filter((o) => o.kind === 'shape');
-  const imageOverlays = overlays.filter((o) => o.kind === 'image');
-  const textOverlays = overlays.filter((o) => o.kind === 'text' || (o.kind === 'numbering' && o.enabled));
 
   const watermarkActive = watermark.enabled && watermark.text.trim().length > 0;
   const watermarkHasMacros = watermarkActive && watermark.text.includes('{');
@@ -1840,180 +1836,163 @@ async function exportImposedPdfCore(
       });
     }
 
-    // Shapes go on the page as vector paths, not as a raster of the box: a 0.2 pt hairline printed from
-    // a bitmap would arrive as a grey smear, and this is the same outline the preview paints from the
-    // same command list. Filled first, so text and pictures keep their traditional position above them.
-    if (shapeOverlays.length > 0) {
-      for (const placement of shapePlacements(sheetSide, totalSides, allPages, shapeOverlays, pageIndices)) {
-        const item = placement.shape;
+    // Render shapes, vector text/numbering, and images in exact overlay-array z-order so stacking
+    // in exported PDFs and rendered images matches the interactive preview 1:1.
+    if (overlays.length > 0) {
+      const sheetOverride = sheetContextOverrides?.[sIdx];
+      for (const placement of overlayPlacements(sheetSide, totalSides, allPages, overlays, pageIndices, sheetOverride)) {
         if (!Number.isFinite(placement.width) || !Number.isFinite(placement.height) || placement.width <= 0 || placement.height <= 0) continue;
-        // The path is in millimetres around the centre of the box, and drawSvgPath multiplies it by `scale`
-        // while flipping y — so the line width and the dash have to be in millimetres too.
-        const lineWidthMm = item.strokeWidth * MM_PER_PT;
-        const fill = shapeHasFill(item) ? shapeColorComponents(item.fillColor) : null;
-        const stroke = item.strokeWidth > 0 ? shapeColorComponents(item.strokeColor) : null;
-        if (!fill && !stroke) continue; // nothing to draw, so nothing to clip either
-        const dash = shapeDashPattern(item.strokeStyle, lineWidthMm);
-        const pathCacheKey = `${item.type}|${item.lineOrientation ?? ''}|${item.arrowStyle ?? ''}|${item.sides ?? ''}|${item.innerRadiusPercent ?? ''}|${item.borderRadius}|${Math.round(placement.width * 1000)}|${Math.round(placement.height * 1000)}`;
-        let svgPath = shapeSvgPathCache.get(pathCacheKey);
-        if (!svgPath) {
-          svgPath = shapeSvgPath(shapeCommands(item, placement.width, placement.height));
-          shapeSvgPathCache.set(pathCacheKey, svgPath);
-        }
-        outPage.pushOperators(pushGraphicsState());
-        if (placement.clip) {
-          const r = placement.clip;
-          outPage.pushOperators(rectangle(r.x * MM_TO_PT, sheetHeightPt - (r.y + r.height) * MM_TO_PT, r.width * MM_TO_PT, r.height * MM_TO_PT), clip(), endPath());
-        }
-        const parentAngle = (-placement.parentRotation * Math.PI) / 180,
-          pcx = (placement.parentX + placement.parentWidth / 2) * MM_TO_PT,
-          pcy = sheetHeightPt - (placement.parentY + placement.parentHeight / 2) * MM_TO_PT;
-        if (parentAngle) {
-          const c = Math.cos(parentAngle),
-            s = Math.sin(parentAngle);
-          outPage.pushOperators(concatTransformationMatrix(c, s, -s, c, pcx - c * pcx + s * pcy, pcy - s * pcx - c * pcy));
-        }
-        outPage.drawSvgPath(svgPath, {
-          x: (placement.x + placement.width / 2) * MM_TO_PT,
-          y: sheetHeightPt - (placement.y + placement.height / 2) * MM_TO_PT,
-          scale: MM_TO_PT,
-          rotate: degrees(-item.rotation),
-          ...(fill ? { color: rgb(fill[0], fill[1], fill[2]) } : {}),
-          ...(stroke ? { borderColor: rgb(stroke[0], stroke[1], stroke[2]) } : {}),
-          ...(lineWidthMm > 0 ? { borderWidth: lineWidthMm } : {}),
-          ...(dash ? { borderDashArray: dash.map((length) => Math.max(0.01, length)) } : {}),
-          ...(item.lineCap === 'round'
-            ? { borderLineCap: LineCapStyle.Round }
-            : item.lineCap === 'square'
-              ? { borderLineCap: LineCapStyle.Projecting }
-              : {}),
-          opacity: clampOpacity(item.opacity),
-        });
-        outPage.pushOperators(popGraphicsState());
-      }
-    }
 
-    if (textOverlays.length > 0) {
-      for (const placement of textPlacements(sheetSide, totalSides, allPages, textOverlays, pageIndices)) {
-        if (!Number.isFinite(placement.width) || !Number.isFinite(placement.height) || placement.width <= 0 || placement.height <= 0) continue;
-        if (placement.formulaError) {
-          throw new Error(`Invalid ${placement.text.kind === 'numbering' ? 'numbering formula or format' : 'text formula'} in overlay ${placement.text.id}`);
-        }
-        await drawVectorTextOverlay(outPdf, outPage, {
-          renderText: placement.renderText,
-          xPt: placement.x * MM_TO_PT,
-          yPt: sheetHeightPt - (placement.y + placement.height) * MM_TO_PT,
-          widthPt: placement.width * MM_TO_PT,
-          heightPt: placement.height * MM_TO_PT,
-          parentXPt: placement.parentX * MM_TO_PT,
-          parentYPt: sheetHeightPt - (placement.parentY + placement.parentHeight) * MM_TO_PT,
-          parentWidthPt: placement.parentWidth * MM_TO_PT,
-          parentHeightPt: placement.parentHeight * MM_TO_PT,
-          parentRotationDeg: placement.parentRotation,
-          clipPt: placement.clip
-            ? {
-                x: placement.clip.x * MM_TO_PT,
-                y: sheetHeightPt - (placement.clip.y + placement.clip.height) * MM_TO_PT,
-                width: placement.clip.width * MM_TO_PT,
-                height: placement.clip.height * MM_TO_PT,
-              }
-            : undefined,
-        });
-      }
-    }
-
-    if (imageOverlays.length > 0) {
-      for (const placement of imagePlacements(sheetSide, totalSides, allPages, imageOverlays, pageIndices)) {
-        const item = placement.image;
-        if (!Number.isFinite(placement.width) || !Number.isFinite(placement.height) || placement.width <= 0 || placement.height <= 0) continue;
-        if (!item.src) throw new Error(`Image overlay ${item.id} lost its picture data`);
-        const w = placement.width * MM_TO_PT,
-          h = placement.height * MM_TO_PT;
-        const rect = imageDrawRect(item, w, h);
-        // The file's own bytes decide the route, never the declared MIME type: a JPEG saved as
-        // data:image/png would otherwise be handed to the PNG decoder. Mirroring cannot be expressed
-        // with a plain rectangle either, so those go through the same Canvas the preview composites on.
-        let plan = picturePlanCache.get(item.src);
-        if (!plan) {
-          plan = planPictureEmbedding(item.src);
-          picturePlanCache.set(item.src, plan);
-        }
-        // The file's own bytes decide the route, and so do the two flags that only exist inside the model: a
-        // mirrored, inverted or eroded picture cannot be a raw embed any more, because the page has to show
-        // something other than what the file contains. The overlay itself is untouched either way.
-        const erase = eraseSignature(item.erase);
-        const colorManagedInBrowser = typeof document !== 'undefined' && (plan.hasColorProfile || plan.cmyk);
-        const needsRaster = plan.route === 'raster' || colorManagedInBrowser || !!item.flipHorizontal || !!item.flipVertical || !!item.invert || erase.length > 0;
-        // Raw embeds depend on the bytes alone, so the same picture at two sizes is stored once.
-        const key = needsRaster ? JSON.stringify([item.src, item.fit, item.flipHorizontal, item.flipVertical, !!item.invert, colorManagedInBrowser, erase, Math.round(w * 10), Math.round(h * 10)]) : item.src;
-        let image = pictureImages.get(key);
-        if (!image) {
-          if (needsRaster) {
-            if (typeof document === 'undefined') throw new Error('Exporting a flipped or unsupported picture needs a Canvas 2D renderer');
-            const scale = Math.min(targetRasterDpi / 72, maxRasterSidePx / w, maxRasterSidePx / h);
-            const png = await rasterizeOverlayImage(item.src, w * scale, h * scale, {
-              fit: item.fit,
-              naturalWidth: item.naturalWidth,
-              naturalHeight: item.naturalHeight,
-              flipHorizontal: item.flipHorizontal,
-              flipVertical: item.flipVertical,
-              drawRect: {
-                x: rect.x * scale,
-                y: rect.y * scale,
-                width: Math.max(1, rect.width * scale),
-                height: Math.max(1, rect.height * scale),
-              },
-              invert: item.invert,
-              erase: item.erase,
-              // `rect` is the fit rectangle in points; the eraser's percentages and its millimetre brush are
-              // measured on exactly that rectangle, which is the piece of the box the picture actually paints.
-              eraseWidthMm: rect.width / MM_TO_PT,
-              eraseHeightMm: rect.height / MM_TO_PT,
-            });
-            image = await outPdf.embedPng(png);
-          } else {
-            image = plan.route === 'jpeg' ? await outPdf.embedJpg(item.src) : await outPdf.embedPng(item.src);
-            // pdf-lib complements every CMYK stream it stores, which turns a plain CMYK file into a
-            // colour negative; the image dictionary is shared, so one patch covers all placements.
-            if (plan.patchDecode) await applyCmykDecode(outPdf, image);
+        if ('shape' in placement) {
+          const item = placement.shape;
+          // The path is in millimetres around the centre of the box, and drawSvgPath multiplies it by `scale`
+          // while flipping y — so the line width and the dash have to be in millimetres too.
+          const lineWidthMm = item.strokeWidth * MM_PER_PT;
+          const fill = shapeHasFill(item) ? shapeColorComponents(item.fillColor) : null;
+          const stroke = item.strokeWidth > 0 ? shapeColorComponents(item.strokeColor) : null;
+          if (!fill && !stroke) continue; // nothing to draw, so nothing to clip either
+          const dash = shapeDashPattern(item.strokeStyle, lineWidthMm);
+          const effectiveCap = item.lineCap ?? (shapeIsStrokedOnly(item.type) ? 'round' : 'butt');
+          const pathCacheKey = `${item.type}|${item.lineOrientation ?? ''}|${item.arrowStyle ?? ''}|${item.sides ?? ''}|${item.innerRadiusPercent ?? ''}|${item.borderRadius}|${Math.round(placement.width * 1000)}|${Math.round(placement.height * 1000)}`;
+          let svgPath = shapeSvgPathCache.get(pathCacheKey);
+          if (!svgPath) {
+            svgPath = shapeSvgPath(shapeCommands(item, placement.width, placement.height));
+            shapeSvgPathCache.set(pathCacheKey, svgPath);
           }
-          pictureImages.set(key, image);
+          const shapeOpacity = clampOpacity(item.opacity);
+          outPage.pushOperators(pushGraphicsState());
+          if (placement.clip) {
+            const r = placement.clip;
+            outPage.pushOperators(rectangle(r.x * MM_TO_PT, sheetHeightPt - (r.y + r.height) * MM_TO_PT, r.width * MM_TO_PT, r.height * MM_TO_PT), clip(), endPath());
+          }
+          const parentAngle = (-placement.parentRotation * Math.PI) / 180,
+            pcx = (placement.parentX + placement.parentWidth / 2) * MM_TO_PT,
+            pcy = sheetHeightPt - (placement.parentY + placement.parentHeight / 2) * MM_TO_PT;
+          if (parentAngle) {
+            const c = Math.cos(parentAngle),
+              s = Math.sin(parentAngle);
+            outPage.pushOperators(concatTransformationMatrix(c, s, -s, c, pcx - c * pcx + s * pcy, pcy - s * pcx - c * pcy));
+          }
+          outPage.drawSvgPath(svgPath, {
+            x: (placement.x + placement.width / 2) * MM_TO_PT,
+            y: sheetHeightPt - (placement.y + placement.height / 2) * MM_TO_PT,
+            scale: MM_TO_PT,
+            rotate: degrees(-item.rotation),
+            ...(fill ? { color: rgb(fill[0], fill[1], fill[2]) } : {}),
+            ...(stroke ? { borderColor: rgb(stroke[0], stroke[1], stroke[2]), borderOpacity: shapeOpacity } : {}),
+            ...(lineWidthMm > 0 ? { borderWidth: lineWidthMm } : {}),
+            ...(dash ? { borderDashArray: dash.map((length) => Math.max(0.01, length)) } : {}),
+            ...(effectiveCap === 'round'
+              ? { borderLineCap: LineCapStyle.Round }
+              : effectiveCap === 'square'
+                ? { borderLineCap: LineCapStyle.Projecting }
+                : {}),
+            opacity: shapeOpacity,
+          });
+          outPage.pushOperators(popGraphicsState());
+        } else if ('renderText' in placement) {
+          if (placement.formulaError) {
+            throw new Error(`Invalid ${placement.text.kind === 'numbering' ? 'numbering formula or format' : 'text formula'} in overlay ${placement.text.id}`);
+          }
+          await drawVectorTextOverlay(outPdf, outPage, {
+            renderText: placement.renderText,
+            xPt: placement.x * MM_TO_PT,
+            yPt: sheetHeightPt - (placement.y + placement.height) * MM_TO_PT,
+            widthPt: placement.width * MM_TO_PT,
+            heightPt: placement.height * MM_TO_PT,
+            parentXPt: placement.parentX * MM_TO_PT,
+            parentYPt: sheetHeightPt - (placement.parentY + placement.parentHeight) * MM_TO_PT,
+            parentWidthPt: placement.parentWidth * MM_TO_PT,
+            parentHeightPt: placement.parentHeight * MM_TO_PT,
+            parentRotationDeg: placement.parentRotation,
+            clipPt: placement.clip
+              ? {
+                  x: placement.clip.x * MM_TO_PT,
+                  y: sheetHeightPt - (placement.clip.y + placement.clip.height) * MM_TO_PT,
+                  width: placement.clip.width * MM_TO_PT,
+                  height: placement.clip.height * MM_TO_PT,
+                }
+              : undefined,
+          });
+        } else {
+          const item = placement.image;
+          if (!item.src) throw new Error(`Image overlay ${item.id} lost its picture data`);
+          const w = placement.width * MM_TO_PT,
+            h = placement.height * MM_TO_PT;
+          const rect = imageDrawRect(item, w, h);
+          let plan = picturePlanCache.get(item.src);
+          if (!plan) {
+            plan = planPictureEmbedding(item.src);
+            picturePlanCache.set(item.src, plan);
+          }
+          const erase = eraseSignature(item.erase);
+          const colorManagedInBrowser = typeof document !== 'undefined' && (plan.hasColorProfile || plan.cmyk);
+          const needsRaster = plan.route === 'raster' || colorManagedInBrowser || !!item.flipHorizontal || !!item.flipVertical || !!item.invert || erase.length > 0;
+          const key = needsRaster ? JSON.stringify([item.src, item.fit, item.flipHorizontal, item.flipVertical, !!item.invert, colorManagedInBrowser, erase, Math.round(w * 10), Math.round(h * 10)]) : item.src;
+          let image = pictureImages.get(key);
+          if (!image) {
+            if (needsRaster) {
+              if (typeof document === 'undefined') throw new Error('Exporting a flipped or unsupported picture needs a Canvas 2D renderer');
+              const scale = Math.min(targetRasterDpi / 72, maxRasterSidePx / w, maxRasterSidePx / h);
+              const png = await rasterizeOverlayImage(item.src, w * scale, h * scale, {
+                fit: item.fit,
+                naturalWidth: item.naturalWidth,
+                naturalHeight: item.naturalHeight,
+                flipHorizontal: item.flipHorizontal,
+                flipVertical: item.flipVertical,
+                drawRect: {
+                  x: rect.x * scale,
+                  y: rect.y * scale,
+                  width: Math.max(1, rect.width * scale),
+                  height: Math.max(1, rect.height * scale),
+                },
+                invert: item.invert,
+                erase: item.erase,
+                eraseWidthMm: rect.width / MM_TO_PT,
+                eraseHeightMm: rect.height / MM_TO_PT,
+              });
+              image = await outPdf.embedPng(png);
+            } else {
+              image = plan.route === 'jpeg' ? await outPdf.embedJpg(item.src) : await outPdf.embedPng(item.src);
+              if (plan.patchDecode) await applyCmykDecode(outPdf, image);
+            }
+            pictureImages.set(key, image);
+          }
+          outPage.pushOperators(pushGraphicsState());
+          if (placement.clip) {
+            const r = placement.clip;
+            outPage.pushOperators(rectangle(r.x * MM_TO_PT, sheetHeightPt - (r.y + r.height) * MM_TO_PT, r.width * MM_TO_PT, r.height * MM_TO_PT), clip(), endPath());
+          }
+          const parentAngle = (-placement.parentRotation * Math.PI) / 180,
+            pcx = (placement.parentX + placement.parentWidth / 2) * MM_TO_PT,
+            pcy = sheetHeightPt - (placement.parentY + placement.parentHeight / 2) * MM_TO_PT;
+          if (parentAngle) {
+            const c = Math.cos(parentAngle),
+              s = Math.sin(parentAngle);
+            outPage.pushOperators(concatTransformationMatrix(c, s, -s, c, pcx - c * pcx + s * pcy, pcy - s * pcx - c * pcy));
+          }
+          const offsetX = needsRaster ? 0 : rect.x + rect.width / 2 - w / 2,
+            offsetY = needsRaster ? 0 : rect.y + rect.height / 2 - h / 2;
+          const tilt = (item.rotation * Math.PI) / 180,
+            tc = Math.cos(tilt),
+            ts = Math.sin(tilt);
+          const cx = (placement.x + placement.width / 2) * MM_TO_PT + offsetX * tc - offsetY * ts;
+          const cy = sheetHeightPt - (placement.y + placement.height / 2) * MM_TO_PT - (offsetX * ts + offsetY * tc);
+          const drawWidth = needsRaster ? w : rect.width,
+            drawHeight = needsRaster ? h : rect.height;
+          const angle = (-item.rotation * Math.PI) / 180,
+            c = Math.cos(angle),
+            s = Math.sin(angle);
+          outPage.drawImage(image, {
+            x: cx - (c * drawWidth) / 2 + (s * drawHeight) / 2,
+            y: cy - (s * drawWidth) / 2 - (c * drawHeight) / 2,
+            width: drawWidth,
+            height: drawHeight,
+            rotate: degrees(-item.rotation),
+            opacity: clampOpacity(item.opacity),
+          });
+          outPage.pushOperators(popGraphicsState());
         }
-        outPage.pushOperators(pushGraphicsState());
-        if (placement.clip) {
-          const r = placement.clip;
-          outPage.pushOperators(rectangle(r.x * MM_TO_PT, sheetHeightPt - (r.y + r.height) * MM_TO_PT, r.width * MM_TO_PT, r.height * MM_TO_PT), clip(), endPath());
-        }
-        const parentAngle = (-placement.parentRotation * Math.PI) / 180,
-          pcx = (placement.parentX + placement.parentWidth / 2) * MM_TO_PT,
-          pcy = sheetHeightPt - (placement.parentY + placement.parentHeight / 2) * MM_TO_PT;
-        if (parentAngle) {
-          const c = Math.cos(parentAngle),
-            s = Math.sin(parentAngle);
-          outPage.pushOperators(concatTransformationMatrix(c, s, -s, c, pcx - c * pcx + s * pcy, pcy - s * pcx - c * pcy));
-        }
-        // The picture sits at its fit offset inside the box, and that offset rotates with the box.
-        const offsetX = needsRaster ? 0 : rect.x + rect.width / 2 - w / 2,
-          offsetY = needsRaster ? 0 : rect.y + rect.height / 2 - h / 2;
-        const tilt = (item.rotation * Math.PI) / 180,
-          tc = Math.cos(tilt),
-          ts = Math.sin(tilt);
-        const cx = (placement.x + placement.width / 2) * MM_TO_PT + offsetX * tc - offsetY * ts;
-        const cy = sheetHeightPt - (placement.y + placement.height / 2) * MM_TO_PT - (offsetX * ts + offsetY * tc);
-        const drawWidth = needsRaster ? w : rect.width,
-          drawHeight = needsRaster ? h : rect.height;
-        const angle = (-item.rotation * Math.PI) / 180,
-          c = Math.cos(angle),
-          s = Math.sin(angle);
-        outPage.drawImage(image, {
-          x: cx - (c * drawWidth) / 2 + (s * drawHeight) / 2,
-          y: cy - (s * drawWidth) / 2 - (c * drawHeight) / 2,
-          width: drawWidth,
-          height: drawHeight,
-          rotate: degrees(-item.rotation),
-          opacity: clampOpacity(item.opacity),
-        });
-        outPage.pushOperators(popGraphicsState());
       }
     }
 

@@ -18,6 +18,7 @@ import {
 } from '../engine/alignEngine';
 import { formatUnitShort, mmToUnitValue, unitStepValue, unitValueToMm } from '../engine/pageGeometry';
 import { NumericInput } from './NumericInput';
+import { OverlayScopeControl, getOverlaySelectedTargets } from './OverlayScopeControl';
 
 type PanelAlignRef = 'auto' | AlignReferenceMode;
 
@@ -91,11 +92,24 @@ export function ImageControlPanel(){
    if(moved)patch({xPercent:moved.xPercent,yPercent:moved.yPercent});
  };
  const setScope=(scope:OverlayScope,target:OverlayTarget=item.target)=>{
-   const side=Math.min(activeSheetIndex+1,Math.max(1,sheets.length));
-   const pageIds=scope==='current'?(page?[page.id]:[]):scope==='selected'?pages.filter(p=>p.selectedForPrint).map(p=>p.id):[];
-   const sheetIds=scope==='selected'?sheets.filter(s=>s.cells.some(c=>c.page?.selectedForPrint)).map(s=>s.sideIndex):[];
-   patch({target,targetScope:scope,targetPageIds:pageIds,targetSheetIndex:side,...(target==='sheet'?{targetSheetIndices:sheetIds}:{targetSheetIndices:undefined})});
-   setRange(scope==='selected'?formatCoverageSelection(target==='sheet'?sheetIds:pages.flatMap((p,i)=>pageIds.includes(p.id)?[i+1]:[])):'');setRangeError(false);
+   const resolved=getOverlaySelectedTargets(scope,target,pages,sheets,page,sheet);
+   patch({
+     target,
+     targetScope:scope,
+     targetPageIds:resolved.targetPageIds,
+     targetSheetIndex:resolved.targetSheetIndex,
+     ...(target==='sheet'?{targetSheetIndices:resolved.targetSheetIndices}:{targetSheetIndices:undefined}),
+   });
+   setRange(
+     scope==='selected'
+       ? formatCoverageSelection(
+           target==='sheet'
+             ? (resolved.targetSheetIndices??[])
+             : pages.flatMap((p,i)=>resolved.targetPageIds.includes(p.id)?[i+1]:[])
+         )
+       : ''
+   );
+   setRangeError(false);
  };
  const applyRange=()=>{
    try{const numbers=parseCoverageSelection(range,item.target==='page'?pages.length:sheets.length);
@@ -260,6 +274,15 @@ export function ImageControlPanel(){
      return <p className="text-slate-500 dark:text-slate-400" data-picture-format="">{fa ? 'فایل' : 'File'}: {describePictureFormat(item.src, { width: item.naturalWidth, height: item.naturalHeight })}
        {plan.notes.length ? <span className="text-amber-600 dark:text-amber-300"> · {plan.notes.join(' · ')}</span> : null}</p>;
    })()}
+   <OverlayScopeControl
+     item={item}
+     pages={pages}
+     sheets={sheets}
+     activePage={page}
+     activeSheet={sheet}
+     fa={fa}
+     onQuickScope={s=>setScope(s,item.target)}
+   />
    <label className="block">{fa?'مبنا':'Attach to'}<select aria-label={fa?'مبنای تصویر':'Image target'} className={input} value={item.target} onChange={e=>setScope(item.targetScope,e.target.value as OverlayTarget)}>
      <option value="page">{fa?'صفحه سند':'Document page'}</option><option value="sheet">{fa?'برگه خروجی':'Output sheet'}</option></select></label>
    <label className="block">{fa?'دامنه':'Scope'}<select aria-label={fa?'دامنه تصویر':'Image scope'} className={input} value={item.targetScope} onChange={e=>setScope(e.target.value as OverlayScope)}>{scopes.map((scope,i)=><option key={scope} value={scope}>{labels[i]}</option>)}</select></label>

@@ -138,6 +138,10 @@ if ($Uninstall) {
     Remove-Item -LiteralPath $SpoolPath -Force -ErrorAction SilentlyContinue
   }
   $spoolDir = Split-Path -Path $SpoolPath -Parent
+  $queuedDir = Join-Path $spoolDir "Queued"
+  if (Test-Path -LiteralPath $queuedDir) {
+    Remove-Item -LiteralPath $queuedDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
   if ($spoolDir -and (Test-Path -LiteralPath $spoolDir)) {
     $remaining = @(Get-ChildItem -LiteralPath $spoolDir -Force -ErrorAction SilentlyContinue)
     if ($remaining.Count -eq 0) {
@@ -150,7 +154,9 @@ if ($Uninstall) {
 }
 
 $spoolDir = Split-Path -Path $SpoolPath -Parent
+$queuedDir = Join-Path $spoolDir "Queued"
 New-Item -ItemType Directory -Force -Path $spoolDir | Out-Null
+New-Item -ItemType Directory -Force -Path $queuedDir | Out-Null
 try {
   & icacls $spoolDir /grant "*S-1-5-32-545:(OI)(CI)F" /grant "SYSTEM:(OI)(CI)F" /T /C | Out-Null
 } catch {}

@@ -339,7 +339,12 @@ function OverlayOccurrence({p,pxPerMm,selected,multiSelected,showIndividualHandl
   if(src&&dest instanceof HTMLCanvasElement&&src instanceof HTMLCanvasElement){dest.width=src.width;dest.height=src.height;dest.getContext('2d')?.drawImage(src,0,0);}
   clone.style.pointerEvents='none';clone.style.outline='2px solid #0ea5e9';clone.removeAttribute('data-overlay-id');g.node.parentElement?.appendChild(clone);g.visual=clone;
  };
- const activate=()=>{if(p.pageId)useAppStore.setState({activePageId:p.pageId,activeSheetIndex:p.sheetIndex-1});};
+ const activate=()=>{
+  if(!p.pageId)return;
+  const st=useAppStore.getState();
+  st.setActiveSheetIndex(p.sheetIndex-1);
+  st.focusPageFromPreview(p.pageId,true);
+ };
  const start=(e:React.PointerEvent<HTMLElement>,handle:OverlayHandle|'move'|'rotate')=>{
   if(!enabled||edit||gesture.current||(e.pointerType==='mouse'&&e.button!==0))return;
   const node=e.currentTarget.closest<HTMLDivElement>('[data-overlay-id]');if(!node)return;

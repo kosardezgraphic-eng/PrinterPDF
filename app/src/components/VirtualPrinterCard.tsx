@@ -302,6 +302,24 @@ export const VirtualPrinterCard: React.FC<VirtualPrinterCardProps> = ({
                 {isFa ? 'نمایش استودیو هنگام دریافت' : 'Switch to studio on capture'}
               </span>
             </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                data-virtual-printer-auto-launch
+                checked={cfg.autoLaunchOnPrint ?? true}
+                onChange={(e) =>
+                  void updateVirtualPrinterConfig({
+                    autoLaunchOnPrint: e.target.checked,
+                  })
+                }
+                className="accent-indigo-600"
+              />
+              <span>
+                {isFa
+                  ? 'باز شدن خودکار برنامه هنگام پرینت (حتی وقتی بسته است)'
+                  : 'Auto-open app on print (even when closed)'}
+              </span>
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-indigo-200/80 pt-2 text-[10px] text-slate-500 dark:border-indigo-500/20 dark:text-slate-400 tabular-nums">

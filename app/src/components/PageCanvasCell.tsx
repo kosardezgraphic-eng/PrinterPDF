@@ -795,7 +795,9 @@ export function PageCanvasCell({
                 e.preventDefault();
                 return;
               }
-              if (tool === 'move' || showFullUncropped) onCurrentPage(page.id, page.isHighlighted, occurrenceKey);
+              if (tool === 'move' || tool === 'crop' || tool === 'perspective-crop' || showFullUncropped) {
+                onCurrentPage(page.id, page.isHighlighted, occurrenceKey);
+              }
             }}
             onPointerDown={(e) => {
               if (readOnly) return;

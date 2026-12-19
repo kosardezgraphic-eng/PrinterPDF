@@ -96,6 +96,11 @@ export const App: React.FC = () => {
     const stopVirtual = ipcBridge.listenForVirtualPrinterJobs((payload) => {
       void handleIncomingVirtualPrinterJob(payload);
     });
+    void ipcBridge.consumePendingVirtualPrinterJobs().then(async (pendingJobs) => {
+      for (const payload of pendingJobs) {
+        await handleIncomingVirtualPrinterJob(payload);
+      }
+    });
     const stopHotFolder = ipcBridge.listenForLithoHotFolderFiles((payload) => {
       void handleLithoHotFolderFile(payload);
     });

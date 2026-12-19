@@ -96,8 +96,10 @@ describe('Duplicate page custom count & keyboard shortcuts UI', () => {
       applyBtn!.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
 
-    // p1 repeated to 5 copies + untouched p2 = 6 total pages
-    expect(useAppStore.getState().pages).toHaveLength(6);
+    // p1 repeated to 5 copies + untouched p2 = 6 total pages, and only p1 stays selected
+    const afterArray = useAppStore.getState().pages;
+    expect(afterArray).toHaveLength(6);
+    expect(afterArray.filter((p) => p.isHighlighted).map((p) => p.id)).toEqual(['p1']);
     expect(host.querySelector('[data-duplicate-array-menu]')).toBeNull();
   });
 

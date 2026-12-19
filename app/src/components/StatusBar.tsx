@@ -29,18 +29,24 @@ export const StatusBar: React.FC<StatusBarProps> = ({ cursorPos }) => {
     batchQueue,
     ticketConfig,
     activeSheetIndex,
+    quickPrintCopies,
     zoomPercent,
     zoomMode,
     setZoomPercent,
     triggerFitWidth,
+    setModalState,
   } = useAppStore();
 
   const lang = settings.language;
   const isFa = lang === 'fa';
   const tr = t(lang);
   const summary = useMemo(
-    () => computeCounterSummary(documents, pages, layout, settings),
-    [documents, pages, layout, settings]
+    () =>
+      computeCounterSummary(documents, pages, layout, settings, {
+        copies: quickPrintCopies,
+        effects,
+      }),
+    [documents, pages, layout, settings, quickPrintCopies, effects]
   );
   const sheetDims = useMemo(() => getSheetDimensionsMm(layout), [layout]);
   const selectedPrinter = printers.find((p) => p.name === selectedPrinterName);
@@ -233,25 +239,28 @@ export const StatusBar: React.FC<StatusBarProps> = ({ cursorPos }) => {
 
         <span className="hidden lg:inline text-slate-300 dark:text-slate-700">|</span>
 
-        <div
+        <button
+          type="button"
+          onClick={() => setModalState('counter', true)}
+          title={tr.quickBar.counterDashboard}
           dir={isFa ? 'rtl' : 'ltr'}
-          className="hidden lg:flex items-center gap-1 rounded bg-white/80 px-2 py-0.5 text-[10px] font-medium text-slate-700 border border-slate-200 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 whitespace-nowrap tabular-nums"
+          className="hidden lg:flex items-center gap-1 rounded bg-white/80 px-2 py-0.5 text-[10px] font-medium text-slate-700 border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/60 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-emerald-500/50 whitespace-nowrap tabular-nums cursor-pointer"
         >
           {isFa ? (
             <span>
               {formatLocalizedNumber(summary.totalFiles, lang)} فایل •{' '}
               {formatLocalizedNumber(summary.selectedPages, lang)} صفحه فعال •{' '}
-              {formatLocalizedNumber(summary.totalPhysicalSheets, lang)} برگ کاغذ (
+              {formatLocalizedNumber(summary.totalPhysicalSheets * Math.max(1, quickPrintCopies || 1), lang)} برگ کاغذ (
               {formatLocalizedNumber(summary.estimatedCostRials, lang)} ریال)
             </span>
           ) : (
             <span>
               {summary.totalFiles} files · {summary.selectedPages} active pages ·{' '}
-              {summary.totalPhysicalSheets} sheets (
+              {summary.totalPhysicalSheets * Math.max(1, quickPrintCopies || 1)} sheets (
               {summary.estimatedCostRials.toLocaleString()} IRR)
             </span>
           )}
-        </div>
+        </button>
       </div>
 
       {/* Right Side: Tray + Paper + Output Sheet + Page + Cursor + Invert */}

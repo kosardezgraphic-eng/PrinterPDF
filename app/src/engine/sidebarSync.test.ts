@@ -248,4 +248,54 @@ describe('preview and thumbnails', () => {
     expect(list.scrollTop).toBe(420);
     expect(highlights()).toEqual(['p55']);
   });
+  it('keeps only the original page selected on duplicate and array, and selects clicked main-sheet images in sidebar', () => {
+    act(() => useAppStore.setState({
+      documents: [doc('d1')],
+      pages: [makePage('p1', 'd1', true)],
+      layout: { ...useAppStore.getState().layout, rows: 1, cols: 2, duplexMode: 'none', autoRotateToFit: false },
+      viewMode: 'single',
+      sidebarTab: 'pages',
+    }));
+
+    act(() => useAppStore.getState().duplicatePages(['p1']));
+    const afterDup = useAppStore.getState().pages;
+    expect(afterDup).toHaveLength(2);
+    expect(afterDup[0].isHighlighted).toBe(true);
+    expect(afterDup[1].isHighlighted).toBe(false);
+    expect(container.querySelector(`[data-page-id="${afterDup[0].id}"]`)?.getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector(`[data-page-id="${afterDup[1].id}"]`)?.getAttribute('aria-selected')).toBe('false');
+
+    // Clicking the duplicated image on the main sheet selects it in the sidebar
+    const dupContent = container.querySelector(`[data-canvas-page-id="${afterDup[1].id}"] [data-page-content]`) as HTMLElement;
+    expect(dupContent).not.toBeNull();
+    act(() => dupContent.click());
+    expect(highlights()).toEqual([afterDup[1].id]);
+    expect(container.querySelector(`[data-page-id="${afterDup[0].id}"]`)?.getAttribute('aria-selected')).toBe('false');
+    expect(container.querySelector(`[data-page-id="${afterDup[1].id}"]`)?.getAttribute('aria-selected')).toBe('true');
+
+    // Array duplication keeps only the anchor page selected as well
+    act(() => useAppStore.getState().makePagesArray([afterDup[1].id], 3));
+    expect(highlights()).toEqual([afterDup[1].id]);
+  });
+
+  it('selects and reveals the clicked main-sheet page in sidebar across continuous view, collapsed groups, bookmarks tab, and crop tool', () => {
+    act(() => useAppStore.setState({
+      documents: [doc('d1'), doc('d2', true)],
+      pages: [makePage('p1', 'd1', true), makePage('p2', 'd2', false)],
+      layout: { ...useAppStore.getState().layout, rows: 1, cols: 1, duplexMode: 'none', autoRotateToFit: false },
+      viewMode: 'continuous',
+      sidebarTab: 'bookmarks',
+      canvasTool: 'crop',
+    }));
+
+    const p2Content = container.querySelector('[data-canvas-page-id="p2"] [data-page-content]') as HTMLElement;
+    expect(p2Content).not.toBeNull();
+    act(() => p2Content.click());
+
+    expect(highlights()).toEqual(['p2']);
+    expect(useAppStore.getState().sidebarTab).toBe('pages');
+    expect(useAppStore.getState().documents[1].collapsed).toBe(false);
+    expect(container.querySelector('[data-page-id="p2"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(container.querySelector('[data-page-id="p1"]')?.getAttribute('aria-selected')).toBe('false');
+  });
 });

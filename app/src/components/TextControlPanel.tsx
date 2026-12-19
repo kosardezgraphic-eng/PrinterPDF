@@ -14,6 +14,7 @@ import {
 import { overlayPanelFrame } from '../engine/overlayGeometry';
 import { formatUnitShort, mmToUnitValue, unitStepValue, unitValueToMm } from '../engine/pageGeometry';
 import { NumericInput } from './NumericInput';
+import { OverlayScopeControl, getOverlaySelectedTargets } from './OverlayScopeControl';
 const input='w-full rounded border border-slate-300 bg-white p-1 text-xs text-slate-900 dark:border-slate-600 dark:bg-slate-800 dark:text-white';
 
 export function TextControlPanel(){
@@ -30,9 +31,19 @@ export function TextControlPanel(){
  const sheet=sheets[Math.min(activeSheetIndex,Math.max(0,sheets.length-1))];
  const current=pages.find(p=>p.id===activePageId) ?? sheet?.cells.find(c=>c.page?.isHighlighted)?.page ?? sheet?.cells.find(c=>c.page)?.page ?? pages.find(p=>p.isHighlighted);
  const selectedDocuments=[...new Set(pages.filter(p=>p.isHighlighted).map(p=>p.documentId))];
- const scopePatch=(scope:OverlayScope,target:OverlayTarget)=>({targetScope:scope,target:(scope==='document'||scope==='selected-documents'?'page':target) as OverlayTarget,targetSheetIndex:(sheet?.sideIndex ?? 1),
-   targetPageIds:scope==='current' ? (current?[current.id]:[]) : scope==='selected'?pages.filter(p=>p.selectedForPrint).map(p=>p.id):[],
-   targetDocumentIds:scope==='document' ? (current?[current.documentId]:[]) : scope==='selected-documents'?selectedDocuments:[]});
+ const scopePatch=(scope:OverlayScope,target:OverlayTarget,clearCoverage=false)=>{
+   const effectiveTarget=(scope==='document'||scope==='selected-documents'?'page':target) as OverlayTarget;
+   const resolved=getOverlaySelectedTargets(scope,effectiveTarget,pages,sheets,current,sheet);
+   return {
+     targetScope:scope,
+     target:effectiveTarget,
+     targetSheetIndex:resolved.targetSheetIndex,
+     targetPageIds:scope==='current'||scope==='selected'?resolved.targetPageIds:[],
+     ...(effectiveTarget==='sheet'?{targetSheetIndices:resolved.targetSheetIndices}:{targetSheetIndices:undefined}),
+     targetDocumentIds:scope==='document'?(current?[current.documentId]:[]):scope==='selected-documents'?selectedDocuments:[],
+     ...(clearCoverage?{coverageMode:undefined}:{}),
+   };
+ };
  const editorFocus=()=>requestAnimationFrame(()=>{const el=document.querySelector<HTMLTextAreaElement>('[data-inline-overlay-editor]');const edit=useAppStore.getState().textEdit;if(el&&edit){el.focus();el.setSelectionRange(edit.selectionStart,edit.selectionEnd);}});
  const editing=!!selected && textEdit?.overlayId===selected.id;
  const patch=(value:Partial<PageOverlayText>)=>{if(selected)updateOverlay(selected.id,value);};
@@ -68,7 +79,7 @@ export function TextControlPanel(){
     patch(axis==='x'&&boxFrame.boxWidthMm>0?{xPercent:(mmValue/boxFrame.boxWidthMm)*100}:axis==='y'&&boxFrame.boxHeightMm>0?{yPercent:(mmValue/boxFrame.boxHeightMm)*100}:{});
   };
  const scopes:OverlayScope[]=['current','all','even','odd','first','last','selected','document','selected-documents'];
- const scopeLabels=fa?['صفحه / برگه جاری','همه','زوج','فرد','اول','آخر','صفحات تیک‌خورده','سند فعال','سندهای صفحات انتخاب‌شده']:['Current','All','Even','Odd','First','Last','Checked pages','Active document','Documents of highlighted pages'];
+ const scopeLabels=fa?['صفحه / برگه جاری','همه','زوج','فرد','اول','آخر','صفحات انتخاب‌شده','سند فعال','سندهای صفحات انتخاب‌شده']:['Current','All','Even','Odd','First','Last','Selected pages','Active document','Documents of highlighted pages'];
  return <aside data-text-control-panel onBlur={e=>{const target=e.relatedTarget instanceof Element?e.relatedTarget:null;if(!target?.closest('[data-text-control-panel],[data-inline-overlay-editor]'))useAppStore.getState().finishTextEdit();}} className="w-full bg-white p-3 text-xs text-slate-800 dark:bg-slate-900 dark:text-slate-200" aria-label={fa?'تنظیمات متن':'Text controls'}>
   <div className="mb-2 flex items-center justify-between"><strong>{fa?'درج نوشته':'Text overlays'}</strong><button type="button" disabled={!pages.length} onClick={addTextOverlay} className="rounded bg-sky-600 px-2 py-1 text-white hover:bg-sky-500 disabled:opacity-40 cursor-pointer">{fa?'+ متن':'+ Text'}</button></div>
   <div role="tablist" className="mb-2 flex gap-1 overflow-x-auto">{texts.map((t,i)=><button role="tab" aria-selected={selected?.id===t.id} key={t.id} onClick={()=>selectOverlay(t.id)} className={`shrink-0 rounded px-2 py-1 cursor-pointer ${selected?.id===t.id?'bg-sky-600 text-white':'border border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200'}`}>{fa?'متن':'Text'} {i+1}</button>)}</div>
@@ -186,10 +197,20 @@ export function TextControlPanel(){
       </div>
       <input aria-label={fa?'چرخش متن':'Text rotation'} type="range" min="0" max="360" value={selected.rotation} onChange={e=>patch({rotation:+e.target.value})} className="w-full"/>
     </div>
+    <OverlayScopeControl
+      item={selected}
+      pages={pages}
+      sheets={sheets}
+      activePage={current}
+      activeSheet={sheet}
+      fa={fa}
+      currentButtonLabel={selected.target==='page'?(fa?'فقط این صفحه':'Only this page'):undefined}
+      onQuickScope={s=>patch(scopePatch(s,selected.target,true))}
+    />
     <label className="block">{fa?'مبنای مختصات':'Attach to'}<select aria-label={fa?'مبنای متن':'Text target'} value={selected.target} onChange={e=>{const target=e.target.value as OverlayTarget;patch(scopePatch(target==='sheet' && (selected.targetScope==='document'||selected.targetScope==='selected-documents')?'current':selected.targetScope,target));}} className={input}><option value="sheet">{fa?'برگه خروجی':'Output sheet'}</option><option value="page">{fa?'صفحه سند':'Document page'}</option></select></label>
-    <label className="block">{fa?'دامنه اصلی':'Base scope'}<select aria-label={fa?'دامنه متن':'Text scope'} value={selected.targetScope} onChange={e=>patch(scopePatch(e.target.value as OverlayScope,selected.target))} className={input}>{scopes.map((s,i)=><option key={s} value={s}>{scopeLabels[i]}</option>)}</select></label>
+    <label className="block">{fa?'دامنه اصلی':'Base scope'}<select aria-label={fa?'دامنه متن':'Text scope'} value={selected.targetScope} onChange={e=>patch(scopePatch(e.target.value as OverlayScope,selected.target,true))} className={input}>{scopes.map((s,i)=><option key={s} value={s}>{scopeLabels[i]}</option>)}</select></label>
     <TextCoverageControls key={selected.id} text={selected} pages={pages} sheetCount={sheets.length} fa={fa} update={patch}/>
-    <div className="flex flex-wrap gap-1"><button type="button" className="rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer" disabled={!current} onClick={()=>patch({...scopePatch('current','page'),coverageMode:undefined})}>{fa?'فقط این صفحه':'Only this page'}</button><button type="button" className="rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer" disabled={!current} onClick={()=>patch(scopePatch('document','page'))}>{fa?'سند فعال':'Active document'}</button><button type="button" className="rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer" disabled={!selectedDocuments.length} onClick={()=>patch(scopePatch('selected-documents','page'))}>{fa?'سندهای انتخاب‌شده':'Selected documents'}</button></div>
+    <div className="flex flex-wrap gap-1"><button type="button" className="rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer" disabled={!current} onClick={()=>patch(scopePatch('document','page'))}>{fa?'سند فعال':'Active document'}</button><button type="button" className="rounded border border-slate-300 bg-slate-100 px-2 py-1 text-slate-700 disabled:opacity-40 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 cursor-pointer" disabled={!selectedDocuments.length} onClick={()=>patch(scopePatch('selected-documents','page'))}>{fa?'سندهای انتخاب‌شده':'Selected documents'}</button></div>
     <p className="text-slate-500 dark:text-slate-400">{fa?'سندهای انتخاب‌شده از صفحات هایلایت‌شده تعیین می‌شوند؛ قلم‌های خارج از بسته باید نصب باشند.':'Selected documents are taken from highlighted pages; other fonts must be installed locally.'}</p>
     <button type="button" onClick={()=>removeOverlay(selected.id)} className="rounded border border-rose-300 bg-rose-50 px-2 py-1 text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-900 dark:text-rose-100 cursor-pointer">{fa?'حذف متن':'Delete text'}</button>
    </div> : <p className="text-slate-500 dark:text-slate-400">{fa?'متنی اضافه یا انتخاب کنید.':'Add or select a text.'}</p>}

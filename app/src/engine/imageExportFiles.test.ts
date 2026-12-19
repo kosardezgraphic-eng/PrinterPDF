@@ -306,4 +306,169 @@ describe('imageExportService — dimensions, sizing estimates, and raster export
     expect(jpgRes.files[0].bytes[0]).toBe(0xff);
     expect(jpgRes.files[0].bytes[1]).toBe(0xd8);
   });
+
+  it('renders shape, text, and image overlays into exported PNGs and preserves sheet scope in subsets and pages mode', async () => {
+    const srcPdf = await PDFDocument.create();
+    srcPdf.addPage([120, 120]).drawRectangle({ x: 0, y: 0, width: 120, height: 120, color: rgb(1, 1, 1) });
+    srcPdf.addPage([120, 120]).drawRectangle({ x: 0, y: 0, width: 120, height: 120, color: rgb(1, 1, 1) });
+
+    const doc: SourceDocument = {
+      id: 'doc-ov',
+      name: 'ov.pdf',
+      filePath: 'ov.pdf',
+      fileSize: 1000,
+      fileType: 'pdf',
+      mimeType: 'application/pdf',
+      pageCount: 2,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      rawBytes: await srcPdf.save(),
+    };
+    const pages: PageItem[] = [1, 2].map((n) => ({
+      id: `ovp-${n}`,
+      documentId: 'doc-ov',
+      documentName: 'ov.pdf',
+      sourcePageNumber: n,
+      widthMm: 120 * ptToMm,
+      heightMm: 120 * ptToMm,
+      rotation: 0,
+      selectedForPrint: true,
+      isHighlighted: n === 2,
+      isBlankPage: false,
+      colorProfile: 'color',
+      inkCoveragePercent: 0,
+    }));
+    const layout = {
+      ...DEFAULT_LAYOUT,
+      paperSize: 'Custom' as const,
+      customWidthMm: 120 * ptToMm,
+      customHeightMm: 120 * ptToMm,
+      rows: 1,
+      cols: 1,
+      duplexMode: 'none' as const,
+      marginsMm: { top: 0, right: 0, bottom: 0, left: 0 },
+      horizontalGutterMm: 0,
+      verticalGutterMm: 0,
+      showCellBorders: false,
+    };
+
+    const redShapeSheet2Only = {
+      id: 'shp-s2',
+      kind: 'shape' as const,
+      type: 'rectangle' as const,
+      target: 'sheet' as const,
+      targetScope: 'current' as const,
+      targetPageIds: [],
+      targetSheetIndex: 2,
+      xPercent: 10,
+      yPercent: 10,
+      widthPercent: 80,
+      heightPercent: 80,
+      opacity: 1,
+      rotation: 0,
+      fillColor: '#ff0000',
+      strokeColor: '#ff0000',
+      strokeWidth: 0,
+      strokeStyle: 'solid' as const,
+      borderRadius: 0,
+    };
+    const greenTextAll = {
+      id: 'txt-all',
+      kind: 'text' as const,
+      text: 'سفارش ۱۲۳',
+      target: 'sheet' as const,
+      targetScope: 'all' as const,
+      targetPageIds: [],
+      targetSheetIndex: 1,
+      xPercent: 10,
+      yPercent: 72,
+      widthPercent: 80,
+      heightPercent: 20,
+      opacity: 1,
+      rotation: 0,
+      fontFamily: 'Vazirmatn',
+      fontSize: 16,
+      color: '#00aa00',
+      bold: true,
+      italic: false,
+      underline: false,
+      align: 'center' as const,
+    };
+
+    const decodePngCenter = async (bytes: Uint8Array) => {
+      const { loadImage } = await import('@napi-rs/canvas');
+      const img = await loadImage(Buffer.from(bytes));
+      const c = createCanvas(img.width, img.height);
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return Array.from(ctx.getImageData(Math.floor(img.width / 2), Math.floor(img.height / 2), 1, 1).data);
+    };
+    const hasGreenPixel = async (bytes: Uint8Array) => {
+      const { loadImage } = await import('@napi-rs/canvas');
+      const img = await loadImage(Buffer.from(bytes));
+      const c = createCanvas(img.width, img.height);
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, Math.floor(img.height * 0.65), img.width, Math.floor(img.height * 0.35)).data;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 1] > 120 && data[i + 1] > data[i] + 50 && data[i + 1] > data[i + 2] + 50) return true;
+      }
+      return false;
+    };
+
+    // Subset export in sheets mode (only sheet 2 is highlighted): red shape targeting sheet 2 MUST appear!
+    const sheetSubsetRes = await renderWorkspaceToImageFiles({
+      documents: [doc],
+      pages,
+      layout,
+      effects: { ...DEFAULT_EFFECTS, enabled: false },
+      watermark: { ...getDefaultWatermarkSettings(), enabled: false },
+      pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
+      overlays: [redShapeSheet2Only, greenTextAll],
+      allPages: pages,
+      activePageId: 'ovp-2',
+      canvasFactory: nodeCanvasFactory,
+      options: {
+        ...DEFAULT_IMAGE_EXPORT_OPTIONS,
+        format: 'png',
+        sourceMode: 'sheets',
+        scope: 'selected',
+        sizeMode: 'custom-pixels',
+        pixelWidth: 120,
+        pixelHeight: 120,
+      },
+    });
+    expect(sheetSubsetRes.files).toHaveLength(1);
+    const sCenter = await decodePngCenter(sheetSubsetRes.files[0].bytes);
+    expect(sCenter[0]).toBeGreaterThan(230);
+    expect(sCenter[2]).toBeLessThan(25);
+    expect(await hasGreenPixel(sheetSubsetRes.files[0].bytes)).toBe(true);
+
+    // Individual page export in pages mode (page 2 highlighted, which lives on workspace sheet 2)
+    const pageSubsetRes = await renderWorkspaceToImageFiles({
+      documents: [doc],
+      pages,
+      layout,
+      effects: { ...DEFAULT_EFFECTS, enabled: false },
+      watermark: { ...getDefaultWatermarkSettings(), enabled: false },
+      pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
+      overlays: [redShapeSheet2Only, greenTextAll],
+      allPages: pages,
+      activePageId: 'ovp-2',
+      canvasFactory: nodeCanvasFactory,
+      options: {
+        ...DEFAULT_IMAGE_EXPORT_OPTIONS,
+        format: 'png',
+        sourceMode: 'pages',
+        scope: 'selected',
+        sizeMode: 'custom-pixels',
+        pixelWidth: 120,
+        pixelHeight: 120,
+      },
+    });
+    expect(pageSubsetRes.files).toHaveLength(1);
+    const pCenter = await decodePngCenter(pageSubsetRes.files[0].bytes);
+    expect(pCenter[0]).toBeGreaterThan(230);
+    expect(pCenter[2]).toBeLessThan(25);
+    expect(await hasGreenPixel(pageSubsetRes.files[0].bytes)).toBe(true);
+  });
 });

@@ -41,12 +41,19 @@ export function resolveNumberingTemplate(item:PageOverlayNumbering,page:number,t
   }
   return {text:out,ranges};
 }
+export interface SheetScopeOverride {
+  sheetIndex: number;
+  totalSheets: number;
+  sheetPageIds?: string[];
+}
 /** Positions refer to the visible page box or the output sheet, measured in mm. */
-export function textPlacements(sheet:ComputedSheetSide,totalSheets:number,pages:PageItem[],overlays:PageOverlay[],pageIndices?:Map<string,number>):TextPlacement[] {
+export function textPlacements(sheet:ComputedSheetSide,totalSheets:number,pages:PageItem[],overlays:PageOverlay[],pageIndices?:Map<string,number>,sheetOverride?:SheetScopeOverride):TextPlacement[] {
   const texts=overlays.filter((o):o is PageOverlayText|PageOverlayNumbering=>o.kind==='text'||(o.kind==='numbering' && o.enabled));
   if(!texts.length)return [];
   const indices=pageIndices ?? new Map(pages.map((page,i)=>[page.id,i+1]));
-  const sheetPageIds=sheet.cells.flatMap(c=>c.page?[c.page.id]:[]);
+  const effectiveSheetIndex=sheetOverride?.sheetIndex ?? sheet.sideIndex;
+  const effectiveTotalSheets=sheetOverride ? Math.max(1,sheetOverride.totalSheets) : totalSheets;
+  const sheetPageIds=sheetOverride?.sheetPageIds ?? sheet.cells.flatMap(c=>c.page?[c.page.id]:[]);
   // Compute grid sequence order at most once per direction on this sheet so N slots don't re-sort the grid N times.
   const sheetWalkCache = new Map<string, { indexByPageId: Map<string, number>; count: number }>();
   const getSheetWalk = (direction: NonNullable<PageOverlayNumbering['sequenceDirection']>) => {
@@ -76,14 +83,14 @@ export function textPlacements(sheet:ComputedSheetSide,totalSheets:number,pages:
       }
       result.push({text:item,renderText,formulaError,key,x:rect.x+rect.width*item.xPercent/100,y:rect.y+rect.height*item.yPercent/100,
         width:rect.width*item.widthPercent/100,height:rect.height*item.heightPercent/100,
-        parentX:rect.x,parentY:rect.y,parentWidth:rect.width,parentHeight:rect.height,parentRotation:rotation,pageId,sheetIndex:sheet.sideIndex,clip});
+        parentX:rect.x,parentY:rect.y,parentWidth:rect.width,parentHeight:rect.height,parentRotation:rotation,pageId,sheetIndex:effectiveSheetIndex,clip});
     };
     // What the layer counts: the document's own page number, the cells read off the sheet, or one number per
     // output side. `page` keeps `{page}`/`{total}` meaning exactly what they always did.
     const numberFor=(_target:'sheet'|'cell'|'page',pageId:string|undefined,_pageIndex:number,basisPage:number,basisTotal:number)=>{
       const basis = item.kind === 'numbering' ? (item.sequenceBasis ?? 'page') : 'page';
       if (basis === 'page') return {page:basisPage,total:basisTotal};
-      if (basis === 'sheet') return {page:sheet.sideIndex,total:Math.max(1,totalSheets)};
+      if (basis === 'sheet') return {page:effectiveSheetIndex,total:Math.max(1,effectiveTotalSheets)};
       const direction = (item.kind === 'numbering' ? item.sequenceDirection : undefined) ?? 'ltr';
       const walk = getSheetWalk(direction);
       const slotIdx = pageId ? (walk.indexByPageId.get(pageId) ?? -1) : -1;
@@ -91,7 +98,7 @@ export function textPlacements(sheet:ComputedSheetSide,totalSheets:number,pages:
         const safeSlot = Math.max(0, slotIdx);
         const perSheet = Math.max(1, sheet.cells.length);
         const totalTickets = Math.max(1, basisTotal);
-        const sheetIndexZero = Math.max(0, sheet.sideIndex - 1);
+        const sheetIndexZero = Math.max(0, effectiveSheetIndex - 1);
         const basePerPile = Math.floor(totalTickets / perSheet);
         const remainder = totalTickets % perSheet;
         const offsetBeforeSlot = safeSlot * basePerPile + Math.min(safeSlot, remainder);
@@ -100,22 +107,22 @@ export function textPlacements(sheet:ComputedSheetSide,totalSheets:number,pages:
       return {page:slotIdx >= 0 ? slotIdx + 1 : 1, total:walk.count};
     };
     if(item.target==='sheet'){
-      if(matchesOverlayScope(item,{pageIndex:0,total:totalSheets,sheetIndex:sheet.sideIndex,sheetPageIds})){
-        const counted=numberFor('sheet',undefined,0,sheet.sideIndex,totalSheets);
-        add({x:0,y:0,width:sheet.widthMm,height:sheet.heightMm},`${item.id}-sheet-${sheet.sideIndex}`,0,
-          {page:counted.page,total:counted.total,sheet:sheet.sideIndex,file:sheet.cells.find(c=>c.page)?.page?.documentName??'',docPage:sheet.cells.find(c=>c.page)?.page?.sourcePageNumber??0});
+      if(matchesOverlayScope(item,{pageIndex:0,total:effectiveTotalSheets,sheetIndex:effectiveSheetIndex,sheetPageIds})){
+        const counted=numberFor('sheet',undefined,0,effectiveSheetIndex,effectiveTotalSheets);
+        add({x:0,y:0,width:sheet.widthMm,height:sheet.heightMm},`${item.id}-sheet-${effectiveSheetIndex}`,0,
+          {page:counted.page,total:counted.total,sheet:effectiveSheetIndex,file:sheet.cells.find(c=>c.page)?.page?.documentName??'',docPage:sheet.cells.find(c=>c.page)?.page?.sourcePageNumber??0});
       }
     }else{
       for(const cell of sheet.cells){if(!cell.page)continue;
         const pageIndex=indices.get(cell.page.id);if(!pageIndex)continue;
-        if(!matchesOverlayScope(item,{pageIndex,total:pages.length,pageId:cell.page.id,documentId:cell.page.documentId,sheetIndex:sheet.sideIndex,sheetPageIds}))continue;
+        if(!matchesOverlayScope(item,{pageIndex,total:pages.length,pageId:cell.page.id,documentId:cell.page.documentId,sheetIndex:effectiveSheetIndex,sheetPageIds}))continue;
         const cellTarget=item.target==='cell';
         const rect=cellTarget
           ? {x:cell.cellXMm,y:cell.cellYMm,width:cell.cellWidthMm,height:cell.cellHeightMm}
           : {x:cell.contentXMm,y:cell.contentYMm,width:cell.contentWidthMm,height:cell.contentHeightMm};
         const counted=numberFor(cellTarget?'cell':'page',cell.page.id,pageIndex,pageIndex,pages.length);
         add(rect,`${item.id}-${cell.occurrenceKey??cell.cellIndex}`,cell.transform?.rotationDeg??0,
-          {page:counted.page,total:counted.total,sheet:sheet.sideIndex,file:cell.page.documentName,docPage:cell.page.sourcePageNumber},
+          {page:counted.page,total:counted.total,sheet:effectiveSheetIndex,file:cell.page.documentName,docPage:cell.page.sourcePageNumber},
           cellTarget||cell.allowOverflow?undefined:{x:cell.cellXMm,y:cell.cellYMm,width:cell.cellWidthMm,height:cell.cellHeightMm},cell.page.id);
       }
     }

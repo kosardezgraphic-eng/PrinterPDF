@@ -34,6 +34,7 @@ import { SettingsPresetPanel } from './SettingsPresets';
 import { SettingsPrinterHardwareSection } from './SettingsPrinterHardwareSection';
 import { PageSetupModal } from './PageSetupModal';
 import { ExportImagesModal } from './ExportImagesModal';
+import { PriceCalculatorModal } from './PriceCalculatorModal';
 import { SHORTCUT_GROUPS, getShortcutDescription } from '../engine/shortcutsCatalog';
 import { computeCounterSummary } from '../engine/counterEngine';
 import {
@@ -41,7 +42,6 @@ import {
   computeManualDuplexPasses,
   getSheetDimensionsMm,
 } from '../engine/layoutEngine';
-import { triggerBlobDownload } from '../engine/pdfHelpers';
 import { formatLocalizedNumber, formatShamsiDate } from '../i18n/shamsi';
 import {
   STANDARD_PAPER_SIZES,
@@ -65,7 +65,7 @@ export const ModalsAndToasts: React.FC = () => {
     settings,
     printers,
     selectedPrinterName,
-    showCounterModal,
+    counterModalInitialTab,
     showPrintModal,
     showSettingsModal,
     showManualDuplexModal,
@@ -86,6 +86,7 @@ export const ModalsAndToasts: React.FC = () => {
     pdfPreviewModal,
     toasts,
     setModalState,
+    openCounterModal,
     selectPrinter,
     updateLayout,
     updatePrinterProfile,
@@ -115,13 +116,6 @@ export const ModalsAndToasts: React.FC = () => {
 
   const lang = settings.language;
   const isFa = lang === 'fa';
-  const summary = useMemo(
-    () =>
-      showCounterModal
-        ? computeCounterSummary(documents, pages, layout, settings)
-        : computeCounterSummary([], [], layout, settings),
-    [showCounterModal, documents, pages, layout, settings]
-  );
 
   useEffect(() => {
     if (!pdfPreviewModal && !showShortcutsModal && !showSaveAsModal) return;
@@ -287,6 +281,13 @@ export const ModalsAndToasts: React.FC = () => {
     () => (showPrintModal ? computeImpositionSheets(pages, layout) : []),
     [showPrintModal, pages, layout]
   );
+  const printSummary = useMemo(
+    () =>
+      showPrintModal
+        ? computeCounterSummary(documents, pages, layout, settings, { copies, effects })
+        : computeCounterSummary([], [], layout, settings),
+    [showPrintModal, documents, pages, layout, settings, copies, effects]
+  );
   const manualDuplexInfo = useMemo(
     () => computeManualDuplexPasses(sheets, layout.duplexMode),
     [sheets, layout.duplexMode]
@@ -364,27 +365,6 @@ export const ModalsAndToasts: React.FC = () => {
     }
   };
 
-  const exportCounterCsv = () => {
-    const rows = [
-      ['File Name', 'Total Pages', 'Selected Pages', 'Color Pages', 'B&W Pages', 'Blank Pages'],
-      ...summary.byFile.map((f) => [
-        `"${f.documentName}"`,
-        String(f.totalPages),
-        String(f.selectedPages),
-        String(f.colorPages),
-        String(f.bwPages),
-        String(f.blankPages),
-      ]),
-    ];
-    const csvContent =
-      '\uFEFF' + rows.map((r) => r.join(',')).join('\n');
-    triggerBlobDownload(
-      csvContent,
-      `PrintStudio-Counter-${Date.now()}.csv`,
-      'text/csv;charset=utf-8'
-    );
-  };
-
   const tourSteps = [
     {
       titleFa: '۱. ورود آسان و Drag & Drop اسناد و تصاویر (A1–A3)',
@@ -438,173 +418,8 @@ export const ModalsAndToasts: React.FC = () => {
 
   return (
     <>
-      {/* 1. COUNTER & COST SUMMARY MODAL (B1 - B2) */}
-      {showCounterModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs dark:bg-black/70">
-          <div
-            dir={isFa ? 'rtl' : 'ltr'}
-            className="w-full max-w-3xl rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-          >
-            <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <Calculator className="h-5 w-5 text-amber-500 dark:text-amber-400" />
-                <h2 className="text-base font-extrabold">
-                  {isFa
-                    ? 'داشبورد جامع شمارش صفحات، مصرف کاغذ و برآورد هزینه (B1–B2)'
-                    : 'Page, Sheet & Cost Counter Dashboard (B1–B2)'}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setModalState('counter', false)}
-                className={closeBtnCls}
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {/* KPI Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
-              <div className={`${subCardCls} p-3`}>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {isFa ? 'تعداد کل فایل‌ها / صفحات' : 'Total Files / Pages'}
-                </div>
-                <div className="mt-1 text-lg font-black text-slate-900 dark:text-white">
-                  {formatLocalizedNumber(summary.totalFiles, lang)} /{' '}
-                  {formatLocalizedNumber(summary.totalPages, lang)}
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 dark:border-sky-500/30 dark:bg-sky-500/10">
-                <div className="text-[11px] text-sky-700 dark:text-sky-300">
-                  {isFa
-                    ? 'تعداد برگ کاغذ فیزیکی مصرفی'
-                    : 'Physical Paper Sheets'}
-                </div>
-                <div className="mt-1 text-lg font-black text-sky-600 dark:text-sky-400">
-                  {formatLocalizedNumber(summary.totalPhysicalSheets, lang)}{' '}
-                  <span className="text-xs font-normal">
-                    ({summary.cellsPerSheet}-Up •{' '}
-                    {summary.isDuplex
-                      ? isFa
-                        ? 'دورو'
-                        : 'Duplex'
-                      : isFa
-                        ? 'تک‌رو'
-                        : 'Simplex'}
-                    )
-                  </span>
-                </div>
-              </div>
-
-              <div className={`${subCardCls} p-3`}>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {isFa ? 'رنگی / سیاه‌وسفید / خالی' : 'Color / B&W / Blank'}
-                </div>
-                <div className="mt-1 text-base font-bold text-slate-800 dark:text-slate-200">
-                  <span className="text-sky-600 dark:text-sky-400">
-                    {formatLocalizedNumber(summary.colorPages, lang)}
-                  </span>{' '}
-                  /{' '}
-                  <span>{formatLocalizedNumber(summary.bwPages, lang)}</span> /{' '}
-                  <span className="text-slate-500">
-                    {formatLocalizedNumber(summary.blankPages, lang)}
-                  </span>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 dark:border-emerald-500/30 dark:bg-emerald-500/10">
-                <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                  {isFa ? 'برآورد هزینه مشتری (ریال)' : 'Estimated Cost (IRR)'}
-                </div>
-                <div className="mt-1 text-lg font-black text-emerald-700 dark:text-emerald-400">
-                  {formatLocalizedNumber(summary.estimatedCostRials, lang)}
-                </div>
-              </div>
-            </div>
-
-            {/* Breakdown by File Table */}
-            <div className="mb-4 max-h-52 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-100 text-slate-600 dark:bg-slate-950 dark:text-slate-400">
-                  <tr>
-                    <th className="px-3 py-2 text-start">
-                      {isFa ? 'نام فایل' : 'Document Name'}
-                    </th>
-                    <th className="px-3 py-2 text-center">
-                      {isFa ? 'کل صفحات' : 'Total'}
-                    </th>
-                    <th className="px-3 py-2 text-center">
-                      {isFa ? 'انتخاب‌شده' : 'Selected'}
-                    </th>
-                    <th className="px-3 py-2 text-center">
-                      {isFa ? 'رنگی' : 'Color'}
-                    </th>
-                    <th className="px-3 py-2 text-center">
-                      {isFa ? 'سیاه‌وسفید' : 'B&W'}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-200 bg-white dark:divide-slate-800 dark:bg-slate-900/50">
-                  {summary.byFile.map((f) => (
-                    <tr key={f.documentId}>
-                      <td className="px-3 py-2 font-semibold">{f.documentName}</td>
-                      <td className="px-3 py-2 text-center">
-                        {formatLocalizedNumber(f.totalPages, lang)}
-                      </td>
-                      <td className="px-3 py-2 text-center font-bold text-sky-600 dark:text-sky-400">
-                        {formatLocalizedNumber(f.selectedPages, lang)}
-                      </td>
-                      <td className="px-3 py-2 text-center">
-                        {formatLocalizedNumber(f.colorPages, lang)}
-                      </td>
-                      <td className="px-3 py-2 text-center">
-                        {formatLocalizedNumber(f.bwPages, lang)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Breakdown by Paper Size & Orientation */}
-            <div className="mb-5 flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-500 dark:text-slate-400">
-                {isFa ? 'تفکیک سایز و جهت:' : 'By Size & Orientation:'}
-              </span>
-              {summary.byPaperSize.map((b) => (
-                <span
-                  key={`${b.sizeLabel}-${b.orientation}`}
-                  className="rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
-                >
-                  {b.sizeLabel} ({b.orientation}):{' '}
-                  <b>{formatLocalizedNumber(b.selectedPages, lang)}</b>
-                </span>
-              ))}
-            </div>
-
-            <div className="flex items-center justify-between border-t border-slate-200 pt-4 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={exportCounterCsv}
-                className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
-              >
-                <Download className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                <span>
-                  {isFa ? 'خروجی جدول اکسل / CSV' : 'Export CSV Report'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setModalState('counter', false)}
-                className="rounded-xl bg-sky-600 px-5 py-2 text-xs font-bold text-white hover:bg-sky-500 cursor-pointer"
-              >
-                {isFa ? 'بستن' : 'Close'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* 1. COUNTER & GRANULAR PRICE CALCULATOR MODAL (B1 - B2) */}
+      <PriceCalculatorModal initialTab={counterModalInitialTab} />
 
       {/* 2. FULL PRINT DIALOG MODAL (G1 - G2) */}
       {showPrintModal && (
@@ -905,8 +720,8 @@ export const ModalsAndToasts: React.FC = () => {
                   >
                     <option value="all-selected">
                       {isFa
-                        ? `همه صفحات تیک‌خورده (${summary.selectedPages} صفحه)`
-                        : `All Selected Pages (${summary.selectedPages})`}
+                        ? `همه صفحات تیک‌خورده (${printSummary.selectedPages} صفحه)`
+                        : `All Selected Pages (${printSummary.selectedPages})`}
                     </option>
                     <option value="current-page">
                       {isFa ? 'فقط شیت فعلی' : 'Current Sheet Only'}
@@ -1275,8 +1090,8 @@ export const ModalsAndToasts: React.FC = () => {
                   </div>
                   <div>
                     • {isFa ? 'تعداد برگ فیزیکی در هر سری:' : 'Sheets per copy:'}{' '}
-                    <b>{summary.totalPhysicalSheets}</b> × {copies} ={' '}
-                    <b>{summary.totalPhysicalSheets * copies}</b>{' '}
+                    <b>{printSummary.totalPhysicalSheets}</b> × {copies} ={' '}
+                    <b>{printSummary.totalPhysicalSheets * copies}</b>{' '}
                     {isFa ? 'برگ' : 'sheets'} •{' '}
                     {collate
                       ? (isFa ? 'مرتب (1·2·3)' : 'Collated (1·2·3)')
@@ -1659,7 +1474,7 @@ export const ModalsAndToasts: React.FC = () => {
 
               <div>
                 <label className="mb-1 block text-slate-600 dark:text-slate-400">
-                  {isFa ? 'تعرفه صفحه سیاه‌وسفید (ریال):' : 'B&W Page Tariff (IRR):'}
+                  {isFa ? 'تعرفه A4 سیاه‌وسفید تک‌رو (ریال):' : 'A4 B&W Simplex Tariff (IRR):'}
                 </label>
                 <input
                   type="number"
@@ -1675,7 +1490,7 @@ export const ModalsAndToasts: React.FC = () => {
 
               <div>
                 <label className="mb-1 block text-slate-600 dark:text-slate-400">
-                  {isFa ? 'تعرفه صفحه رنگی (ریال):' : 'Color Page Tariff (IRR):'}
+                  {isFa ? 'تعرفه A4 رنگی تک‌رو (ریال):' : 'A4 Color Simplex Tariff (IRR):'}
                 </label>
                 <input
                   type="number"
@@ -1687,6 +1502,25 @@ export const ModalsAndToasts: React.FC = () => {
                   }
                   className={fieldCls}
                 />
+              </div>
+
+              <div className="col-span-full">
+                <button
+                  type="button"
+                  data-open-tariff-matrix
+                  onClick={() => {
+                    setModalState('settings', false);
+                    openCounterModal('tariffs');
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300 cursor-pointer"
+                >
+                  <Calculator className="h-4 w-4" />
+                  <span>
+                    {isFa
+                      ? 'ویرایش جدول تعرفه پیشرفته (سایزهای کاغذ، چاپ پشت‌ورو و پله‌های تیراژ)...'
+                      : 'Configure Full Tariff Matrix (Paper Sizes, Duplex & Print Run Tiers)...'}
+                  </span>
+                </button>
               </div>
             </div>
 

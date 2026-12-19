@@ -572,6 +572,102 @@ export interface FileCountSummary {
   blankPages: number;
 }
 
+export interface SizeTariffRatesRials {
+  bwSimplex: number;
+  bwDuplex: number;
+  colorSimplex: number;
+  colorDuplex: number;
+}
+
+export interface PrintRunTier {
+  id: string;
+  labelFa: string;
+  labelEn: string;
+  minQty: number;
+  /** null means unlimited upper bound (e.g. 1001+) */
+  maxQty: number | null;
+  /** Percentage discount relative to base tier rates when useCustomRates is false */
+  discountPercent: number;
+  /** When true, uses explicit tier-specific rates in sizeRates instead of applying discountPercent */
+  useCustomRates?: boolean;
+  /** Explicit rates per paper size for this quantity tier */
+  sizeRates?: Record<string, SizeTariffRatesRials>;
+}
+
+export interface PrintPricingConfig {
+  /** Base rates (Tier 1 / 1x) keyed by paper size ('A4', 'A3', 'A5', 'B5', 'B4', 'SRA3', 'Letter', 'Legal', 'Custom', etc.) */
+  sizeRates: Record<string, SizeTariffRatesRials>;
+  /** How duplex prices are quoted: 'per-sheet' (price per double-sided sheet) or 'per-side' (price per side in duplex mode) */
+  duplexPricingBasis: 'per-sheet' | 'per-side';
+  /** Whether quantity tiers match against total printed volume (across all copies) or print-run copies */
+  tierBasis: 'total-units' | 'copies';
+  /** Paper size source: 'auto' (1-Up uses page size; N-Up/Booklet/Poster uses output sheet size), 'sheet', or 'page' */
+  sizeBasis: 'auto' | 'sheet' | 'page';
+  /** Quantity tiers (تیراژ) */
+  tiers: PrintRunTier[];
+  /** Optional fixed setup/finishing fee per job in Rials */
+  setupFeeRials?: number;
+}
+
+export const DEFAULT_PRINT_PRICING_CONFIG: PrintPricingConfig = {
+  sizeRates: {
+    A5: { bwSimplex: 10_000, bwDuplex: 17_000, colorSimplex: 45_000, colorDuplex: 80_000 },
+    A4: { bwSimplex: 15_000, bwDuplex: 26_000, colorSimplex: 65_000, colorDuplex: 115_000 },
+    A3: { bwSimplex: 30_000, bwDuplex: 52_000, colorSimplex: 130_000, colorDuplex: 230_000 },
+    B5: { bwSimplex: 13_000, bwDuplex: 22_000, colorSimplex: 55_000, colorDuplex: 98_000 },
+    B4: { bwSimplex: 22_000, bwDuplex: 38_000, colorSimplex: 95_000, colorDuplex: 170_000 },
+    SRA3: { bwSimplex: 35_000, bwDuplex: 60_000, colorSimplex: 150_000, colorDuplex: 265_000 },
+    Letter: { bwSimplex: 15_000, bwDuplex: 26_000, colorSimplex: 65_000, colorDuplex: 115_000 },
+    Legal: { bwSimplex: 18_000, bwDuplex: 32_000, colorSimplex: 80_000, colorDuplex: 140_000 },
+    A2: { bwSimplex: 70_000, bwDuplex: 125_000, colorSimplex: 300_000, colorDuplex: 540_000 },
+    A1: { bwSimplex: 140_000, bwDuplex: 250_000, colorSimplex: 600_000, colorDuplex: 1_080_000 },
+    A0: { bwSimplex: 280_000, bwDuplex: 500_000, colorSimplex: 1_200_000, colorDuplex: 2_160_000 },
+    Custom: { bwSimplex: 20_000, bwDuplex: 35_000, colorSimplex: 85_000, colorDuplex: 150_000 },
+  },
+  duplexPricingBasis: 'per-sheet',
+  tierBasis: 'total-units',
+  sizeBasis: 'auto',
+  setupFeeRials: 0,
+  tiers: [
+    {
+      id: 'tier-1',
+      labelFa: 'تک و خُرد (۱ تا ۵۰)',
+      labelEn: 'Small Run (1–50)',
+      minQty: 1,
+      maxQty: 50,
+      discountPercent: 0,
+      useCustomRates: false,
+    },
+    {
+      id: 'tier-2',
+      labelFa: 'تیراژ متوسط (۵۱ تا ۲۰۰)',
+      labelEn: 'Medium Run (51–200)',
+      minQty: 51,
+      maxQty: 200,
+      discountPercent: 15,
+      useCustomRates: false,
+    },
+    {
+      id: 'tier-3',
+      labelFa: 'تیراژ بالا (۲۰۱ تا ۱۰۰۰)',
+      labelEn: 'High Run (201–1000)',
+      minQty: 201,
+      maxQty: 1000,
+      discountPercent: 28,
+      useCustomRates: false,
+    },
+    {
+      id: 'tier-4',
+      labelFa: 'تیراژ عمده (+۱۰۰۱)',
+      labelEn: 'Bulk Run (1001+)',
+      minQty: 1001,
+      maxQty: null,
+      discountPercent: 40,
+      useCustomRates: false,
+    },
+  ],
+};
+
 export interface CounterSummary {
   totalFiles: number;
   totalPages: number;
@@ -1134,6 +1230,7 @@ export interface VirtualPrinterConfig {
   dpi: number;
   autoImportToStudio: boolean;
   switchToStudioOnReceive: boolean;
+  autoLaunchOnPrint: boolean;
 }
 
 export interface VirtualPrinterCapturedJob {
@@ -1204,6 +1301,8 @@ export interface AppSettings {
   autoBackupRetentionDays?: number;
   /** Remembered folder path for exporting rendered pages/sheets as images. */
   defaultImageExportFolder?: string;
+  /** Granular pricing matrix across paper sizes, color/B&W, simplex/duplex, and quantity tiers (تیراژ). */
+  pricingConfig?: PrintPricingConfig;
 }
 
 /** `fast` = stored bitmap only, `crisp` = render the source page at display resolution. */
@@ -1881,7 +1980,116 @@ export function sanitizeAppSettings(raw: unknown): Partial<AppSettings> {
   if (backupRetention !== null) out.autoBackupRetentionDays = Math.round(backupRetention);
   const imageExportFolder = text(source.defaultImageExportFolder);
   if (imageExportFolder !== null) out.defaultImageExportFolder = imageExportFolder;
+  if (source.pricingConfig && typeof source.pricingConfig === 'object' && !Array.isArray(source.pricingConfig)) {
+    out.pricingConfig = sanitizePrintPricingConfig(source.pricingConfig);
+  }
   return out;
+}
+
+export function sanitizeSizeTariffRates(raw: unknown, fallback: SizeTariffRatesRials): SizeTariffRatesRials {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const rate = (val: unknown, fb: number): number =>
+    typeof val === 'number' && Number.isFinite(val) ? Math.min(100_000_000, Math.max(0, Math.round(val))) : fb;
+  return {
+    bwSimplex: rate(src.bwSimplex, fallback.bwSimplex),
+    bwDuplex: rate(src.bwDuplex, fallback.bwDuplex),
+    colorSimplex: rate(src.colorSimplex, fallback.colorSimplex),
+    colorDuplex: rate(src.colorDuplex, fallback.colorDuplex),
+  };
+}
+
+export function sanitizePrintPricingConfig(raw: unknown): PrintPricingConfig {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const sizeRates: Record<string, SizeTariffRatesRials> = {};
+  for (const [key, defRates] of Object.entries(DEFAULT_PRINT_PRICING_CONFIG.sizeRates)) {
+    sizeRates[key] = { ...defRates };
+  }
+  if (src.sizeRates && typeof src.sizeRates === 'object' && !Array.isArray(src.sizeRates)) {
+    let count = 0;
+    for (const [rawKey, rawVal] of Object.entries(src.sizeRates as Record<string, unknown>)) {
+      const cleanKey = sanitizeDriverText(rawKey).trim().slice(0, 40);
+      if (!cleanKey) continue;
+      const fb = sizeRates[cleanKey] ?? DEFAULT_PRINT_PRICING_CONFIG.sizeRates.Custom;
+      sizeRates[cleanKey] = sanitizeSizeTariffRates(rawVal, fb);
+      if (++count >= 40) break;
+    }
+  }
+  const duplexPricingBasis = src.duplexPricingBasis === 'per-side' ? 'per-side' : 'per-sheet';
+  const tierBasis = src.tierBasis === 'copies' ? 'copies' : 'total-units';
+  const sizeBasis = src.sizeBasis === 'sheet' || src.sizeBasis === 'page' ? src.sizeBasis : 'auto';
+  const setupFeeRials =
+    typeof src.setupFeeRials === 'number' && Number.isFinite(src.setupFeeRials)
+      ? Math.min(100_000_000, Math.max(0, Math.round(src.setupFeeRials)))
+      : 0;
+
+  const tiers: PrintRunTier[] = [];
+  const seenTierIds = new Set<string>();
+  if (Array.isArray(src.tiers)) {
+    for (let i = 0; i < src.tiers.length && tiers.length < 20; i++) {
+      const item = src.tiers[i];
+      if (!item || typeof item !== 'object') continue;
+      const t = item as Record<string, unknown>;
+      const id = (typeof t.id === 'string' && sanitizeDriverText(t.id).trim().slice(0, 40)) || `tier-${i + 1}`;
+      if (seenTierIds.has(id)) continue;
+      seenTierIds.add(id);
+      const minQty =
+        typeof t.minQty === 'number' && Number.isFinite(t.minQty) ? Math.max(1, Math.min(10_000_000, Math.round(t.minQty))) : 1;
+      const maxQty =
+        t.maxQty === null
+          ? null
+          : typeof t.maxQty === 'number' && Number.isFinite(t.maxQty)
+            ? Math.max(minQty, Math.min(10_000_000, Math.round(t.maxQty)))
+            : null;
+      const discountPercent =
+        typeof t.discountPercent === 'number' && Number.isFinite(t.discountPercent)
+          ? Math.max(-500, Math.min(95, Number(t.discountPercent.toFixed(2))))
+          : 0;
+      const labelFa =
+        typeof t.labelFa === 'string' && sanitizeDriverText(t.labelFa).trim()
+          ? sanitizeDriverText(t.labelFa).trim().slice(0, 80)
+          : maxQty === null
+            ? `${minQty}+`
+            : `${minQty}–${maxQty}`;
+      const labelEn =
+        typeof t.labelEn === 'string' && sanitizeDriverText(t.labelEn).trim()
+          ? sanitizeDriverText(t.labelEn).trim().slice(0, 80)
+          : maxQty === null
+            ? `${minQty}+`
+            : `${minQty}–${maxQty}`;
+      const useCustomRates = Boolean(t.useCustomRates);
+      let tierSizeRates: Record<string, SizeTariffRatesRials> | undefined;
+      if (useCustomRates && t.sizeRates && typeof t.sizeRates === 'object' && !Array.isArray(t.sizeRates)) {
+        tierSizeRates = {};
+        let c = 0;
+        for (const [rk, rv] of Object.entries(t.sizeRates as Record<string, unknown>)) {
+          const ck = sanitizeDriverText(rk).trim().slice(0, 40);
+          if (!ck) continue;
+          const fb = sizeRates[ck] ?? DEFAULT_PRINT_PRICING_CONFIG.sizeRates.Custom;
+          tierSizeRates[ck] = sanitizeSizeTariffRates(rv, fb);
+          if (++c >= 40) break;
+        }
+      }
+      tiers.push({
+        id,
+        labelFa,
+        labelEn,
+        minQty,
+        maxQty,
+        discountPercent,
+        ...(useCustomRates ? { useCustomRates: true } : {}),
+        ...(tierSizeRates ? { sizeRates: tierSizeRates } : {}),
+      });
+    }
+  }
+
+  return {
+    sizeRates,
+    duplexPricingBasis,
+    tierBasis,
+    sizeBasis,
+    setupFeeRials,
+    tiers: tiers.length > 0 ? tiers.sort((a, b) => a.minQty - b.minQty) : DEFAULT_PRINT_PRICING_CONFIG.tiers.map((t) => ({ ...t })),
+  };
 }
 
 /**

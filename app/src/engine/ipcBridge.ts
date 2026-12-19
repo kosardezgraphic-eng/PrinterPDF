@@ -614,6 +614,7 @@ export const ipcBridge = {
         dpi: storedRaw?.dpi ?? 600,
         autoImportToStudio: storedRaw?.autoImportToStudio ?? true,
         switchToStudioOnReceive: storedRaw?.switchToStudioOnReceive ?? true,
+        autoLaunchOnPrint: storedRaw?.autoLaunchOnPrint ?? true,
       },
       recentJobs: [],
     };
@@ -673,6 +674,19 @@ export const ipcBridge = {
       return api.onVirtualPrinterJob(callback);
     }
     return () => undefined;
+  },
+
+  async consumePendingVirtualPrinterJobs(): Promise<VirtualPrinterIncomingPayload[]> {
+    const api = window.printStudioAPI;
+    if (api?.isElectron && typeof api.consumePendingVirtualPrinterJobs === 'function') {
+      try {
+        const jobs = await api.consumePendingVirtualPrinterJobs();
+        return Array.isArray(jobs) ? jobs : [];
+      } catch {
+        return [];
+      }
+    }
+    return [];
   },
 
   async selectLithoFolder(): Promise<string | null> {

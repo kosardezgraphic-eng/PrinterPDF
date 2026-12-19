@@ -156,6 +156,8 @@ let pendingOpenFiles: string[] = [];
 let rendererReadyForOpenFiles = false;
 /** Jobs captured by the Windows Virtual Printer before renderer finished loading. */
 let pendingVirtualJobs: VirtualPrinterIncomingPayload[] = [];
+/** True once the renderer has mounted its virtual printer job listener. */
+let rendererReadyForVirtualJobs = false;
 
 // Keep renderer timers, PDF rasterization, and print dispatch running at full speed when minimized.
 if (app.commandLine) {
@@ -234,13 +236,32 @@ function sendOpenFiles(paths: string[]): void {
   mainWindow.webContents.send(IPC_CHANNELS.CLI_OPEN_FILES, paths);
 }
 
+function bringMainWindowToFront(stealFocus = false): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  if (!mainWindow.isVisible()) mainWindow.show();
+  if (stealFocus && process.platform === 'win32') {
+    const wasAlwaysOnTop = mainWindow.isAlwaysOnTop();
+    mainWindow.setAlwaysOnTop(true);
+    mainWindow.focus();
+    mainWindow.setAlwaysOnTop(wasAlwaysOnTop);
+  } else {
+    mainWindow.focus();
+  }
+}
+
 function sendVirtualPrinterJob(payload: VirtualPrinterIncomingPayload): void {
-  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoadingMainFrame()) {
+  if (
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    mainWindow.webContents.isLoadingMainFrame() ||
+    !rendererReadyForVirtualJobs
+  ) {
     pendingVirtualJobs = [...pendingVirtualJobs, payload];
+    bringMainWindowToFront(true);
     return;
   }
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.focus();
+  bringMainWindowToFront(true);
   mainWindow.webContents.send(IPC_CHANNELS.VIRTUAL_PRINTER_JOB_RECEIVED, payload);
 }
 
@@ -251,8 +272,11 @@ app.on('open-file', (event, filePath) => {
 
 app.on('second-instance', (_event, commandLine, workingDirectory) => {
   if (mainWindow) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.focus();
+    const wokenByVirtualPrinter = commandLine.includes('--virtual-printer-wake');
+    bringMainWindowToFront(wokenByVirtualPrinter);
+    if (wokenByVirtualPrinter) {
+      void virtualPrinterManager?.scanSpoolDir();
+    }
     // Forward CLI file paths (A2: Open with Windows / Command Line)
     sendOpenFiles(fileArguments(commandLine.slice(1), workingDirectory));
   }
@@ -271,7 +295,16 @@ async function createMainWindow(): Promise<void> {
       return sessionStore.cleanupAutoBackups(retentionDays);
     })
     .catch(() => undefined);
-  // Start spool watcher and printer sidecar in parallel without blocking BrowserWindow creation or UI load.
+  // Record host executable details and start spool watcher + printer sidecar without blocking UI load.
+  const hostLaunchArgs = app.isPackaged ? [] : [app.getAppPath()];
+  void virtualPrinterManager
+    .recordHostLaunchInfo({
+      execPath: process.execPath,
+      args: hostLaunchArgs,
+      pid: process.pid,
+      processName: path.basename(process.execPath, path.extname(process.execPath)),
+    })
+    .catch(() => undefined);
   void virtualPrinterManager
     .startWatching((payload) => {
       sendVirtualPrinterJob(payload);
@@ -347,15 +380,19 @@ async function createMainWindow(): Promise<void> {
 
   mainWindow.webContents.on('did-start-loading', () => {
     rendererReadyForOpenFiles = false;
+    rendererReadyForVirtualJobs = false;
   });
 
   mainWindow.webContents.once('did-finish-load', () => {
+    if (process.argv.includes('--virtual-printer-wake')) {
+      bringMainWindowToFront(true);
+    }
     if (rendererReadyForOpenFiles && pendingOpenFiles.length) {
       const queued = pendingOpenFiles;
       pendingOpenFiles = [];
       mainWindow?.webContents.send(IPC_CHANNELS.CLI_OPEN_FILES, queued);
     }
-    if (pendingVirtualJobs.length) {
+    if (rendererReadyForVirtualJobs && pendingVirtualJobs.length) {
       const queuedJobs = pendingVirtualJobs;
       pendingVirtualJobs = [];
       for (const jobPayload of queuedJobs) {
@@ -881,6 +918,16 @@ function registerIpcHandlers(): void {
     return virtualPrinterManager.uninstall();
   });
 
+  ipcMain.handle(IPC_CHANNELS.VIRTUAL_PRINTER_CONSUME_PENDING_JOBS, async () => {
+    rendererReadyForVirtualJobs = true;
+    await virtualPrinterManager?.scanSpoolDir().catch(() => undefined);
+    if (pendingVirtualJobs.length === 0) return [];
+    const queued = [...pendingVirtualJobs];
+    pendingVirtualJobs = [];
+    bringMainWindowToFront(true);
+    return queued;
+  });
+
   ipcMain.handle(IPC_CHANNELS.SPOOLER_LIST_JOBS, async (_e, printerName?: string) => {
     try {
       return await withSidecarDiagnostics(sidecar.listSpoolerJobs(printerName));
@@ -1366,9 +1413,14 @@ if (gotSingleInstanceLock) {
   });
 }
 
+app.on('before-quit', () => {
+  virtualPrinterManager?.markHostStopped();
+});
+
 app.on('window-all-closed', () => {
   updateBackgroundTaskProgress({ active: false, percent: 0 });
   stopLithoHotFolderWatcher();
+  virtualPrinterManager?.markHostStopped();
   virtualPrinterManager?.stopWatching();
   sidecar.stopSidecar();
   if (process.platform !== 'darwin') {

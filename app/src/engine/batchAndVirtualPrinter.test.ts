@@ -35,14 +35,25 @@ import {
   type VirtualPrinterConfig,
   type VirtualPrinterStatus,
 } from '@shared/models';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {
+  VIRTUAL_WATCHER_RUN_VALUE_NAME,
+  VirtualPrinterManager,
   buildApplyVirtualPrinterConfigScript,
   buildInstallVirtualPrinterScript,
+  buildRegisterSpoolWatcherRunKeyScript,
   buildUninstallVirtualPrinterScript,
+  buildUnregisterSpoolWatcherScript,
   buildVirtualPrinterStatusScript,
+  buildWindowsSpoolWatcherScript,
+  buildWindowsSpoolWatcherVbs,
   createDefaultVirtualPrinterConfig,
   normalizeVirtualPrinterConfig,
+  resolveVirtualQueuedDir,
 } from '../../../electron/virtualPrinter';
+import { SessionStore } from '../../../electron/sessionStore';
 import { enrichVirtualPrinterInfo } from '../../../electron/windowsPrinterFallback';
 
 const SAMPLE_PRINTER: PrinterInfo = {
@@ -142,7 +153,8 @@ describe('Standalone Batch Print Workspace & Windows Virtual Printer', () => {
       class {
         onmessage: (event: unknown) => void = () => {};
         terminate() {}
-        async postMessage(payload: { id: string; pdfBytes: Uint8Array }) {
+        async postMessage(payload: { id?: string; type?: string; pdfBytes?: Uint8Array }) {
+          if (!payload?.pdfBytes) return;
           const doc = await PDFDocument.load(payload.pdfBytes);
           const pages = doc.getPages().map((_, idx) => ({
             pageNumber: idx + 1,
@@ -428,7 +440,152 @@ describe('Standalone Batch Print Workspace & Windows Virtual Printer', () => {
     });
     expect(updateVirtualPrinterConfig).toHaveBeenCalledWith({ orientation: 'landscape' });
 
+    const autoLaunchCheckbox = container.querySelector<HTMLInputElement>(
+      'input[data-virtual-printer-auto-launch]'
+    )!;
+    expect(autoLaunchCheckbox).not.toBeNull();
+    expect(autoLaunchCheckbox.checked).toBe(true);
+    await act(async () => {
+      autoLaunchCheckbox.click();
+    });
+    expect(updateVirtualPrinterConfig).toHaveBeenCalledWith({ autoLaunchOnPrint: false });
+
     act(() => root.unmount());
+  });
+
+  it('builds Windows background spool watcher scripts & Run-key registration cleanly', () => {
+    expect(createDefaultVirtualPrinterConfig().autoLaunchOnPrint).toBe(true);
+    expect(normalizeVirtualPrinterConfig({ autoLaunchOnPrint: false }).autoLaunchOnPrint).toBe(false);
+
+    const watcherPs = buildWindowsSpoolWatcherScript({
+      spoolDir: 'C:\\Users\\Test\\AppData\\Local\\PrintStudioPro\\VirtualSpool',
+      queuedDir: 'C:\\Users\\Test\\AppData\\Local\\PrintStudioPro\\VirtualSpool\\Queued',
+      hostJsonPath: 'C:\\Users\\Test\\AppData\\Local\\PrintStudioPro\\virtual-printer-host.json',
+      hostPidPath: 'C:\\Users\\Test\\AppData\\Local\\PrintStudioPro\\app-host.pid',
+      watcherPidPath: 'C:\\Users\\Test\\AppData\\Local\\PrintStudioPro\\virtual-printer-watcher.pid',
+    });
+    expect(watcherPs).toContain('PrintStudioProVirtualSpoolWatcher');
+    expect(watcherPs).toContain('System.IO.FileSystemWatcher');
+    expect(watcherPs).toContain('--virtual-printer-wake');
+    expect(watcherPs).toContain('Test-PrintStudioHostAlive');
+    expect(watcherPs).toContain('Move-SpoolFileToQueued');
+
+    const vbs = buildWindowsSpoolWatcherVbs('C:\\App Data\\watcher.ps1');
+    expect(vbs).toContain('WScript.Shell');
+    expect(vbs).toContain('watcher.ps1');
+
+    const regPs = buildRegisterSpoolWatcherRunKeyScript('C:\\App Data\\watcher.vbs', true);
+    expect(regPs).toContain(VIRTUAL_WATCHER_RUN_VALUE_NAME);
+    expect(regPs).toContain('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run');
+    expect(regPs).toContain('wscript.exe');
+
+    const unregPs = buildUnregisterSpoolWatcherScript('C:\\App Data\\watcher.pid');
+    expect(unregPs).toContain('Remove-ItemProperty');
+    expect(unregPs).toContain(VIRTUAL_WATCHER_RUN_VALUE_NAME);
+    expect(unregPs).toContain('Stop-Process');
+  });
+
+  it('ingests multiple queued virtual prints chronologically on startup and drains cold-start IPC queue', async () => {
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'psp-vp-queue-'));
+    try {
+      const store = new SessionStore(tmpRoot, tmpRoot);
+      const manager = new VirtualPrinterManager(store, tmpRoot);
+      await manager.init();
+
+      await manager.recordHostLaunchInfo({
+        execPath: 'C:\\Program Files\\PrintStudio Pro\\PrintStudio Pro.exe',
+        args: [],
+        pid: 999999,
+      });
+      const hostRaw = JSON.parse(await fs.readFile(manager.hostJsonPath, 'utf8')) as {
+        execPath: string;
+      };
+      expect(hostRaw.execPath).toContain('PrintStudio Pro.exe');
+      const pidRaw = JSON.parse(await fs.readFile(manager.hostPidPath, 'utf8')) as { pid: number };
+      expect(pidRaw.pid).toBe(999999);
+
+      const spoolDir = path.dirname(manager.spoolFilePath);
+      const queuedDir = resolveVirtualQueuedDir(spoolDir);
+      await fs.mkdir(queuedDir, { recursive: true });
+
+      const pdf1 = await createSamplePdfBytes(1);
+      const pdf2 = await createSamplePdfBytes(2);
+      await fs.writeFile(path.join(queuedDir, 'VirtualPrint-20261217-010000-001.pdf'), pdf1);
+      await fs.writeFile(path.join(queuedDir, 'VirtualPrint-20261217-010005-002.pdf'), pdf2);
+
+      const received: string[] = [];
+      await manager.startWatching((payload) => {
+        received.push(`${payload.fileName}:${payload.job.pageCount}`);
+      });
+
+      // Wait briefly for stability check in scanSpoolDir()
+      await new Promise((r) => setTimeout(r, 700));
+      manager.stopWatching();
+      manager.markHostStopped();
+
+      expect(received).toEqual([
+        'VirtualPrint-20261217-010000-001.pdf:1',
+        'VirtualPrint-20261217-010005-002.pdf:2',
+      ]);
+
+      // Cold-start handshake in App.tsx drains queued jobs before user interaction
+      const coldPdf = await createSamplePdfBytes(3);
+      useAppStore.setState({ appMode: 'batch' });
+      (window as unknown as { printStudioAPI: unknown }).printStudioAPI = {
+        isElectron: true,
+        listPrinters: vi.fn().mockResolvedValue([SAMPLE_PRINTER]),
+        listSpoolerJobs: vi.fn().mockResolvedValue([]),
+        getPrinterStatusNote: vi.fn().mockResolvedValue(null),
+        getPrinterMargins: vi.fn().mockResolvedValue({ status: 'unavailable' }),
+        loadSettings: vi.fn().mockResolvedValue(null),
+        saveSettings: vi.fn().mockResolvedValue(true),
+        loadSettingsPresets: vi.fn().mockResolvedValue([]),
+        getVirtualPrinterStatus: vi.fn().mockResolvedValue(DEFAULT_VP_STATUS),
+        getDocumentBackupStatus: vi.fn().mockResolvedValue({
+          backupDir: '',
+          fileCount: 0,
+          totalBytes: 0,
+          latestSavedAt: null,
+        }),
+        onVirtualPrinterJob: vi.fn(() => () => undefined),
+        consumePendingVirtualPrinterJobs: vi.fn().mockResolvedValue([
+          {
+            fileName: 'VirtualPrint-ColdStart.pdf',
+            mimeType: 'application/pdf',
+            bytes: coldPdf,
+            job: {
+              id: 'vp-cold-1',
+              jobTitle: 'VirtualPrint-ColdStart.pdf',
+              fileName: 'VirtualPrint-ColdStart.pdf',
+              pageCount: 3,
+              sizeBytes: coldPdf.byteLength,
+              paperSize: 'A4',
+              orientation: 'portrait',
+              dpi: 600,
+              receivedAt: '2026-12-17T01:05:00Z',
+              source: 'windows-spool',
+            },
+          },
+        ]),
+      };
+
+      const root = createRoot(container);
+      await act(async () => {
+        root.render(React.createElement(App));
+        await new Promise((r) => setTimeout(r, 80));
+      });
+
+      const stateAfterMount = useAppStore.getState();
+      expect(stateAfterMount.documents.some((d) => d.name === 'VirtualPrint-ColdStart.pdf')).toBe(
+        true
+      );
+      expect(stateAfterMount.pages).toHaveLength(3);
+      expect(stateAfterMount.appMode).toBe('studio');
+
+      act(() => root.unmount());
+    } finally {
+      await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
+    }
   });
 
   it('automatically imports PDFs captured from Windows Virtual Printer into Studio', async () => {

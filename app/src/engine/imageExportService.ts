@@ -18,7 +18,8 @@ import type {
   SourceDocument,
   WatermarkSettings,
 } from '@shared/models';
-import { computeImpositionSheets, getSheetDimensionsMm } from './layoutEngine';
+import { computeImpositionSheets, getSheetDimensionsMm, stripTrailingEmptyDuplexSides } from './layoutEngine';
+import { buildSheetScopeOverrides, type SheetScopeOverride } from './overlayPlacements';
 import { clampPdfPageSizePt, parsePageRangeText, sanitizePdfBytes } from './pdfHelpers';
 import { BundledCMapReaderFactory, BundledStandardFontFactory } from './pdfRealRenderer';
 import { exportImposedPdf, loadPdfJsLib } from './pdfService';
@@ -627,6 +628,10 @@ export async function renderWorkspaceToImageFiles(params: {
   onProgress?.(5, 0, scopeResolution.outputCount);
 
   if (options.sourceMode === 'sheets') {
+    const sheetContextOverrides =
+      options.scope === 'selected'
+        ? buildSheetScopeOverrides(pages, scopeResolution.sourcePages, layout)
+        : undefined;
     const imposedPdfBytes = await exportImposedPdf({
       documents,
       pages: scopeResolution.sourcePages,
@@ -636,6 +641,7 @@ export async function renderWorkspaceToImageFiles(params: {
       pageNumbering,
       overlays,
       allPages: pages,
+      sheetContextOverrides,
       userName,
       onProgress: (pct) => {
         onProgress?.(Math.min(45, Math.round(pct * 0.45)), 0, scopeResolution.outputCount);
@@ -646,6 +652,29 @@ export async function renderWorkspaceToImageFiles(params: {
       sheetIndices: scopeResolution.sheetIndicesOneBased,
     });
   } else {
+    const effectiveDuplex = layout.booklet?.enabled
+      ? layout.booklet.duplexMode
+      : layout.poster?.enabled
+        ? 'none'
+        : layout.duplexMode;
+    const workspaceSheets = stripTrailingEmptyDuplexSides(
+      computeImpositionSheets(pages, layout),
+      effectiveDuplex
+    );
+    const totalWorkspaceSheets = Math.max(1, workspaceSheets.length);
+    const sheetContextByPageId = new Map<string, SheetScopeOverride>();
+    for (const s of workspaceSheets) {
+      const sheetPageIds = s.cells.flatMap((c) => (c.page ? [c.page.id] : []));
+      const info: SheetScopeOverride = {
+        sheetIndex: s.sideIndex,
+        totalSheets: totalWorkspaceSheets,
+        sheetPageIds,
+      };
+      for (const id of sheetPageIds) {
+        if (!sheetContextByPageId.has(id)) sheetContextByPageId.set(id, info);
+      }
+    }
+    const pageIndexById = new Map(pages.map((p, idx) => [p.id, idx + 1]));
     const totalPagesCount = scopeResolution.sourcePages.length;
     for (let i = 0; i < totalPagesCount; i++) {
       if (shouldCancel?.()) throw new Error('IMAGE_EXPORT_CANCELED');
@@ -654,6 +683,11 @@ export async function renderWorkspaceToImageFiles(params: {
         ? targetPage
         : { ...targetPage, selectedForPrint: true };
       const singleLayout = buildIndividualPageLayout(layout, pageForExport);
+      const sheetOverride: SheetScopeOverride = sheetContextByPageId.get(targetPage.id) ?? {
+        sheetIndex: pageIndexById.get(targetPage.id) ?? i + 1,
+        totalSheets: Math.max(1, pages.length),
+        sheetPageIds: [targetPage.id],
+      };
       const singlePdf = await exportImposedPdf({
         documents,
         pages: [pageForExport],
@@ -663,6 +697,7 @@ export async function renderWorkspaceToImageFiles(params: {
         pageNumbering,
         overlays,
         allPages: pages,
+        sheetContextOverrides: [sheetOverride],
         userName,
       });
       pdfBuffersToRender.push({

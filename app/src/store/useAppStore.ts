@@ -68,6 +68,7 @@ import {
   setCrispPreviewEnabled,
 } from '../engine/vectorPreviewBridge';
 import {
+  DEFAULT_PRINT_PRICING_CONFIG,
   applySavedHardwareDefaultsToPrinters,
   base64ToUint8Array,
   findSavedPrinterConfigKey,
@@ -560,6 +561,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   bwPageTariffRials: 15_000,
   colorPageTariffRials: 65_000,
   duplexDiscountPercent: 12,
+  pricingConfig: DEFAULT_PRINT_PRICING_CONFIG,
   autoSaveIntervalSec: 30,
   autoBackupEnabled: true,
   autoBackupIntervalMinutes: 10,
@@ -742,6 +744,7 @@ interface AppState {
 
   // Modals
   showCounterModal: boolean;
+  counterModalInitialTab: 'calculator' | 'tariffs' | 'files';
   showPrintModal: boolean;
   showSettingsModal: boolean;
   showManualDuplexModal: boolean;
@@ -958,6 +961,7 @@ interface AppState {
   exportMergedOrImposedPdf: (onlyHighlighted?: boolean, customFileName?: string) => Promise<void>;
   openPdfPreviewModal: () => Promise<void>;
   closePdfPreviewModal: () => void;
+  openCounterModal: (tab?: 'calculator' | 'tariffs' | 'files') => void;
   openSaveAsModal: (defaultFormat?: 'pdf' | 'prsp') => void;
   openExportImagesModal: () => Promise<void>;
   setImageExportOptions: (patch: Partial<ImageExportOptions>) => void;
@@ -1631,6 +1635,7 @@ export const useAppStore = create<AppState>((set, get) => {
     exportProgress: 0,
 
     showCounterModal: false,
+    counterModalInitialTab: 'calculator',
     showPrintModal: false,
     showSettingsModal: false,
     showManualDuplexModal: false,
@@ -1768,9 +1773,13 @@ export const useAppStore = create<AppState>((set, get) => {
             ...bm,
             pageIndex: existingPageCount + bm.pageIndex,
           }));
+          const importedHasHighlight = result.pages.some((p) => p.isHighlighted);
+          const nextExistingPages = importedHasHighlight
+            ? state.pages.map((p) => (p.isHighlighted ? { ...p, isHighlighted: false } : p))
+            : state.pages;
           return {
             documents: [...state.documents, ...result.documents],
-            pages: [...state.pages, ...result.pages],
+            pages: [...nextExistingPages, ...result.pages],
             bookmarks: [...state.bookmarks, ...adjustedBookmarks],
           };
         });
@@ -1993,12 +2002,18 @@ export const useAppStore = create<AppState>((set, get) => {
         const target = pageId ? state.pages.find(page => page.id === pageId) : undefined;
         if (pageId && !target) return state;
         const keepSelection = !!target && preserveSelection && target.isHighlighted;
+        const targetDoc = target ? state.documents.find(doc => doc.id === target.documentId) : undefined;
+        const batchGroupId = targetDoc?.batchGroupId;
         return {
           pages: keepSelection ? state.pages : state.pages.map(page => {
             const highlighted = page.id === target?.id;
             return page.isHighlighted === highlighted ? page : { ...page, isHighlighted: highlighted };
           }),
-          documents: target ? state.documents.map(doc => doc.id === target.documentId && doc.collapsed ? { ...doc, collapsed: false } : doc) : state.documents,
+          documents: target ? state.documents.map(doc => (
+            (doc.id === target.documentId || (batchGroupId && doc.batchGroupId === batchGroupId)) && doc.collapsed
+              ? { ...doc, collapsed: false }
+              : doc
+          )) : state.documents,
           activePageId: target?.id ?? null,
           sidebarTab: target ? 'pages' : state.sidebarTab,
           sidebarReveal: target ? { pageId: target.id, occurrenceKey } : null,
@@ -3438,7 +3453,7 @@ export const useAppStore = create<AppState>((set, get) => {
             next.push({
               ...structuredClone(basePage),
               id: `${p.id}-dup-${stamp}-${rand}`,
-              isHighlighted: true,
+              isHighlighted: false,
               ...(resolvedBm ? { bookmarkId: resolvedBm.id } : {}),
             });
           }
@@ -3759,6 +3774,7 @@ export const useAppStore = create<AppState>((set, get) => {
             next.push({
               ...structuredClone(basePage),
               id: `${p.id}-arr-${i}-${stamp}-${rand}`,
+              isHighlighted: false,
               ...(resolvedBm ? { bookmarkId: resolvedBm.id } : {}),
             });
           }
@@ -5683,14 +5699,14 @@ export const useAppStore = create<AppState>((set, get) => {
       const page=state.pages.find(p=>p.id===state.activePageId) ?? state.pages.find(p=>p.isHighlighted) ?? state.pages.find(p=>p.selectedForPrint) ?? state.pages[0];
       if(!page)return;
       const id=globalThis.crypto?.randomUUID?.() ?? `text-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-      const item:PageOverlayText={id,kind:'text',target:'page',targetScope:'current',targetPageIds:[page.id],targetSheetIndex:1,
-        xPercent:25,yPercent:25,widthPercent:50,heightPercent:15,opacity:1,rotation:0,text:'',fontSize:18,fontFamily:'Vazirmatn',color:'#000000',
-        bold:false,italic:false,underline:false,align:state.settings.language==='fa'?'right':'left',lineHeight:1.25,wordSpacingPt:0,letterSpacingPt:0};
       const layout=page.selectedForPrint ? state.layout : {...state.layout,duplexMode:'none' as const};
       const sheets=computeImpositionSheets(page.selectedForPrint ? state.pages : [{...page,selectedForPrint:true}],layout);
       const sheet=sheets.find(s=>s.cells.some(c=>c.page?.id===page.id));
       const cell=sheet?.cells.find(c=>c.page?.id===page.id);
       if(!sheet || !cell)return;
+      const item:PageOverlayText={id,kind:'text',target:'page',targetScope:'current',targetPageIds:[page.id],targetSheetIndex:sheet.sideIndex,
+        xPercent:25,yPercent:25,widthPercent:50,heightPercent:15,opacity:1,rotation:0,text:'',fontSize:18,fontFamily:'Vazirmatn',color:'#000000',
+        bold:false,italic:false,underline:false,align:state.settings.language==='fa'?'right':'left',lineHeight:1.25,wordSpacingPt:0,letterSpacingPt:0};
       get().addOverlay(item);
       set({activePageId:page.id,previewPageRequest:{pageId:page.id},activeSheetIndex:sheet.sideIndex-1,
         textEdit:{overlayId:id,occurrenceKey:`${id}-${cell.occurrenceKey??cell.cellIndex}`,text:'',ranges:[],selectionStart:0,selectionEnd:0}});
@@ -5787,6 +5803,24 @@ export const useAppStore = create<AppState>((set, get) => {
       let nextRetention = prevRetention;
       set((state) => {
         const next: AppSettings = { ...state.settings, ...patch };
+        if (
+          !patch.pricingConfig &&
+          (patch.bwPageTariffRials !== undefined || patch.colorPageTariffRials !== undefined)
+        ) {
+          const baseCfg = next.pricingConfig ?? DEFAULT_PRINT_PRICING_CONFIG;
+          const prevA4 = baseCfg.sizeRates.A4 ?? DEFAULT_PRINT_PRICING_CONFIG.sizeRates.A4;
+          next.pricingConfig = {
+            ...baseCfg,
+            sizeRates: {
+              ...baseCfg.sizeRates,
+              A4: {
+                ...prevA4,
+                ...(patch.bwPageTariffRials !== undefined ? { bwSimplex: patch.bwPageTariffRials } : {}),
+                ...(patch.colorPageTariffRials !== undefined ? { colorSimplex: patch.colorPageTariffRials } : {}),
+              },
+            },
+          };
+        }
         if (typeof next.autoBackupIntervalMinutes === 'number') {
           next.autoBackupIntervalMinutes = Math.max(
             1,
@@ -6146,7 +6180,13 @@ export const useAppStore = create<AppState>((set, get) => {
         const exportPages = onlyHighlighted
           ? targetPages.map((p) => (p.selectedForPrint ? p : { ...p, selectedForPrint: true }))
           : targetPages;
-        const { exportImposedPdf } = await import('../engine/pdfService');
+        const [{ exportImposedPdf }, { buildSheetScopeOverrides }] = await Promise.all([
+          import('../engine/pdfService'),
+          import('../engine/overlayPlacements'),
+        ]);
+        const sheetContextOverrides = onlyHighlighted
+          ? buildSheetScopeOverrides(state.pages, exportPages, state.layout)
+          : undefined;
         const pdfBytes = await exportImposedPdf({
           documents: state.documents,
           pages: exportPages,
@@ -6156,6 +6196,7 @@ export const useAppStore = create<AppState>((set, get) => {
           pageNumbering: state.pageNumbering,
           overlays: state.overlays,
           allPages: state.pages,
+          sheetContextOverrides,
           userName: state.settings.userName,
           exportOptions: state.pdfExportOptions,
           onProgress: (percent) => {
@@ -9781,7 +9822,10 @@ export const useAppStore = create<AppState>((set, get) => {
         virtualPrinterStatus: s.virtualPrinterStatus
           ? {
               ...s.virtualPrinterStatus,
-              recentJobs: [payload.job, ...s.virtualPrinterStatus.recentJobs].slice(0, 25),
+              recentJobs: [
+                payload.job,
+                ...s.virtualPrinterStatus.recentJobs.filter((j) => j.id !== payload.job.id),
+              ].slice(0, 25),
             }
           : s.virtualPrinterStatus,
       }));
@@ -9984,7 +10028,7 @@ export const useAppStore = create<AppState>((set, get) => {
       })),
 
     setModalState: (modal, open) => {
-      if (modal === 'counter') set({ showCounterModal: open });
+      if (modal === 'counter') set({ showCounterModal: open, ...(open ? { counterModalInitialTab: 'calculator' } : {}) });
       if (modal === 'print') set({ showPrintModal: open });
       if (modal === 'settings') set({ showSettingsModal: open });
       if (modal === 'manualDuplex') set({ showManualDuplexModal: open });
@@ -10001,6 +10045,9 @@ export const useAppStore = create<AppState>((set, get) => {
         }
       }
       if (modal === 'customizeMenus') set({ showCustomizeMenusModal: open });
+    },
+    openCounterModal: (tab = 'calculator') => {
+      set({ counterModalInitialTab: tab, showCounterModal: true });
     },
     openSaveAsModal: (defaultFormat = 'pdf') => {
       set({ saveAsDefaultFormat: defaultFormat, showSaveAsModal: true });

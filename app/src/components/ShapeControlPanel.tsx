@@ -43,6 +43,7 @@ import {
 } from '../engine/alignEngine';
 import { formatUnitShort, mmToUnitValue, unitStepValue, unitValueToMm } from '../engine/pageGeometry';
 import { NumericInput } from './NumericInput';
+import { OverlayScopeControl, getOverlaySelectedTargets } from './OverlayScopeControl';
 
 type PanelAlignRef = 'auto' | AlignReferenceMode;
 
@@ -151,6 +152,7 @@ export function ShapeControlPanel() {
   const caps = shapeCapabilities(item.type);
   const patch = (value: Partial<PageOverlayShape>) => updateOverlay(item.id, normalizeShapeStyle(value));
   const sheet = sheets[Math.min(activeSheetIndex, Math.max(0, sheets.length - 1))];
+  const currentPage = pages.find((p) => p.id === activePageId) ?? sheet?.cells.find((c) => c.page)?.page ?? pages[0];
   const frame = overlayPanelFrame(sheet, item, activePageId);
   const box = { width: frame.boxWidthMm, height: frame.boxHeightMm };
   const unit = settings.unit;
@@ -201,25 +203,21 @@ export function ShapeControlPanel() {
   };
 
   const setScope = (scope: OverlayScope, target: OverlayTarget = item.target) => {
-    const side = Math.min(activeSheetIndex + 1, Math.max(1, sheets.length));
-    const pageIds =
-      scope === 'current'
-        ? item.targetPageIds
-        : scope === 'selected'
-          ? pages.filter((p) => p.selectedForPrint).map((p) => p.id)
-          : item.targetPageIds;
-    const sheetIds =
-      scope === 'selected' ? sheets.filter((s) => s.cells.some((c) => c.page?.selectedForPrint)).map((s) => s.sideIndex) : [];
+    const resolved = getOverlaySelectedTargets(scope, target, pages, sheets, currentPage, sheet);
     patch({
       target,
       targetScope: scope,
-      targetPageIds: pageIds,
-      targetSheetIndex: side,
-      ...(target === 'sheet' ? { targetSheetIndices: sheetIds } : { targetSheetIndices: undefined }),
+      targetPageIds: resolved.targetPageIds,
+      targetSheetIndex: resolved.targetSheetIndex,
+      ...(target === 'sheet' ? { targetSheetIndices: resolved.targetSheetIndices } : { targetSheetIndices: undefined }),
     });
     setRange(
       scope === 'selected'
-        ? formatCoverageSelection(target === 'sheet' ? sheetIds : pages.flatMap((p, i) => (pageIds.includes(p.id) ? [i + 1] : [])))
+        ? formatCoverageSelection(
+            target === 'sheet'
+              ? (resolved.targetSheetIndices ?? [])
+              : pages.flatMap((p, i) => (resolved.targetPageIds.includes(p.id) ? [i + 1] : []))
+          )
         : ''
     );
     setRangeError(false);
@@ -299,8 +297,12 @@ export function ShapeControlPanel() {
 
   const scopes: OverlayScope[] = ['current', 'all', 'odd', 'even', 'first', 'last', 'selected'];
   const scopeLabels = isFa
-    ? ['صفحه جاری', 'همه صفحات', 'فرد', 'زوج', 'اول', 'آخر', 'انتخاب دلخواه']
-    : ['Current page', 'All pages', 'Odd', 'Even', 'First', 'Last', 'Custom selection'];
+    ? item.target === 'sheet'
+      ? ['برگه جاری', 'همه برگه‌ها', 'فرد', 'زوج', 'اول', 'آخر', 'انتخاب دلخواه']
+      : ['صفحه جاری', 'همه صفحات', 'فرد', 'زوج', 'اول', 'آخر', 'انتخاب دلخواه']
+    : item.target === 'sheet'
+      ? ['Current sheet', 'All sheets', 'Odd', 'Even', 'First', 'Last', 'Custom selection']
+      : ['Current page', 'All pages', 'Odd', 'Even', 'First', 'Last', 'Custom selection'];
 
   return (
     <aside
@@ -1199,6 +1201,15 @@ export function ShapeControlPanel() {
 
       {/* 7. Print Scope & Layer Stacking */}
       <div className={sectionCls}>
+        <OverlayScopeControl
+          item={item}
+          pages={pages}
+          sheets={sheets}
+          activePage={currentPage}
+          activeSheet={sheet}
+          fa={isFa}
+          onQuickScope={(s) => setScope(s, item.target)}
+        />
         <div className="grid grid-cols-2 gap-1.5">
           <label className="block space-y-0.5">
             <span className="text-[10px] text-slate-500 dark:text-slate-400">{isFa ? 'مبنا' : 'Attach to'}</span>
@@ -1269,13 +1280,13 @@ export function ShapeControlPanel() {
                 onClick={() => reorderOverlay(item.id, where)}
                 title={
                   (where === 'front'
-                    ? isFa ? 'انتقال به روی همه اشکال' : 'Bring above the other shapes'
+                    ? isFa ? 'انتقال به روی همه لایه‌ها' : 'Bring to front'
                     : where === 'forward'
                       ? isFa ? 'یک لایه جلوتر' : 'Bring forward'
                       : where === 'backward'
                         ? isFa ? 'یک لایه عقب‌تر' : 'Send backward'
-                        : isFa ? 'انتقال به پشت همه اشکال' : 'Send below the other shapes') +
-                  (isFa ? ' — متن و تصویر همیشه روی شکل‌ها چاپ می‌شوند' : ' — text and pictures always print above shapes')
+                        : isFa ? 'انتقال به پشت همه لایه‌ها' : 'Send to back') +
+                  (isFa ? ' — ترتیب نمایش و ذخیره دقیقاً حفظ می‌شود' : ' — stacking order is preserved in preview and exports')
                 }
                 className={btnCls}
               >

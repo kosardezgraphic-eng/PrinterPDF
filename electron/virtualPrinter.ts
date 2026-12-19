@@ -33,6 +33,7 @@ export function createDefaultVirtualPrinterConfig(): VirtualPrinterConfig {
     dpi: 600,
     autoImportToStudio: true,
     switchToStudioOnReceive: true,
+    autoLaunchOnPrint: true,
   };
 }
 
@@ -93,6 +94,10 @@ export function normalizeVirtualPrinterConfig(
       typeof patch?.switchToStudioOnReceive === 'boolean'
         ? patch.switchToStudioOnReceive
         : base.switchToStudioOnReceive,
+    autoLaunchOnPrint:
+      typeof patch?.autoLaunchOnPrint === 'boolean'
+        ? patch.autoLaunchOnPrint
+        : base.autoLaunchOnPrint,
   };
 }
 
@@ -119,6 +124,240 @@ export function resolveVirtualSpoolDir(userDataDir: string): string {
     return path.join(baseLocal, 'PrintStudioPro', 'VirtualSpool');
   }
   return path.join(userDataDir, 'VirtualSpool');
+}
+
+export function resolveVirtualQueuedDir(spoolDir: string): string {
+  return path.join(spoolDir, 'Queued');
+}
+
+export function resolveVirtualPrinterBaseDir(spoolDir: string): string {
+  return path.dirname(spoolDir);
+}
+
+export interface VirtualPrinterHostInfo {
+  execPath: string;
+  args: string[];
+  pid?: number;
+  processName?: string;
+  updatedAt?: string;
+}
+
+export const VIRTUAL_WATCHER_RUN_VALUE_NAME = 'PrintStudioProVirtualWatcher';
+
+export function buildWindowsSpoolWatcherScript(options: {
+  spoolDir: string;
+  queuedDir: string;
+  hostJsonPath: string;
+  hostPidPath: string;
+  watcherPidPath: string;
+}): string {
+  const escapedSpoolDir = escapePsSingleQuoted(options.spoolDir);
+  const escapedQueuedDir = escapePsSingleQuoted(options.queuedDir);
+  const escapedHostJson = escapePsSingleQuoted(options.hostJsonPath);
+  const escapedHostPid = escapePsSingleQuoted(options.hostPidPath);
+  const escapedWatcherPid = escapePsSingleQuoted(options.watcherPidPath);
+
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$mutexName = 'Local\\PrintStudioProVirtualSpoolWatcher'",
+    '$createdNew = $false',
+    '$mutex = New-Object System.Threading.Mutex($true, $mutexName, [ref]$createdNew)',
+    'if (-not $createdNew) { exit 0 }',
+    `$spoolDir = '${escapedSpoolDir}'`,
+    `$queuedDir = '${escapedQueuedDir}'`,
+    `$hostJsonPath = '${escapedHostJson}'`,
+    `$hostPidPath = '${escapedHostPid}'`,
+    `$watcherPidPath = '${escapedWatcherPid}'`,
+    '$script:lastLaunchUtc = [DateTime]::MinValue',
+    '',
+    'function Read-JsonFileSafe([string]$p) {',
+    '  if (-not (Test-Path -LiteralPath $p)) { return $null }',
+    '  try {',
+    '    $raw = Get-Content -LiteralPath $p -Raw -Encoding UTF8',
+    '    if (-not $raw -or -not $raw.Trim()) { return $null }',
+    '    return ($raw | ConvertFrom-Json)',
+    '  } catch { return $null }',
+    '}',
+    '',
+    'function Test-PrintStudioHostAlive {',
+    '  $pidObj = Read-JsonFileSafe $hostPidPath',
+    '  if ($pidObj -and $pidObj.pid) {',
+    '    $p = Get-Process -Id ([int]$pidObj.pid) -ErrorAction SilentlyContinue',
+    '    if ($p -and (-not $p.HasExited)) {',
+    '      $expectedName = [string]$pidObj.processName',
+    '      if ((-not $expectedName) -or ($p.ProcessName -ieq $expectedName)) {',
+    '        return $true',
+    '      }',
+    '    }',
+    '  }',
+    '  $hostObj = Read-JsonFileSafe $hostJsonPath',
+    '  if ($hostObj -and $hostObj.execPath) {',
+    '    $exe = [string]$hostObj.execPath',
+    '    $exeBase = [System.IO.Path]::GetFileName($exe)',
+    '    if ($exeBase -and ($exeBase -ine "electron.exe")) {',
+    '      $matchProc = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and ($_.Path -ieq $exe) } | Select-Object -First 1',
+    '      if ($matchProc) { return $true }',
+    '    }',
+    '  }',
+    '  return $false',
+    '}',
+    '',
+    'function Test-SpoolFileReady([string]$filePath) {',
+    '  $lastLen = -1',
+    '  $isPdf = $filePath -imatch "\\.pdf$"',
+    '  for ($i = 0; $i -lt 40; $i++) {',
+    '    if (-not (Test-Path -LiteralPath $filePath)) { return $false }',
+    '    $item = Get-Item -LiteralPath $filePath -ErrorAction SilentlyContinue',
+    '    if (-not $item -or $item.PSIsContainer) { return $false }',
+    '    $len = [int64]$item.Length',
+    '    if ($len -gt 0 -and $len -eq $lastLen) {',
+    '      try {',
+    '        $fs = [System.IO.File]::Open($filePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)',
+    '        try {',
+    '          if ($isPdf) {',
+    '            $buf = New-Object byte[] 64',
+    '            $readCount = $fs.Read($buf, 0, $buf.Length)',
+    '            $header = [System.Text.Encoding]::ASCII.GetString($buf, 0, $readCount)',
+    '            if ($header -notmatch "%PDF-") { Start-Sleep -Milliseconds 200; continue }',
+    '          }',
+    '          return $true',
+    '        } finally {',
+    '          $fs.Close()',
+    '          $fs.Dispose()',
+    '        }',
+    '      } catch {}',
+    '    }',
+    '    $lastLen = $len',
+    '    Start-Sleep -Milliseconds 200',
+    '  }',
+    '  return $false',
+    '}',
+    '',
+    'function Move-SpoolFileToQueued([string]$filePath) {',
+    '  if (-not (Test-Path -LiteralPath $filePath)) { return $null }',
+    '  New-Item -ItemType Directory -Force -Path $queuedDir | Out-Null',
+    '  $ext = [System.IO.Path]::GetExtension($filePath)',
+    '  $origBase = [System.IO.Path]::GetFileNameWithoutExtension($filePath)',
+    '  $stamp = Get-Date -Format "yyyyMMdd-HHmmss-fff"',
+    '  $rand = Get-Random -Minimum 1000 -Maximum 9999',
+    '  $targetBase = if ($origBase -imatch "^incoming-job") { "VirtualPrint-$stamp-$rand" } else { "$origBase-$stamp-$rand" }',
+    '  $destPath = Join-Path $queuedDir "$targetBase$ext"',
+    '  try {',
+    '    Move-Item -LiteralPath $filePath -Destination $destPath -Force -ErrorAction Stop',
+    '    return $destPath',
+    '  } catch {',
+    '    return $null',
+    '  }',
+    '}',
+    '',
+    'function Invoke-LaunchPrintStudioHost {',
+    '  if (([DateTime]::UtcNow - $script:lastLaunchUtc).TotalSeconds -lt 4) { return }',
+    '  $hostObj = Read-JsonFileSafe $hostJsonPath',
+    '  if (-not $hostObj -or (-not $hostObj.execPath)) { return }',
+    '  $exe = [string]$hostObj.execPath',
+    '  if (-not (Test-Path -LiteralPath $exe)) { return }',
+    '  $argList = @()',
+    '  if ($hostObj.args) {',
+    '    foreach ($a in @($hostObj.args)) {',
+    '      if ($a -and ([string]$a).Trim()) { $argList += [string]$a }',
+    '    }',
+    '  }',
+    '  $argList += "--virtual-printer-wake"',
+    '  $workDir = Split-Path -Parent $exe',
+    '  try {',
+    '    Start-Process -FilePath $exe -ArgumentList $argList -WorkingDirectory $workDir | Out-Null',
+    '    $script:lastLaunchUtc = [DateTime]::UtcNow',
+    '  } catch {}',
+    '}',
+    '',
+    'try {',
+    '  New-Item -ItemType Directory -Force -Path $spoolDir | Out-Null',
+    '  New-Item -ItemType Directory -Force -Path $queuedDir | Out-Null',
+    '  [System.IO.File]::WriteAllText($watcherPidPath, [string]$PID, [System.Text.Encoding]::UTF8)',
+    '  $fsw = New-Object System.IO.FileSystemWatcher($spoolDir)',
+    '  $fsw.IncludeSubdirectories = $false',
+    '  $fsw.Filter = "*.*"',
+    '  $fsw.NotifyFilter = [System.IO.NotifyFilters]::FileName -bor [System.IO.NotifyFilters]::Size -bor [System.IO.NotifyFilters]::LastWrite',
+    '  while ($true) {',
+    '    $spoolFiles = @(Get-ChildItem -LiteralPath $spoolDir -File -ErrorAction SilentlyContinue | Where-Object { ($_.Name -imatch "\\.(pdf|png|jpe?g|tiff?)$") -and ($_.Name -notmatch "\\.processing\\.") })',
+    '    $queuedFiles = @(Get-ChildItem -LiteralPath $queuedDir -File -ErrorAction SilentlyContinue | Where-Object { ($_.Name -imatch "\\.(pdf|png|jpe?g|tiff?)$") -and ($_.Name -notmatch "\\.processing\\.") })',
+    '    if (($spoolFiles.Count -gt 0 -or $queuedFiles.Count -gt 0) -and (-not (Test-PrintStudioHostAlive))) {',
+    '      foreach ($sf in $spoolFiles) {',
+    '        if (Test-SpoolFileReady $sf.FullName) {',
+    '          $null = Move-SpoolFileToQueued $sf.FullName',
+    '        }',
+    '      }',
+    '      $pendingNow = @(Get-ChildItem -LiteralPath $queuedDir -File -ErrorAction SilentlyContinue | Where-Object { ($_.Name -imatch "\\.(pdf|png|jpe?g|tiff?)$") -and ($_.Name -notmatch "\\.processing\\.") })',
+    '      if ($pendingNow.Count -gt 0) {',
+    '        Invoke-LaunchPrintStudioHost',
+    '      }',
+    '    }',
+    '    $null = $fsw.WaitForChanged([System.IO.WatcherChangeTypes]::All, 750)',
+    '  }',
+    '} finally {',
+    '  if (Test-Path -LiteralPath $watcherPidPath) { Remove-Item -LiteralPath $watcherPidPath -Force -ErrorAction SilentlyContinue }',
+    '  if ($fsw) { $fsw.Dispose() }',
+    '  if ($mutex) { try { $mutex.ReleaseMutex() } catch {}; $mutex.Dispose() }',
+    '}',
+  ].join('\r\n');
+}
+
+export function buildWindowsSpoolWatcherVbs(watcherScriptPath: string): string {
+  const escaped = watcherScriptPath.replace(/"/g, '""');
+  return [
+    'Set shell = CreateObject("WScript.Shell")',
+    `cmd = "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File """ & "${escaped}" & """"`,
+    'shell.Run cmd, 0, False',
+  ].join('\r\n');
+}
+
+export function buildRegisterSpoolWatcherRunKeyScript(
+  vbsPath: string,
+  launchNow = true
+): string {
+  const escapedVbs = escapePsSingleQuoted(vbsPath);
+  const runCmd = `wscript.exe //B //Nologo "${vbsPath.replace(/"/g, '""')}"`;
+  const escapedRunCmd = escapePsSingleQuoted(runCmd);
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$regPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'",
+    `New-Item -Path $regPath -Force | Out-Null`,
+    `Set-ItemProperty -Path $regPath -Name '${VIRTUAL_WATCHER_RUN_VALUE_NAME}' -Value '${escapedRunCmd}' -Type String | Out-Null`,
+    ...(launchNow
+      ? [
+          `$vbs = '${escapedVbs}'`,
+          'if (Test-Path -LiteralPath $vbs) {',
+          '  Start-Process -FilePath "wscript.exe" -ArgumentList @("//B", "//Nologo", $vbs) -WindowStyle Hidden | Out-Null',
+          '}',
+        ]
+      : []),
+    '[PSCustomObject]@{ ok = $true } | ConvertTo-Json -Compress',
+  ].join('\r\n');
+}
+
+export function buildUnregisterSpoolWatcherScript(
+  watcherPidPath: string,
+  watcherScriptName = 'virtual-printer-watcher.ps1'
+): string {
+  const escapedPidPath = escapePsSingleQuoted(watcherPidPath);
+  const escapedScriptName = escapePsSingleQuoted(watcherScriptName);
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$regPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'",
+    `Remove-ItemProperty -Path $regPath -Name '${VIRTUAL_WATCHER_RUN_VALUE_NAME}' -ErrorAction SilentlyContinue`,
+    `$pidPath = '${escapedPidPath}'`,
+    'if (Test-Path -LiteralPath $pidPath) {',
+    '  $pidRaw = (Get-Content -LiteralPath $pidPath -Raw -Encoding UTF8).Trim()',
+    '  $wpid = 0',
+    '  if ([int]::TryParse($pidRaw, [ref]$wpid) -and $wpid -gt 0) {',
+    '    Stop-Process -Id $wpid -Force -ErrorAction SilentlyContinue',
+    '  }',
+    '  Remove-Item -LiteralPath $pidPath -Force -ErrorAction SilentlyContinue',
+    '}',
+    `$scriptMarker = '${escapedScriptName}'`,
+    'Get-CimInstance -ClassName Win32_Process -Filter "Name = \'powershell.exe\'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($scriptMarker) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+    '[PSCustomObject]@{ ok = $true } | ConvertTo-Json -Compress',
+  ].join('\r\n');
 }
 
 export function buildVirtualPrinterStatusScript(
@@ -341,6 +580,8 @@ async function buildPdfFromPngSheets(
 export class VirtualPrinterManager {
   private readonly store: SessionStore;
   private readonly spoolDir: string;
+  private readonly queuedDir: string;
+  private readonly baseDir: string;
   private config: VirtualPrinterConfig = createDefaultVirtualPrinterConfig();
   private installedInWindows = false;
   private driverName: string | null = null;
@@ -348,18 +589,42 @@ export class VirtualPrinterManager {
   private lastError: string | null = null;
   private recentJobs: VirtualPrinterCapturedJob[] = [];
   private watcher: fsSync.FSWatcher | null = null;
+  private queuedWatcher: fsSync.FSWatcher | null = null;
   private pollTimer: NodeJS.Timeout | null = null;
   private onJobCallback: ((payload: VirtualPrinterIncomingPayload) => void) | null = null;
   private processingFiles = new Set<string>();
   private initialized = false;
+  private reconcileQueue: Promise<void> = Promise.resolve();
 
   constructor(store: SessionStore, userDataDir: string) {
     this.store = store;
     this.spoolDir = resolveVirtualSpoolDir(userDataDir);
+    this.queuedDir = resolveVirtualQueuedDir(this.spoolDir);
+    this.baseDir = resolveVirtualPrinterBaseDir(this.spoolDir);
   }
 
   public get spoolFilePath(): string {
     return path.join(this.spoolDir, 'incoming-job.pdf');
+  }
+
+  public get hostJsonPath(): string {
+    return path.join(this.baseDir, 'virtual-printer-host.json');
+  }
+
+  public get hostPidPath(): string {
+    return path.join(this.baseDir, 'app-host.pid');
+  }
+
+  public get watcherScriptPath(): string {
+    return path.join(this.baseDir, 'virtual-printer-watcher.ps1');
+  }
+
+  public get watcherVbsPath(): string {
+    return path.join(this.baseDir, 'virtual-printer-watcher.vbs');
+  }
+
+  public get watcherPidPath(): string {
+    return path.join(this.baseDir, 'virtual-printer-watcher.pid');
   }
 
   public async init(): Promise<void> {
@@ -368,7 +633,94 @@ export class VirtualPrinterManager {
     const saved = await this.store.loadVirtualPrinterConfig().catch(() => null);
     this.config = normalizeVirtualPrinterConfig(saved);
     await fs.mkdir(this.spoolDir, { recursive: true }).catch(() => undefined);
+    await fs.mkdir(this.queuedDir, { recursive: true }).catch(() => undefined);
     await this.refreshOsStatus();
+  }
+
+  public async recordHostLaunchInfo(info: VirtualPrinterHostInfo): Promise<void> {
+    await this.init();
+    await fs.mkdir(this.baseDir, { recursive: true }).catch(() => undefined);
+    const descriptor: VirtualPrinterHostInfo = {
+      execPath: info.execPath,
+      args: Array.isArray(info.args) ? info.args : [],
+      processName:
+        info.processName ||
+        path.basename(info.execPath, path.extname(info.execPath)),
+      updatedAt: new Date().toISOString(),
+    };
+    await fs
+      .writeFile(this.hostJsonPath, JSON.stringify(descriptor, null, 2), 'utf8')
+      .catch(() => undefined);
+
+    if (typeof info.pid === 'number' && info.pid > 0) {
+      await fs
+        .writeFile(
+          this.hostPidPath,
+          JSON.stringify({
+            pid: info.pid,
+            processName: descriptor.processName,
+            startedAt: descriptor.updatedAt,
+          }),
+          'utf8'
+        )
+        .catch(() => undefined);
+    }
+
+    await this.reconcileBackgroundWatcher();
+  }
+
+  public markHostStopped(): void {
+    try {
+      fsSync.rmSync(this.hostPidPath, { force: true });
+    } catch {
+      // Ignore cleanup error on shutdown
+    }
+  }
+
+  public reconcileBackgroundWatcher(): Promise<void> {
+    this.reconcileQueue = this.reconcileQueue
+      .catch(() => undefined)
+      .then(async () => {
+        if (process.platform !== 'win32') return;
+        const shouldRun =
+          this.installedInWindows &&
+          this.config.enabled &&
+          this.config.autoLaunchOnPrint;
+
+        if (shouldRun) {
+          await fs.mkdir(this.baseDir, { recursive: true }).catch(() => undefined);
+          await fs.mkdir(this.spoolDir, { recursive: true }).catch(() => undefined);
+          await fs.mkdir(this.queuedDir, { recursive: true }).catch(() => undefined);
+          const watcherPs = buildWindowsSpoolWatcherScript({
+            spoolDir: this.spoolDir,
+            queuedDir: this.queuedDir,
+            hostJsonPath: this.hostJsonPath,
+            hostPidPath: this.hostPidPath,
+            watcherPidPath: this.watcherPidPath,
+          });
+          const watcherVbs = buildWindowsSpoolWatcherVbs(this.watcherScriptPath);
+          await fs.writeFile(this.watcherScriptPath, '\uFEFF' + watcherPs, 'utf8');
+          await fs.writeFile(this.watcherVbsPath, watcherVbs, 'utf8');
+
+          const regPs = buildRegisterSpoolWatcherRunKeyScript(this.watcherVbsPath, true);
+          await execFileAsync(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', regPs],
+            { timeout: 8000, windowsHide: true, encoding: 'utf8' }
+          ).catch(() => undefined);
+        } else {
+          const unregPs = buildUnregisterSpoolWatcherScript(
+            this.watcherPidPath,
+            path.basename(this.watcherScriptPath)
+          );
+          await execFileAsync(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', unregPs],
+            { timeout: 8000, windowsHide: true, encoding: 'utf8' }
+          ).catch(() => undefined);
+        }
+      });
+    return this.reconcileQueue;
   }
 
   public getConfig(): VirtualPrinterConfig {
@@ -444,6 +796,7 @@ export class VirtualPrinterManager {
       }
     }
 
+    await this.reconcileBackgroundWatcher();
     return this.getStatus(false);
   }
 
@@ -457,6 +810,7 @@ export class VirtualPrinterManager {
     const ps1File = path.join(os.tmpdir(), `printstudio-vp-install-${Date.now()}.ps1`);
     try {
       await fs.mkdir(this.spoolDir, { recursive: true });
+      await fs.mkdir(this.queuedDir, { recursive: true });
       const script = buildInstallVirtualPrinterScript(
         this.config.printerName,
         this.spoolFilePath,
@@ -474,7 +828,9 @@ export class VirtualPrinterManager {
     } finally {
       await fs.rm(ps1File, { force: true }).catch(() => undefined);
     }
-    return this.getStatus(true);
+    const status = await this.getStatus(true);
+    await this.reconcileBackgroundWatcher();
+    return status;
   }
 
   public async uninstall(): Promise<VirtualPrinterStatus> {
@@ -485,6 +841,16 @@ export class VirtualPrinterManager {
 
     const ps1File = path.join(os.tmpdir(), `printstudio-vp-uninstall-${Date.now()}.ps1`);
     try {
+      const unregPs = buildUnregisterSpoolWatcherScript(
+        this.watcherPidPath,
+        path.basename(this.watcherScriptPath)
+      );
+      await execFileAsync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', unregPs],
+        { timeout: 8000, windowsHide: true, encoding: 'utf8' }
+      ).catch(() => undefined);
+
       const script = buildUninstallVirtualPrinterScript(
         this.config.printerName,
         this.spoolFilePath
@@ -495,6 +861,10 @@ export class VirtualPrinterManager {
         ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', ps1File],
         { timeout: 45000, windowsHide: true, encoding: 'utf8' }
       );
+      await fs.rm(this.watcherScriptPath, { force: true }).catch(() => undefined);
+      await fs.rm(this.watcherVbsPath, { force: true }).catch(() => undefined);
+      await fs.rm(this.watcherPidPath, { force: true }).catch(() => undefined);
+      await fs.rm(this.queuedDir, { recursive: true, force: true }).catch(() => undefined);
       this.lastError = null;
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error);
@@ -509,9 +879,13 @@ export class VirtualPrinterManager {
   ): Promise<void> {
     await this.init();
     this.onJobCallback = onJob;
-    if (this.watcher || this.pollTimer) return;
+    if (this.watcher || this.pollTimer) {
+      void this.scanSpoolDir();
+      return;
+    }
 
     await fs.mkdir(this.spoolDir, { recursive: true }).catch(() => undefined);
+    await fs.mkdir(this.queuedDir, { recursive: true }).catch(() => undefined);
     try {
       this.watcher = fsSync.watch(this.spoolDir, (_eventType, filename) => {
         if (!filename) return;
@@ -525,6 +899,20 @@ export class VirtualPrinterManager {
       this.watcher = null;
     }
 
+    try {
+      this.queuedWatcher = fsSync.watch(this.queuedDir, (_eventType, filename) => {
+        if (!filename) return;
+        const fullPath = path.join(this.queuedDir, filename.toString());
+        void this.tryIngestSpoolFile(fullPath, 'windows-spool');
+      });
+      this.queuedWatcher.on('error', () => {
+        // Polling fallback continues safely
+      });
+    } catch {
+      this.queuedWatcher = null;
+    }
+
+    void this.scanSpoolDir();
     this.pollTimer = setInterval(() => {
       void this.scanSpoolDir();
     }, 1200);
@@ -539,17 +927,35 @@ export class VirtualPrinterManager {
       }
       this.watcher = null;
     }
+    if (this.queuedWatcher) {
+      try {
+        this.queuedWatcher.close();
+      } catch {
+        // Ignore close error
+      }
+      this.queuedWatcher = null;
+    }
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
   }
 
-  private async scanSpoolDir(): Promise<void> {
+  public async scanSpoolDir(): Promise<void> {
     if (!this.config.enabled) return;
     try {
-      const entries = await fs.readdir(this.spoolDir);
+      const queuedEntries = await fs.readdir(this.queuedDir).catch(() => [] as string[]);
+      queuedEntries.sort((a, b) => a.localeCompare(b));
+      for (const name of queuedEntries) {
+        if (name.includes('.processing.')) continue;
+        if (!/\.(pdf|png|jpe?g|tiff?)$/i.test(name)) continue;
+        await this.tryIngestSpoolFile(path.join(this.queuedDir, name), 'windows-spool');
+      }
+
+      const entries = await fs.readdir(this.spoolDir).catch(() => [] as string[]);
+      entries.sort((a, b) => a.localeCompare(b));
       for (const name of entries) {
+        if (name.includes('.processing.')) continue;
         if (!/\.(pdf|png|jpe?g|tiff?)$/i.test(name)) continue;
         await this.tryIngestSpoolFile(path.join(this.spoolDir, name), 'windows-spool');
       }
@@ -562,38 +968,58 @@ export class VirtualPrinterManager {
     filePath: string,
     source: VirtualPrinterCapturedJob['source']
   ): Promise<void> {
-    if (!this.config.enabled || this.processingFiles.has(filePath)) return;
+    const fileNameOnly = path.basename(filePath);
+    if (!this.config.enabled || this.processingFiles.has(filePath) || fileNameOnly.includes('.processing.')) {
+      return;
+    }
     if (!/\.(pdf|png|jpe?g|tiff?)$/i.test(filePath)) return;
 
     this.processingFiles.add(filePath);
+    let claimedPath: string | null = null;
     try {
       let lastSize = -1;
       for (let attempt = 0; attempt < 15; attempt++) {
         const stat = await fs.stat(filePath).catch(() => null);
         if (!stat || !stat.isFile()) return;
         if (stat.size > 0 && stat.size === lastSize) {
-          break;
+          const handle = await fs.open(filePath, 'r+').catch(() => null);
+          if (handle) {
+            await handle.close().catch(() => undefined);
+            break;
+          }
+          if (attempt >= 4) break;
         }
         lastSize = stat.size;
         await new Promise((r) => setTimeout(r, 250));
       }
 
-      const raw = await fs.readFile(filePath).catch(() => null);
-      if (!raw || raw.byteLength === 0) return;
+      const preCheck = await fs.readFile(filePath).catch(() => null);
+      if (!preCheck || preCheck.byteLength === 0) return;
 
       const isPdf = /\.pdf$/i.test(filePath);
       if (isPdf) {
-        const header = raw.subarray(0, Math.min(16, raw.byteLength)).toString('ascii');
+        const header = preCheck.subarray(0, Math.min(32, preCheck.byteLength)).toString('ascii');
         if (!header.includes('%PDF-')) return;
       }
 
-      await fs.rm(filePath, { force: true }).catch(() => undefined);
+      const processingCandidate = `${filePath}.processing.${Date.now()}.${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        await fs.rename(filePath, processingCandidate);
+        claimedPath = processingCandidate;
+      } catch {
+        return;
+      }
+
+      const raw = await fs.readFile(claimedPath).catch(() => null);
+      await fs.rm(claimedPath, { force: true }).catch(() => undefined);
+      claimedPath = null;
+      if (!raw || raw.byteLength === 0) return;
 
       const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
       const stamp = new Date();
-      const baseTitle = path.basename(filePath).startsWith('incoming-job')
+      const baseTitle = fileNameOnly.startsWith('incoming-job')
         ? `VirtualPrint-${stamp.toISOString().replace(/[:.]/g, '-').slice(0, 19)}.pdf`
-        : path.basename(filePath);
+        : fileNameOnly;
       const ext = path.extname(baseTitle).toLowerCase();
       const mimeType =
         ext === '.png'
@@ -626,6 +1052,9 @@ export class VirtualPrinterManager {
         bytes,
       });
     } finally {
+      if (claimedPath) {
+        await fs.rm(claimedPath, { force: true }).catch(() => undefined);
+      }
       this.processingFiles.delete(filePath);
     }
   }

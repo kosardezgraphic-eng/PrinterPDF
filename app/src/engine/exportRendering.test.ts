@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Path2D, createCanvas, loadImage } from '@napi-rs/canvas';
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRawStream, PDFStream, decodePDFRawStream, rgb } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFStream, decodePDFRawStream, rgb } from 'pdf-lib';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import type { PageItem, PageOverlay, SourceDocument } from '@shared/models';
 import { DEFAULT_EFFECTS, DEFAULT_LAYOUT, useAppStore } from '../store/useAppStore';
@@ -1008,6 +1008,177 @@ class TestOffscreenCanvas {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('honors unified cross-type overlay z-order in PDF export (shape after image covers image)', async () => {
+    const source = await PDFDocument.create();
+    source.addPage([100, 100]).drawRectangle({ x: 0, y: 0, width: 100, height: 100, color: rgb(1, 1, 1) });
+    const doc = { id: 'd', fileType: 'pdf', rawBytes: await source.save() } as SourceDocument;
+
+    const blueCanvas = createCanvas(40, 40);
+    const bCtx = blueCanvas.getContext('2d');
+    bCtx.fillStyle = '#0000ff';
+    bCtx.fillRect(0, 0, 40, 40);
+    const blueDataUrl = `data:image/png;base64,${Buffer.from(await blueCanvas.encode('png')).toString('base64')}`;
+
+    const imageOverlay: PageOverlay = {
+      id: 'img-1',
+      kind: 'image',
+      name: 'blue',
+      src: blueDataUrl,
+      naturalWidth: 40,
+      naturalHeight: 40,
+      target: 'sheet',
+      targetScope: 'all',
+      targetPageIds: [],
+      targetSheetIndex: 1,
+      xPercent: 10,
+      yPercent: 10,
+      widthPercent: 80,
+      heightPercent: 80,
+      opacity: 1,
+      rotation: 0,
+    };
+    const shapeOverlay: PageOverlay = {
+      id: 'shp-1',
+      kind: 'shape',
+      type: 'rectangle',
+      target: 'sheet',
+      targetScope: 'all',
+      targetPageIds: [],
+      targetSheetIndex: 1,
+      xPercent: 20,
+      yPercent: 20,
+      widthPercent: 60,
+      heightPercent: 60,
+      opacity: 1,
+      rotation: 0,
+      fillColor: '#ff0000',
+      strokeColor: '#ff0000',
+      strokeWidth: 0,
+      strokeStyle: 'solid',
+      borderRadius: 0,
+    };
+
+    const shapeOnTop = await exportImposedPdf({
+      documents: [doc],
+      pages: [{ ...page(0), widthMm: 100 * ptToMm }],
+      layout,
+      effects: { ...DEFAULT_EFFECTS, enabled: false },
+      watermark: { ...getDefaultWatermarkSettings(), enabled: false },
+      pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
+      overlays: [imageOverlay, shapeOverlay],
+      allPages: [{ ...page(0), widthMm: 100 * ptToMm }],
+      userName: 'test',
+    });
+    const imgTop = await render(shapeOnTop);
+    expect(pixel(imgTop, 50, 50)[0]).toBeGreaterThan(230);
+    expect(pixel(imgTop, 50, 50)[2]).toBeLessThan(25);
+    // Border ring outside the shape still shows the blue image beneath
+    expect(pixel(imgTop, 15, 50)[2]).toBeGreaterThan(230);
+
+    const imageOnTop = await exportImposedPdf({
+      documents: [doc],
+      pages: [{ ...page(0), widthMm: 100 * ptToMm }],
+      layout,
+      effects: { ...DEFAULT_EFFECTS, enabled: false },
+      watermark: { ...getDefaultWatermarkSettings(), enabled: false },
+      pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
+      overlays: [shapeOverlay, imageOverlay],
+      allPages: [{ ...page(0), widthMm: 100 * ptToMm }],
+      userName: 'test',
+    });
+    const imgBottom = await render(imageOnTop);
+    expect(pixel(imgBottom, 50, 50)[2]).toBeGreaterThan(230);
+    expect(pixel(imgBottom, 50, 50)[0]).toBeLessThan(25);
+  });
+
+  it('applies stroke borderOpacity and default round lineCap for stroked-only shapes in PDF export', async () => {
+    const source = await PDFDocument.create();
+    source.addPage([100, 100]).drawRectangle({ x: 0, y: 0, width: 100, height: 100, color: rgb(1, 1, 1) });
+    const doc = { id: 'd', fileType: 'pdf', rawBytes: await source.save() } as SourceDocument;
+
+    const lineOverlay: PageOverlay = {
+      id: 'line-1',
+      kind: 'shape',
+      type: 'line',
+      target: 'sheet',
+      targetScope: 'all',
+      targetPageIds: [],
+      targetSheetIndex: 1,
+      xPercent: 10,
+      yPercent: 40,
+      widthPercent: 80,
+      heightPercent: 20,
+      opacity: 0.45,
+      rotation: 0,
+      fillColor: 'transparent',
+      strokeColor: '#ff0000',
+      strokeWidth: 4,
+      strokeStyle: 'solid',
+      borderRadius: 0,
+    };
+
+    const output = await exportImposedPdf({
+      documents: [doc],
+      pages: [{ ...page(0), widthMm: 100 * ptToMm }],
+      layout,
+      effects: { ...DEFAULT_EFFECTS, enabled: false },
+      watermark: { ...getDefaultWatermarkSettings(), enabled: false },
+      pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
+      overlays: [lineOverlay],
+      allPages: [{ ...page(0), widthMm: 100 * ptToMm }],
+      userName: 'test',
+    });
+
+    const pdf = await PDFDocument.load(output);
+    const pdfPage = pdf.getPage(0);
+    const resources = pdfPage.node.Resources();
+    const extGState = resources?.lookupMaybe(PDFName.of('ExtGState'), PDFDict);
+    expect(extGState).toBeDefined();
+    let hasStrokeAlpha = false;
+    if (extGState) {
+      for (const [, val] of extGState.entries()) {
+        const dict = pdf.context.lookup(val);
+        if (dict instanceof PDFDict) {
+          const caUpper = dict.lookupMaybe(PDFName.of('CA'), PDFNumber)?.asNumber();
+          if (caUpper !== undefined && caUpper > 0 && caUpper < 0.5) hasStrokeAlpha = true;
+        }
+      }
+    }
+    expect(hasStrokeAlpha).toBe(true);
+
+    const contentsRef = pdfPage.node.Contents();
+    const streamObjs = contentsRef instanceof PDFArray
+      ? Array.from({ length: contentsRef.size() }, (_, i) => pdf.context.lookup(contentsRef.get(i)))
+      : [pdf.context.lookup(contentsRef)];
+    const decoded = streamObjs
+      .filter((s): s is PDFRawStream => s instanceof PDFRawStream)
+      .map((s) => new TextDecoder().decode(decodePDFRawStream(s).decode()))
+      .join('\n');
+    expect(decoded).toContain('1 J');
+  });
+
+  it('targets addTextOverlay to the active sheet sideIndex', () => {
+    const pages = [1, 2].map((n) => ({
+      ...page(0),
+      id: `p${n}`,
+      sourcePageNumber: n,
+      widthMm: 100 * ptToMm,
+      isHighlighted: n === 2,
+    }));
+    useAppStore.setState({
+      pages,
+      documents: [],
+      layout,
+      overlays: [],
+      activeSheetIndex: 1,
+      activePageId: 'p2',
+    });
+    useAppStore.getState().addTextOverlay();
+    const created = useAppStore.getState().overlays[0];
+    expect(created?.kind).toBe('text');
+    expect(created?.targetSheetIndex).toBe(2);
   });
 });
 

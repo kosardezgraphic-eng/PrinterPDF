@@ -70,6 +70,7 @@ export const IPC_CHANNELS = {
   VIRTUAL_PRINTER_INSTALL: 'virtual-printer:install',
   VIRTUAL_PRINTER_UNINSTALL: 'virtual-printer:uninstall',
   VIRTUAL_PRINTER_JOB_RECEIVED: 'virtual-printer:job-received',
+  VIRTUAL_PRINTER_CONSUME_PENDING_JOBS: 'virtual-printer:consume-pending-jobs',
 
   // Spooler Queue Manager (I3)
   SPOOLER_LIST_JOBS: 'spooler:list-jobs',
@@ -218,6 +219,8 @@ export interface PrintStudioElectronAPI {
   installVirtualPrinter(): Promise<VirtualPrinterStatus>;
   uninstallVirtualPrinter(): Promise<VirtualPrinterStatus>;
   onVirtualPrinterJob(callback: (payload: VirtualPrinterIncomingPayload) => void): () => void;
+  /** Drains any virtual printer jobs captured before the renderer mounted its listener. */
+  consumePendingVirtualPrinterJobs?: () => Promise<VirtualPrinterIncomingPayload[]>;
   saveAutoSaveSession(project: PspProjectFile): Promise<boolean>;
   loadAutoSaveSession(): Promise<PspProjectFile | null>;
   saveProjectFile?: (request: ProjectSaveRequest) => Promise<ProjectSaveResult>;
