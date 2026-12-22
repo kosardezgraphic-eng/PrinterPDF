@@ -28,6 +28,7 @@ import { buildSheetPresetRows, findPresetIdByShortcut } from './engine/sheetPres
 import { formatShortcut } from '@shared/models';
 import { listenForNativeOpenFiles } from './engine/nativeFiles';
 import { ipcBridge } from './engine/ipcBridge';
+import { handleStudioShortcutKey } from './engine/keyboardShortcuts';
 
 /** Whether this page load has already read the persisted settings back (see the effect in `App`). */
 let preferencesRestored = false;
@@ -169,6 +170,14 @@ export const App: React.FC = () => {
     document.documentElement.setAttribute('lang', settings.language);
   }, [settings.language]);
 
+  // Warm-load pdfService in the background so clicking Print dispatches immediately.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void import('./engine/pdfService').catch(() => undefined);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   // Principle #1: Prevent any Unhandled Promise Rejection from crashing or going silent
   useEffect(() => {
     const onUnhandledRejection = (event: PromiseRejectionEvent) => {
@@ -189,13 +198,6 @@ export const App: React.FC = () => {
 
   // Comprehensive Keyboard Shortcuts & Clipboard Paste (A1)
   useEffect(() => {
-    const getTargetPageIds = (state: ReturnType<typeof useAppStore.getState>) => {
-      const highlighted = state.pages.filter((p) => p.isHighlighted).map((p) => p.id);
-      if (highlighted.length > 0) return highlighted;
-      if (state.activePageId) return [state.activePageId];
-      return state.pages.length > 0 ? [state.pages[0].id] : [];
-    };
-
     const onKeyDown = (e: KeyboardEvent) => {
       const chord = formatShortcut(e);
       if (chord) {
@@ -269,172 +271,8 @@ export const App: React.FC = () => {
         }
         return;
       }
-      const ctrl = e.ctrlKey || e.metaKey;
-      const rawLowerKey = e.key.toLowerCase();
-      const lowerKey = /^[a-z]$/.test(rawLowerKey)
-        ? rawLowerKey
-        : e.code && /^Key[A-Z]$/.test(e.code)
-          ? e.code.slice(3).toLowerCase()
-          : rawLowerKey;
 
-      if (e.shiftKey && !ctrl && !e.altKey && (e.key === 'Insert' || e.code === 'Insert')) {
-        if (target?.tagName === 'SELECT') return;
-        e.preventDefault();
-        state.insertBlankPagesAfter(getTargetPageIds(state));
-        return;
-      }
-
-      if (ctrl && e.altKey && !e.shiftKey && lowerKey === 's') {
-        e.preventDefault();
-        void state.exportMergedOrImposedPdf(false);
-        return;
-      }
-
-      if (ctrl && !e.altKey) {
-        if (lowerKey === 'z' && !e.shiftKey) {
-          e.preventDefault();
-          state.undo();
-          return;
-        }
-        if (lowerKey === 'y' || (e.shiftKey && lowerKey === 'z')) {
-          e.preventDefault();
-          state.redo();
-          return;
-        }
-        if (lowerKey === 'p' && e.shiftKey) {
-          e.preventDefault();
-          state.setModalState('print', true);
-          return;
-        }
-        if (lowerKey === 'p' && !e.shiftKey) {
-          e.preventDefault();
-          void state.silentPrintNow();
-          return;
-        }
-        if (lowerKey === 's' && !e.shiftKey) {
-          e.preventDefault();
-          state.savePspProject();
-          return;
-        }
-        if (lowerKey === 'a' && e.shiftKey) {
-          e.preventDefault();
-          state.savePspProjectAs();
-          return;
-        }
-        if (lowerKey === 'o' && e.shiftKey) {
-          e.preventDefault();
-          window.dispatchEvent(new CustomEvent('printstudio:open-psp'));
-          return;
-        }
-        if (lowerKey === 'o' && !e.shiftKey) {
-          e.preventDefault();
-          window.dispatchEvent(new CustomEvent('printstudio:add-files'));
-          return;
-        }
-        if (lowerKey === 'd') {
-          e.preventDefault();
-          state.duplicatePages(getTargetPageIds(state));
-          return;
-        }
-        if (lowerKey === 'a' && !e.shiftKey) {
-          e.preventDefault();
-          state.selectAllForPrint(true);
-          return;
-        }
-        if (lowerKey === 'i' && !e.shiftKey) {
-          e.preventDefault();
-          state.toggleGlobalInvert();
-          return;
-        }
-        if (lowerKey === 'r' && !e.shiftKey) {
-          e.preventDefault();
-          if (state.editScope === 'current' && state.layout.placementMode === 'step-and-repeat') {
-            const activePage =
-              state.pages.find((p) => p.id === state.activePageId && p.isHighlighted) ??
-              state.pages.find((p) => p.isHighlighted) ??
-              state.pages[0];
-            if (activePage && state.activeOccurrenceKey) {
-              state.rotateCell(activePage.id, state.activeOccurrenceKey, 90);
-              return;
-            }
-          }
-          const targetIds =
-            state.editScope === 'all'
-              ? state.pages.map((p) => p.id)
-              : state.editScope === 'current' && state.activePageId
-                ? [state.activePageId]
-                : getTargetPageIds(state);
-          if (targetIds.length > 0) {
-            state.rotatePages(targetIds, 90);
-          }
-          return;
-        }
-        if ((e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') && !e.shiftKey) {
-          e.preventDefault();
-          state.triggerFitPage();
-          return;
-        }
-        if (lowerKey === 'g' && e.shiftKey) {
-          e.preventDefault();
-          state.setSnapToGridEnabled(!state.snapToGridEnabled);
-          return;
-        }
-        if (lowerKey === 'g' && !e.shiftKey) {
-          e.preventDefault();
-          state.setShowRulers(!state.showRulers);
-          return;
-        }
-        if (lowerKey === 'm' && !e.shiftKey) {
-          e.preventDefault();
-          state.setSnapEnabled(!state.snapEnabled);
-          return;
-        }
-        if (e.key === '/' || e.key === '?' || e.code === 'Slash') {
-          e.preventDefault();
-          state.setModalState('shortcuts', !state.showShortcutsModal);
-          return;
-        }
-      }
-
-      if (target && (target.tagName === 'SELECT' || target.tagName === 'INPUT')) {
-        return;
-      }
-
-      if (e.key === 'Delete' || e.key === 'Backspace' || e.key === 'Escape') {
-        if (state.spendEraseKey(e.key)) {
-          e.preventDefault();
-          return;
-        }
-      }
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        const selectedOverlayList =
-          state.selectedOverlayIds.length > 0
-            ? state.selectedOverlayIds
-            : state.selectedOverlayId
-              ? [state.selectedOverlayId]
-              : [];
-        if (selectedOverlayList.length > 0) {
-          e.preventDefault();
-          if (selectedOverlayList.length > 1) {
-            state.removeOverlays(selectedOverlayList);
-          } else {
-            state.removeOverlay(selectedOverlayList[0]);
-          }
-          return;
-        }
-        e.preventDefault();
-        state.deletePages(getTargetPageIds(state));
-        return;
-      }
-      if (!ctrl && !e.altKey && (e.key === '+' || e.key === '=')) {
-        e.preventDefault();
-        state.setZoomPercent(state.zoomPercent + 15);
-        return;
-      }
-      if (!ctrl && !e.altKey && e.key === '-') {
-        e.preventDefault();
-        state.setZoomPercent(state.zoomPercent - 15);
-      }
+      handleStudioShortcutKey(e, state);
     };
 
     const onWindowDragOver = (e: DragEvent) => {

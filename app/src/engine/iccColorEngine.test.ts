@@ -14,7 +14,7 @@ import {
   extractWebpIccProfile,
   parseIccProfile,
 } from './iccColorEngine';
-import { decodeJpegRawSamples } from './jpegCmykDecoder';
+import { decodeJpegRawSamples, detectCmykPolarityFix } from './jpegCmykDecoder';
 import { decodeUniversalImageToPages } from './universalImageDecoder';
 import { exportImposedPdf, importFilesBatch } from './pdfService';
 import { DEFAULT_EFFECTS, DEFAULT_LAYOUT } from '../store/useAppStore';
@@ -756,5 +756,196 @@ describe('ICC Color Profile Engine & CMYK / Wide-Gamut Decoding', () => {
     expect(px[0]).toBeLessThan(60);
     expect(px[1]).toBeLessThan(180); // Muted press cyan from embedded Lab LUT, not neon 255
     expect(px[2]).toBeGreaterThan(150);
+  });
+
+  it('recovers non-standard CMY-inverted/K-normal and stripped-APP14 CMYK JPEGs without false positives', () => {
+    type P = [number, number, number, number];
+    const make = (mix: Array<[P, number]>): Uint8Array => {
+      const arr: number[] = [];
+      for (const [p, count] of mix) for (let i = 0; i < count; i++) arr.push(p[0], p[1], p[2], p[3]);
+      return new Uint8Array(arr);
+    };
+    const invCMY = (p: P): P => [255 - p[0], 255 - p[1], 255 - p[2], p[3]];
+    const invAll = (p: P): P => [255 - p[0], 255 - p[1], 255 - p[2], 255 - p[3]];
+
+    const WHITE: P = [0, 0, 0, 0];
+    const SUIT: P = [190, 170, 170, 225];
+    const SKIN: P = [30, 85, 105, 0];
+    const GOLD: P = [25, 75, 230, 10];
+    const PALM: P = [195, 50, 240, 25];
+    const RED: P = [0, 240, 240, 0];
+    const KBLACK: P = [0, 0, 0, 255];
+
+    // Should recover CMY-inverted / K-normal (matches the reported label screenshot)
+    expect(
+      detectCmykPolarityFix(
+        make([
+          [invCMY(WHITE), 35],
+          [invCMY(SUIT), 30],
+          [invCMY(SKIN), 10],
+          [invCMY(GOLD), 15],
+          [invCMY(PALM), 5],
+          [invCMY(RED), 5],
+        ]),
+        true
+      )
+    ).toBe('invert-cmy');
+
+    // Should recover full-bleed CMY-inverted / K-normal portrait with 0% white margin
+    expect(
+      detectCmykPolarityFix(
+        make([
+          [invCMY(SUIT), 45],
+          [invCMY(SKIN), 15],
+          [invCMY(GOLD), 20],
+          [invCMY(PALM), 10],
+          [invCMY(RED), 10],
+        ]),
+        true
+      )
+    ).toBe('invert-cmy');
+
+    // Should recover white-paper + K-only black text document with inverted CMY
+    expect(
+      detectCmykPolarityFix(
+        make([
+          [invCMY(WHITE), 80],
+          [invCMY(KBLACK), 20],
+        ]),
+        true
+      )
+    ).toBe('invert-cmy');
+
+    // Should recover stripped-APP14 Adobe-inverted CMYK (all 4 channels inverted)
+    expect(
+      detectCmykPolarityFix(
+        make([
+          [invAll(WHITE), 35],
+          [invAll(SUIT), 30],
+          [invAll(SKIN), 10],
+          [invAll(GOLD), 15],
+          [invAll(PALM), 5],
+          [invAll(RED), 5],
+        ]),
+        false
+      )
+    ).toBe('invert-all');
+
+    // Must NOT trigger on normal CMYK images, vibrant posters w/ K-only text, or solid swatches
+    expect(
+      detectCmykPolarityFix(
+        make([
+          [WHITE, 35],
+          [SUIT, 30],
+          [SKIN, 10],
+          [GOLD, 15],
+          [PALM, 5],
+          [RED, 5],
+        ]),
+        true
+      )
+    ).toBe('none');
+    expect(
+      detectCmykPolarityFix(
+        make([
+          [RED, 50],
+          [[240, 120, 0, 0], 25],
+          [KBLACK, 25],
+        ]),
+        true
+      )
+    ).toBe('none');
+    expect(
+      detectCmykPolarityFix(
+        make([
+          [WHITE, 85],
+          [KBLACK, 15],
+        ]),
+        true
+      )
+    ).toBe('none');
+    expect(detectCmykPolarityFix(make([[SUIT, 60], [WHITE, 20], [RED, 20]]), true)).toBe('none');
+    expect(detectCmykPolarityFix(make([[[255, 255, 255, 0], 100]]), false)).toBe('none');
+    expect(detectCmykPolarityFix(make([[[0, 0, 255, 0], 100]]), false)).toBe('none');
+
+    // End-to-end: build a multi-MCU YCCK JPEG where CMY were NOT inverted before YCbCr while K was
+    // inverted (white block: Y=0,Cb=128,Cr=128,K'=255; rich-black block: Y=175,Cb=128,Cr=128,K'=30)
+    const blockSamples: number[][] = [
+      ...Array.from({ length: 12 }, () => [0, 128, 128, 255]), // white paper
+      ...Array.from({ length: 8 }, () => [175, 128, 128, 30]), // dark rich black
+    ];
+    const width = blockSamples.length * 8;
+    const height = 8;
+    const parts: number[] = [0xff, 0xd8];
+    // APP14 Adobe segment with version high byte 0x02 (also tests relaxed APP14 matching)
+    parts.push(0xff, 0xee, 0x00, 0x0e);
+    for (const ch of 'Adobe') parts.push(ch.charCodeAt(0));
+    parts.push(0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 2);
+    parts.push(0xff, 0xdb, 0x00, 0x43, 0x00);
+    for (let i = 0; i < 64; i++) parts.push(1);
+    parts.push(0xff, 0xc0, 0x00, 8 + 4 * 3, 8, 0, height, (width >> 8) & 0xff, width & 0xff, 4);
+    for (let c = 0; c < 4; c++) parts.push(c + 1, 0x11, 0);
+    const dcSymbols = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    parts.push(0xff, 0xc4, 0x00, 2 + 1 + 16 + dcSymbols.length, 0x00);
+    for (let i = 1; i <= 16; i++) parts.push(i === 8 ? dcSymbols.length : 0);
+    parts.push(...dcSymbols);
+    parts.push(0xff, 0xc4, 0x00, 2 + 1 + 16 + 1, 0x10);
+    for (let i = 1; i <= 16; i++) parts.push(i === 1 ? 1 : 0);
+    parts.push(0x00);
+    parts.push(0xff, 0xda, 0x00, 6 + 4 * 2, 4);
+    for (let c = 0; c < 4; c++) parts.push(c + 1, 0x00);
+    parts.push(0, 63, 0);
+    let bitBuf = 0;
+    let bitCount = 0;
+    const writeBits = (val: number, len: number) => {
+      for (let i = len - 1; i >= 0; i--) {
+        bitBuf = (bitBuf << 1) | ((val >> i) & 1);
+        bitCount++;
+        if (bitCount === 8) {
+          parts.push(bitBuf);
+          if (bitBuf === 0xff) parts.push(0x00);
+          bitBuf = 0;
+          bitCount = 0;
+        }
+      }
+    };
+    const prevPred = [0, 0, 0, 0];
+    for (const smp of blockSamples) {
+      for (let c = 0; c < 4; c++) {
+        const dcTarget = (smp[c] - 128) * 8;
+        const diff = dcTarget - prevPred[c];
+        prevPred[c] = dcTarget;
+        if (diff === 0) {
+          writeBits(0, 8);
+        } else {
+          const s = Math.floor(Math.log2(Math.abs(diff))) + 1;
+          writeBits(s, 8);
+          writeBits(diff > 0 ? diff : diff + (1 << s) - 1, s);
+        }
+        writeBits(0, 1);
+      }
+    }
+    if (bitCount > 0) {
+      bitBuf = (bitBuf << (8 - bitCount)) | ((1 << (8 - bitCount)) - 1);
+      parts.push(bitBuf);
+      if (bitBuf === 0xff) parts.push(0x00);
+    }
+    parts.push(0xff, 0xd9);
+
+    const decoded = decodeJpegRawSamples(new Uint8Array(parts));
+    expect(decoded.hasAdobeSegment).toBe(true);
+    expect(decoded.adobeTransform).toBe(2);
+    expect(decoded.cmykPolarityFix).toBe('invert-cmy');
+    // First block (white paper) recovered to ~[0, 0, 0, 0]
+    expect(decoded.cmyk![0]).toBeLessThan(8);
+    expect(decoded.cmyk![1]).toBeLessThan(8);
+    expect(decoded.cmyk![2]).toBeLessThan(8);
+    expect(decoded.cmyk![3]).toBeLessThan(8);
+    // Last block (rich black) recovered to ~[175, 175, 175, 225]
+    const lastPxOff = (width - 1) * 4;
+    expect(decoded.cmyk![lastPxOff]).toBeGreaterThan(165);
+    expect(decoded.cmyk![lastPxOff + 1]).toBeGreaterThan(165);
+    expect(decoded.cmyk![lastPxOff + 2]).toBeGreaterThan(165);
+    expect(decoded.cmyk![lastPxOff + 3]).toBeGreaterThan(215);
   });
 });

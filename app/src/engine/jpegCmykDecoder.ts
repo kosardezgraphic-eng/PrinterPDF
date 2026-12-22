@@ -9,6 +9,8 @@
  *  - No APP14 segment (plain unmarked CMYK): 0 = 0% ink, 255 = 100% ink
  */
 
+export type CmykPolarityFix = 'none' | 'invert-cmy' | 'invert-all';
+
 export interface DecodedJpegResult {
   width: number;
   height: number;
@@ -21,6 +23,8 @@ export interface DecodedJpegResult {
   dpiY?: number;
   adobeTransform: number | null;
   hasAdobeSegment: boolean;
+  /** Polarity normalization applied when a 4-component JPEG exhibits inverted CMY or stripped APP14 inversion */
+  cmykPolarityFix?: CmykPolarityFix;
 }
 
 const DCT_ZIGZAG = new Int32Array([
@@ -552,6 +556,149 @@ function clampByte(a: number): number {
   return a <= 0 ? 0 : a >= 255 ? 255 : Math.round(a);
 }
 
+/**
+ * Detects non-standard 4-channel CMYK JPEG polarity errors by sampling up to 16,384 pixels:
+ *  - 'invert-cmy': C, M, Y are inverted (255 - ink) while K is normal (e.g. non-standard YCCK
+ *    where CMY were transformed to YCbCr without inversion while K was inverted, or unmarked CMYK
+ *    with inverted CMY and normal K). Paper white shows up as ~300% CMY / ~0% K and CMY correlates
+ *    strongly negatively with K without blowing up high-K pixels past physical press TAC if flipped.
+ *  - 'invert-all': Unmarked 4-component JPEG (stripped APP14) that still holds Adobe-inverted
+ *    samples across all four channels (paper white shows up near 400% TAC).
+ */
+export function detectCmykPolarityFix(
+  cmyk: Uint8Array,
+  hasAdobeSegment: boolean
+): CmykPolarityFix {
+  const pixelCount = Math.floor(cmyk.length / 4);
+  if (pixelCount < 16) return 'none';
+
+  const step = Math.max(1, Math.floor(pixelCount / 16384));
+  let samples = 0;
+  let sumCmy = 0;
+  let sumK = 0;
+  let sumCmy2 = 0;
+  let sumK2 = 0;
+  let sumCmyK = 0;
+  let sumTac = 0;
+  let highTacCount = 0;
+  let highCmyLowKCount = 0;
+  let invHighCmyLowKCount = 0;
+  let lowKCount = 0;
+  let lowKCmySum = 0;
+  let lowKMinCmySum = 0;
+  let highKCount = 0;
+  let highKCmySum = 0;
+  let highKInvBadTacCount = 0;
+
+  for (let i = 0; i < pixelCount; i += step) {
+    const off = i * 4;
+    const c = cmyk[off];
+    const m = cmyk[off + 1];
+    const y = cmyk[off + 2];
+    const k = cmyk[off + 3];
+    const cmy = (c + m + y) / 3;
+    const tac = c + m + y + k;
+
+    samples++;
+    sumCmy += cmy;
+    sumK += k;
+    sumCmy2 += cmy * cmy;
+    sumK2 += k * k;
+    sumCmyK += cmy * k;
+    sumTac += tac;
+
+    if (tac >= 900) highTacCount++;
+    if (c >= 200 && m >= 200 && y >= 200 && k <= 40) highCmyLowKCount++;
+    if (c <= 55 && m <= 55 && y <= 55 && k <= 40) invHighCmyLowKCount++;
+
+    if (k <= 40) {
+      lowKCount++;
+      lowKCmySum += cmy;
+      lowKMinCmySum += Math.min(c, m, y);
+    } else if (k >= 120) {
+      highKCount++;
+      highKCmySum += cmy;
+      const invTac = 765 - (c + m + y) + k;
+      if (invTac >= 860) highKInvBadTacCount++;
+    }
+  }
+
+  if (samples < 16) return 'none';
+
+  const meanCmy = sumCmy / samples;
+  const meanK = sumK / samples;
+  const meanTac = sumTac / samples;
+  const varCmy = Math.max(0, sumCmy2 / samples - meanCmy * meanCmy);
+  const varK = Math.max(0, sumK2 / samples - meanK * meanK);
+  const stdK = Math.sqrt(varK);
+  const corr =
+    varCmy > 25 && varK > 25 ? (sumCmyK / samples - meanCmy * meanK) / Math.sqrt(varCmy * varK) : 0;
+
+  const highTacFrac = highTacCount / samples;
+  const highCmyLowKFrac = highCmyLowKCount / samples;
+  const invHighCmyLowKFrac = invHighCmyLowKCount / samples;
+  const lowKFrac = lowKCount / samples;
+  const highKFrac = highKCount / samples;
+  const lowKCmy = lowKCount > 0 ? lowKCmySum / lowKCount : 0;
+  const lowKMinCmy = lowKCount > 0 ? lowKMinCmySum / lowKCount : 0;
+  const highKCmy = highKCount > 0 ? highKCmySum / highKCount : 0;
+  const highKInvBadTacFrac = highKCount > 0 ? highKInvBadTacCount / highKCount : 0;
+
+  // 1. Stripped-APP14 Adobe-inverted CMYK (all 4 channels inverted -> white lands near 400% TAC)
+  if (
+    !hasAdobeSegment &&
+    highTacFrac >= 0.2 &&
+    meanTac >= 660 &&
+    lowKCount < samples * 0.9 &&
+    stdK >= 15
+  ) {
+    return 'invert-all';
+  }
+
+  // 2. Non-standard CMY-inverted / K-normal CMYK (e.g. non-inverted YCbCr CMY + inverted K)
+  // Guard against solid swatches (stdK >= 15/25) and normal vibrant posters with K-only black text
+  // (lowKMinCmy elevated + inverting CMY must not push high-K pixels past physical press TAC).
+  if (
+    stdK >= 15 &&
+    lowKFrac >= 0.02 &&
+    highKFrac >= 0.02 &&
+    highKInvBadTacFrac <= 0.15
+  ) {
+    const clearInvertedDoc =
+      highCmyLowKFrac >= 0.25 &&
+      invHighCmyLowKFrac < 0.02 &&
+      lowKMinCmy >= 200;
+    const clearInvertedPhoto =
+      stdK >= 25 &&
+      lowKCmy >= highKCmy + 45 &&
+      ((highCmyLowKFrac >= 0.08 &&
+        highCmyLowKFrac > invHighCmyLowKFrac * 2 &&
+        lowKMinCmy >= 95 &&
+        corr <= -0.35) ||
+        (lowKMinCmy >= 55 && corr <= -0.45));
+    if (clearInvertedDoc || clearInvertedPhoto) {
+      return 'invert-cmy';
+    }
+  }
+
+  return 'none';
+}
+
+function applyCmykPolarityFix(cmyk: Uint8Array, fix: CmykPolarityFix): void {
+  if (fix === 'none') return;
+  if (fix === 'invert-cmy') {
+    for (let i = 0; i + 3 < cmyk.length; i += 4) {
+      cmyk[i] = 255 - cmyk[i];
+      cmyk[i + 1] = 255 - cmyk[i + 1];
+      cmyk[i + 2] = 255 - cmyk[i + 2];
+    }
+  } else {
+    for (let i = 0; i < cmyk.length; i++) {
+      cmyk[i] = 255 - cmyk[i];
+    }
+  }
+}
+
 function parseExifDpi(exifPayload: Uint8Array): { dpiX?: number; dpiY?: number } {
   if (exifPayload.length < 14) return {};
   const tiff = exifPayload[0] === 0 ? 1 : 0; // after EXIF\0 (+optional NUL)
@@ -671,8 +818,7 @@ export function decodeJpegRawSamples(data: Uint8Array): DecodedJpegResult {
         appData[1] === 0x64 &&
         appData[2] === 0x6f &&
         appData[3] === 0x62 &&
-        appData[4] === 0x65 &&
-        (appData[5] === 0 || appData[5] === 1)
+        appData[4] === 0x65
       ) {
         adobe = { transformCode: appData[11] };
       }
@@ -874,6 +1020,10 @@ export function decodeJpegRawSamples(data: Uint8Array): DecodedJpegResult {
         }
       }
     }
+    const cmykPolarityFix = detectCmykPolarityFix(cmyk, hasAdobe);
+    if (cmykPolarityFix !== 'none') {
+      applyCmykPolarityFix(cmyk, cmykPolarityFix);
+    }
     return {
       width,
       height,
@@ -883,6 +1033,7 @@ export function decodeJpegRawSamples(data: Uint8Array): DecodedJpegResult {
       dpiY,
       adobeTransform: transform,
       hasAdobeSegment: hasAdobe,
+      cmykPolarityFix,
     };
   }
 

@@ -605,6 +605,9 @@ export interface PrintProgressState {
   currentSheet: number;
   totalSheets: number;
   spoolerJobId?: number;
+  paperSize?: string;
+  paperWidthMm?: number;
+  paperHeightMm?: number;
   errorMessage?: string;
   retryRequest?: PrintJobRequest;
   diagnostics?: PrinterDiagnosticsResult | null;
@@ -7504,7 +7507,9 @@ export const useAppStore = create<AppState>((set, get) => {
       const profile = targetPrinter?.activeProfile;
       const bookletMode = state.layout.booklet?.enabled === true;
       const posterMode = !bookletMode && state.layout.poster?.enabled === true;
-      const effectivePaperSize = bookletMode || posterMode ? state.layout.paperSize : request.paperSize ?? profile?.paperSize ?? state.layout.paperSize;
+      const effectivePaperSize = posterMode
+        ? state.layout.paperSize
+        : request.paperSize ?? profile?.paperSize ?? state.layout.paperSize;
       const effectiveOrientation = bookletMode
         ? 'landscape'
         : posterMode
@@ -7515,14 +7520,45 @@ export const useAppStore = create<AppState>((set, get) => {
         : posterMode
           ? 'none'
           : request.duplexMode ?? profile?.duplexMode ?? state.layout.duplexMode;
+      const matchesStdPaper = (w?: number, h?: number) => {
+        if (effectivePaperSize === 'Custom' || typeof w !== 'number' || typeof h !== 'number') {
+          return false;
+        }
+        const std = STANDARD_PAPER_SIZES[effectivePaperSize];
+        return (
+          Math.abs(Math.min(w, h) - std.widthMm) <= 2.2 &&
+          Math.abs(Math.max(w, h) - std.heightMm) <= 2.2
+        );
+      };
+      const reqDimsMm =
+        !posterMode &&
+        typeof request.paperWidthMm === 'number' &&
+        typeof request.paperHeightMm === 'number' &&
+        (effectivePaperSize === 'Custom' || matchesStdPaper(request.paperWidthMm, request.paperHeightMm))
+          ? {
+              widthMm: Math.min(request.paperWidthMm, request.paperHeightMm),
+              heightMm: Math.max(request.paperWidthMm, request.paperHeightMm),
+            }
+          : null;
+      const profileDimsMm =
+        !posterMode &&
+        typeof profile?.paperWidthMm === 'number' &&
+        typeof profile?.paperHeightMm === 'number' &&
+        (effectivePaperSize === 'Custom' || matchesStdPaper(profile.paperWidthMm, profile.paperHeightMm))
+          ? {
+              widthMm: Math.min(profile.paperWidthMm, profile.paperHeightMm),
+              heightMm: Math.max(profile.paperWidthMm, profile.paperHeightMm),
+            }
+          : null;
+      const resolvedPaperDimsMm = reqDimsMm ?? profileDimsMm;
       const dims = getSheetDimensionsMm({
         ...state.layout,
         paperSize: effectivePaperSize,
         orientation: effectiveOrientation,
-        ...(!bookletMode && !posterMode && request.paperWidthMm && request.paperHeightMm
+        ...(resolvedPaperDimsMm
           ? {
-              customWidthMm: Math.min(request.paperWidthMm, request.paperHeightMm),
-              customHeightMm: Math.max(request.paperWidthMm, request.paperHeightMm),
+              customWidthMm: resolvedPaperDimsMm.widthMm,
+              customHeightMm: resolvedPaperDimsMm.heightMm,
             }
           : {}),
       });
@@ -7534,10 +7570,10 @@ export const useAppStore = create<AppState>((set, get) => {
         orientation: effectiveOrientation,
         duplexMode: effectiveDuplex,
         mirrorPrint: effectiveMirrorPrint,
-        ...(!bookletMode && !posterMode && request.paperWidthMm && request.paperHeightMm
+        ...(resolvedPaperDimsMm
           ? {
-              customWidthMm: Math.min(request.paperWidthMm, request.paperHeightMm),
-              customHeightMm: Math.max(request.paperWidthMm, request.paperHeightMm),
+              customWidthMm: resolvedPaperDimsMm.widthMm,
+              customHeightMm: resolvedPaperDimsMm.heightMm,
             }
           : {}),
       };
@@ -7554,20 +7590,18 @@ export const useAppStore = create<AppState>((set, get) => {
         cellsRotatedLandscape,
       });
 
-      const basePaperWidthMm =
-        bookletMode || posterMode
-          ? Math.min(dims.widthMm, dims.heightMm)
-          : request.paperWidthMm ?? profile?.paperWidthMm ?? Math.min(dims.widthMm, dims.heightMm);
-      const basePaperHeightMm =
-        bookletMode || posterMode
-          ? Math.max(dims.widthMm, dims.heightMm)
-          : request.paperHeightMm ?? profile?.paperHeightMm ?? Math.max(dims.widthMm, dims.heightMm);
+      const basePaperWidthMm = posterMode
+        ? Math.min(dims.widthMm, dims.heightMm)
+        : resolvedPaperDimsMm?.widthMm ?? Math.min(dims.widthMm, dims.heightMm);
+      const basePaperHeightMm = posterMode
+        ? Math.max(dims.widthMm, dims.heightMm)
+        : resolvedPaperDimsMm?.heightMm ?? Math.max(dims.widthMm, dims.heightMm);
 
       const finalRequest: PrintJobRequest = {
         ...request,
         printerName,
         paperSize: effectivePaperSize,
-        paperName: bookletMode || posterMode ? effectivePaperSize : request.paperName ?? profile?.paperName ?? effectivePaperSize,
+        paperName: posterMode ? effectivePaperSize : request.paperName ?? profile?.paperName ?? effectivePaperSize,
         paperWidthMm: autoDuplexPlan.active ? autoDuplexPlan.driverPaperWidthMm : basePaperWidthMm,
         paperHeightMm: autoDuplexPlan.active ? autoDuplexPlan.driverPaperHeightMm : basePaperHeightMm,
         orientation: autoDuplexPlan.active ? autoDuplexPlan.driverOrientation : effectiveOrientation,
@@ -7614,6 +7648,9 @@ export const useAppStore = create<AppState>((set, get) => {
           percent: 6,
           currentSheet: 0,
           totalSheets: estimatedSheets,
+          paperSize: finalRequest.paperName || effectivePaperSize,
+          paperWidthMm: Math.round(basePaperWidthMm),
+          paperHeightMm: Math.round(basePaperHeightMm),
           retryRequest: finalRequest,
           diagnostics: null,
         },
@@ -7757,14 +7794,11 @@ export const useAppStore = create<AppState>((set, get) => {
           throw new Error('PRINT_CANCELED');
         }
 
-        const refreshedJobs = await ipcBridge.listSpoolerJobs(printerName).catch(() => []);
-        const mergedJobs = refreshedJobs.some((j) => j.jobId === job.jobId)
-          ? refreshedJobs
-          : [job, ...refreshedJobs];
-
         ipcBridge.reportTaskProgress({ active: true, percent: 100, mode: 'normal' });
         set((s) => ({
-          spoolerJobs: mergedJobs,
+          spoolerJobs: s.spoolerJobs.some((j) => j.jobId === job.jobId)
+            ? s.spoolerJobs
+            : [job, ...s.spoolerJobs],
           showPrintModal: false,
           quickPrintCopies: 1,
           printProgress:
@@ -7779,6 +7813,17 @@ export const useAppStore = create<AppState>((set, get) => {
                 }
               : s.printProgress,
         }));
+
+        // Refresh spooler queue asynchronously so completion feedback never stalls.
+        void ipcBridge
+          .listSpoolerJobs(printerName)
+          .then((refreshedJobs) => {
+            const mergedJobs = refreshedJobs.some((j) => j.jobId === job.jobId)
+              ? refreshedJobs
+              : [job, ...refreshedJobs];
+            set({ spoolerJobs: mergedJobs });
+          })
+          .catch(() => undefined);
 
         state.addToast({
           type: 'success',

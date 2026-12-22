@@ -424,7 +424,6 @@ describe('imageExportService — dimensions, sizing estimates, and raster export
       watermark: { ...getDefaultWatermarkSettings(), enabled: false },
       pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
       overlays: [redShapeSheet2Only, greenTextAll],
-      allPages: pages,
       activePageId: 'ovp-2',
       canvasFactory: nodeCanvasFactory,
       options: {
@@ -452,7 +451,6 @@ describe('imageExportService — dimensions, sizing estimates, and raster export
       watermark: { ...getDefaultWatermarkSettings(), enabled: false },
       pageNumbering: { ...getDefaultPageNumberSettings(), enabled: false },
       overlays: [redShapeSheet2Only, greenTextAll],
-      allPages: pages,
       activePageId: 'ovp-2',
       canvasFactory: nodeCanvasFactory,
       options: {

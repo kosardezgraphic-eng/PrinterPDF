@@ -2259,12 +2259,26 @@ export const ModalsAndToasts: React.FC = () => {
                   />
                 </div>
 
-                <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                   <span>
                     {isFa
                       ? `شیت ${printProgress.currentSheet} از ${printProgress.totalSheets}`
                       : `Sheet ${printProgress.currentSheet} of ${printProgress.totalSheets}`}
                   </span>
+                  {printProgress.paperSize && (
+                    <span
+                      data-print-progress-paper-size
+                      className="font-semibold text-slate-700 dark:text-slate-200"
+                    >
+                      {isFa ? 'اندازه صفحه: ' : 'Paper: '}
+                      <span dir="ltr" className="font-mono">
+                        {printProgress.paperSize}
+                        {printProgress.paperWidthMm && printProgress.paperHeightMm
+                          ? ` (${printProgress.paperWidthMm}×${printProgress.paperHeightMm} mm)`
+                          : ''}
+                      </span>
+                    </span>
+                  )}
                   {printProgress.spoolerJobId && (
                     <span className="font-mono text-emerald-700 dark:text-emerald-300">
                       Spooler #{printProgress.spoolerJobId}

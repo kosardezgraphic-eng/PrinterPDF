@@ -47,6 +47,7 @@ import {
   computeImpositionSheets,
   getDuplexFlipAxis,
   getEffectiveSideMarginsMm,
+  getSheetDimensionsMm,
   sortCellsByLayer,
   convertMmToUnit,
 } from '../engine/layoutEngine';
@@ -2710,10 +2711,34 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
       )}
 
       {/* Main Sheet Preview Canvas Area */}
+      {(() => {
+        const previewSheetDims = getSheetDimensionsMm(layout);
+        const watermarkPaperLabel =
+          layout.paperSize === 'Custom'
+            ? `${Math.round(previewSheetDims.widthMm)}×${Math.round(previewSheetDims.heightMm)}`
+            : layout.paperSize;
+        const watermarkDimsLabel = `${Math.round(previewSheetDims.widthMm)} × ${Math.round(previewSheetDims.heightMm)} mm`;
+        return (
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div
+          aria-hidden="true"
+          data-paper-size-watermark
+          dir="ltr"
+          className="pointer-events-none select-none absolute inset-x-0 top-0 z-0 flex items-start justify-center overflow-hidden pt-2 sm:pt-3"
+        >
+          <div className="flex items-baseline gap-4 text-slate-900/[0.08] dark:text-white/[0.06]">
+            <span className="text-[clamp(3.25rem,8.5vw,7rem)] font-black leading-none tracking-tight">
+              {watermarkPaperLabel}
+            </span>
+            <span className="font-mono text-[clamp(0.85rem,1.6vw,1.35rem)] font-bold tracking-widest">
+              {watermarkDimsLabel}
+            </span>
+          </div>
+        </div>
       <div
         ref={viewportRef}
         data-preview-viewport
-        className={`min-h-0 min-w-0 flex-1 overflow-auto p-6 ${spaceDown ? (panning ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
+        className={`relative z-10 min-h-0 min-w-0 flex-1 overflow-auto p-6 ${spaceDown ? (panning ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
         onPointerDown={(e) => {
           suppressNavigationScroll.current = false;
           if (!spaceDown || e.button !== 0) return;
@@ -2821,6 +2846,9 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
           </div>
         )}
       </div>
+      </div>
+        );
+      })()}
 
       {/* Contextual Bottom Dock for Batch Queue (H1-H2) */}
       {activeWorkspaceDrawer === 'batch' && (

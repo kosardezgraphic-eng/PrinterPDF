@@ -836,9 +836,6 @@ function registerIpcHandlers(): void {
           : undefined;
 
       try {
-        if (targetPrinter) {
-          await flushFallbackProfileSync(targetPrinter);
-        }
         const skipCrashedXps =
           process.platform === 'win32' &&
           tempImagePaths.length > 0 &&
