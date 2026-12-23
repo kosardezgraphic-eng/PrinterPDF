@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PageItem, PageRotation } from '@shared/models';
-import { centeredAspectCrop, cropToMm, dragCrop, marqueeFullCrop, pageCropFractions, resizeRect, rotateInsets } from './pageGeometry';
+import { centeredAspectCrop, cropToMm, dragCrop, dragFullCrop, marqueeFullCrop, pageCropFractions, resizeRect, rotatedCropBoxToDisplayQuad, rotateInsets } from './pageGeometry';
 import { computeImpositionSheets } from './layoutEngine';
 import { DEFAULT_LAYOUT, useAppStore } from '../store/useAppStore';
 
@@ -93,5 +93,95 @@ describe('graphical page editing', () => {
     expect(useAppStore.getState().pages[1].overrides?.transform).toBeUndefined();
     useAppStore.getState().applyPageGeometry('one','all',{ kind:'reset' });
     expect(useAppStore.getState().pages[0].overrides?.transform).toBeUndefined();
+  });
+
+  it('locks corner, edge, and marquee crop drags to the selected source aspect ratio (including rotated views)', () => {
+    const W = 400;
+    const H = 300;
+    const targetRatio = 16 / 9;
+    const initial = { top: 0.1, right: 0.1, bottom: 0.1, left: 0.1 };
+
+    // Corner drag (se) with 16:9 lock
+    const afterCorner = dragFullCrop(initial, 0, 'se', -60, -10, W, H, targetRatio);
+    const cw = (1 - afterCorner.left - afterCorner.right) * W;
+    const ch = (1 - afterCorner.top - afterCorner.bottom) * H;
+    expect(cw / ch).toBeCloseTo(targetRatio, 3);
+
+    // Edge drag (e) with 16:9 lock
+    const afterEdge = dragFullCrop(initial, 0, 'e', -80, 0, W, H, targetRatio);
+    const ew = (1 - afterEdge.left - afterEdge.right) * W;
+    const eh = (1 - afterEdge.top - afterEdge.bottom) * H;
+    expect(ew / eh).toBeCloseTo(targetRatio, 3);
+
+    // Rotated 90° view: source ratio 3:4 becomes display ratio 4:3
+    const rotSourceRatio = 3 / 4;
+    const afterRot = dragFullCrop(initial, 90, 'se', -50, -30, W, H, rotSourceRatio);
+    const dispRot = rotateInsets(afterRot, 90);
+    const rw = (1 - dispRot.left - dispRot.right) * W;
+    const rh = (1 - dispRot.top - dispRot.bottom) * H;
+    expect(rw / rh).toBeCloseTo(1 / rotSourceRatio, 3);
+
+    // Marquee draw with 1:1 lock produces a square in display pixels
+    const sq = marqueeFullCrop(0, 40, 40, 260, 140, W, H, 1);
+    const sw = (1 - sq.left - sq.right) * W;
+    const sh = (1 - sq.top - sq.bottom) * H;
+    expect(sw / sh).toBeCloseTo(1, 3);
+  });
+
+  it('switches between portrait and landscape presets from full page without shrinking recursively and clears lock on discard', () => {
+    const page: PageItem = { ...makePage('a4'), widthMm: 300, heightMm: 300 };
+    useAppStore.setState({ pages: [page], layout: { ...DEFAULT_LAYOUT, cellOverrides: {} }, cropLockedAspectRatio: null });
+
+    useAppStore.getState().setCropLockedAspectRatio(210 / 297);
+    expect(useAppStore.getState().applyAspectRatioCrop('a4', 'current', 210 / 297, true)).toBe(true);
+    let c = pageCropFractions(useAppStore.getState().pages[0]);
+    expect((1 - c.top - c.bottom)).toBeCloseTo(1, 3);
+    expect((1 - c.left - c.right)).toBeCloseTo(210 / 297, 3);
+
+    // Switching to A4 landscape must fill the full width instead of shrinking inside the portrait box
+    expect(useAppStore.getState().applyAspectRatioCrop('a4', 'current', 297 / 210, true)).toBe(true);
+    c = pageCropFractions(useAppStore.getState().pages[0]);
+    expect((1 - c.left - c.right)).toBeCloseTo(1, 3);
+    expect((1 - c.top - c.bottom)).toBeCloseTo(210 / 297, 3);
+
+    useAppStore.getState().discardCropDrafts();
+    expect(useAppStore.getState().cropLockedAspectRatio).toBeNull();
+  });
+
+  it('maps rotated crop boxes in physical mm space without shear and manages cropAngleDrafts', () => {
+    const full = { top: 0, right: 0, bottom: 0, left: 0 };
+    const idQuad = rotatedCropBoxToDisplayQuad(full, 200, 100, 0);
+    expect(idQuad.tl.x).toBeCloseTo(0, 6);
+    expect(idQuad.tl.y).toBeCloseTo(0, 6);
+    expect(idQuad.br.x).toBeCloseTo(1, 6);
+    expect(idQuad.br.y).toBeCloseTo(1, 6);
+
+    // At +15° CW preview rotation on a 200×100 mm page with a 120×60 mm centered crop box,
+    // physical edge lengths must remain exactly 120 mm × 60 mm and orthogonal (no shear).
+    const crop = { top: 0.2, right: 0.2, bottom: 0.2, left: 0.2 };
+    const W = 200;
+    const H = 100;
+    const q = rotatedCropBoxToDisplayQuad(crop, W, H, 15);
+    const toMm = (p: { x: number; y: number }) => ({ x: p.x * W, y: p.y * H });
+    const tl = toMm(q.tl), tr = toMm(q.tr), bl = toMm(q.bl), br = toMm(q.br);
+    expect(Math.hypot(tr.x - tl.x, tr.y - tl.y)).toBeCloseTo(120, 4);
+    expect(Math.hypot(bl.x - tl.x, bl.y - tl.y)).toBeCloseTo(60, 4);
+    expect(Math.hypot(br.x - tr.x, br.y - tr.y)).toBeCloseTo(60, 4);
+    const dot = (tr.x - tl.x) * (bl.x - tl.x) + (tr.y - tl.y) * (bl.y - tl.y);
+    expect(dot).toBeCloseTo(0, 4);
+
+    // Store draft lifecycle
+    const page = makePage('ang1', true);
+    useAppStore.setState({ pages: [page], cropAngleDrafts: {} });
+    useAppStore.getState().setCropAngleDraft('ang1', 'current', 12.345);
+    expect(useAppStore.getState().cropAngleDrafts['ang1']).toBeCloseTo(12.35, 2);
+    useAppStore.getState().setCropAngleDraft('ang1', 'current', 250);
+    expect(useAppStore.getState().cropAngleDrafts['ang1']).toBe(180);
+    useAppStore.getState().setCropAngleDraft('ang1', 'current', 0);
+    expect(useAppStore.getState().cropAngleDrafts['ang1']).toBeUndefined();
+
+    useAppStore.getState().setCropAngleDraft('ang1', 'current', -6.5);
+    useAppStore.getState().discardCropDrafts();
+    expect(useAppStore.getState().cropAngleDrafts).toEqual({});
   });
 });

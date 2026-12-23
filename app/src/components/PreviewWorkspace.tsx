@@ -170,6 +170,10 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     applyPageGeometry,
     applyAspectRatioCrop,
     applyAspectRatioCellCrop,
+    cropAngleDrafts,
+    setCropAngleDraft,
+    cropLockedAspectRatio,
+    setCropLockedAspectRatio,
     applyCellTransform,
     resetCellGeometry,
     rotatePages,
@@ -2329,12 +2333,19 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                   <AspectCropControls
                     language={lang}
                     disabled={!!previewOnlyPage || !cropTargetPage}
+                    lockedRatio={cropLockedAspectRatio}
+                    onLockChange={setCropLockedAspectRatio}
+                    angleDeg={cropTargetPage ? (cropAngleDrafts[cropTargetPage.id] ?? 0) : 0}
+                    onAngleChange={(nextAngle) => {
+                      if (!cropTargetPage) return;
+                      setCropAngleDraft(cropTargetPage.id, isPerCellCrop ? 'current' : editScope, nextAngle);
+                    }}
                     onApply={(ratio) => {
                       if (!cropTargetPage) return false;
                       if (isPerCellCrop && cropTargetCell?.occurrenceKey) {
-                        return applyAspectRatioCellCrop(cropTargetPage.id, cropTargetCell.occurrenceKey, ratio);
+                        return applyAspectRatioCellCrop(cropTargetPage.id, cropTargetCell.occurrenceKey, ratio, true);
                       }
-                      return applyAspectRatioCrop(cropTargetPage.id, editScope, ratio);
+                      return applyAspectRatioCrop(cropTargetPage.id, editScope, ratio, true);
                     }}
                   />
                   {detectedBounds && cropTargetPage && (

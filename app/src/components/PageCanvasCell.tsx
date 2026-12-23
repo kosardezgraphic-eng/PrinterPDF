@@ -59,7 +59,7 @@ const PERSPECTIVE_CORNERS: { key: PerspectiveCornerKey; cursor: string }[] = [
   { key: 'bl', cursor: 'nesw-resize' },
 ];
 
-type GestureHandle = Handle | PerspectiveCornerKey | 'move' | 'rotate' | 'marquee';
+type GestureHandle = Handle | PerspectiveCornerKey | 'move' | 'rotate' | 'crop-rotate' | 'marquee';
 
 type Gesture = {
   x: number;
@@ -69,6 +69,7 @@ type Gesture = {
   rect: Rect;
   transform: PageTransform;
   crop: Insets;
+  cropAngle: number;
   quad: PerspectiveQuad;
   centerX: number;
   centerY: number;
@@ -201,10 +202,13 @@ export function PageCanvasCell({
   const cellOverrides = useAppStore((state) => state.layout.cellOverrides);
   const cropDrafts = useAppStore((state) => state.cropDrafts);
   const cellCropDrafts = useAppStore((state) => state.cellCropDrafts);
+  const cropAngleDrafts = useAppStore((state) => state.cropAngleDrafts);
+  const cropLockedAspectRatio = useAppStore((state) => state.cropLockedAspectRatio);
   const perspectiveDrafts = useAppStore((state) => state.perspectiveDrafts);
   const applyPageGeometry = useAppStore((state) => state.applyPageGeometry);
   const setCropDraft = useAppStore((state) => state.setCropDraft);
   const setCellCropDraft = useAppStore((state) => state.setCellCropDraft);
+  const setCropAngleDraft = useAppStore((state) => state.setCropAngleDraft);
   const setPerspectiveDraft = useAppStore((state) => state.setPerspectiveDraft);
   const applyCellTransform = useAppStore((state) => state.applyCellTransform);
   const reorderCellLayer = useAppStore((state) => state.reorderCellLayer);
@@ -328,7 +332,7 @@ export function PageCanvasCell({
       pageCropFractions(storePage, cell.cropBoxMm ?? cellOverrides?.[occurrenceKey]?.cropBoxMm)
     : cropDrafts[page.id] ?? pageCropFractions(storePage);
   const liveCrop: Insets =
-    active && gesture && isCropMode && gesture.handle !== 'rotate'
+    active && gesture && isCropMode && gesture.handle !== 'rotate' && gesture.handle !== 'crop-rotate'
       ? (() => {
           const local = rotateVector(delta.x, delta.y, -baseAngle);
           if (gesture.handle === 'marquee' && gesture.marqueeStart) {
@@ -342,7 +346,8 @@ export function PageCanvasCell({
               endX,
               endY,
               base.width,
-              base.height
+              base.height,
+              cropLockedAspectRatio
             );
           }
           if (gesture.handle === 'move') {
@@ -356,7 +361,8 @@ export function PageCanvasCell({
               local.x,
               local.y,
               base.width,
-              base.height
+              base.height,
+              cropLockedAspectRatio
             );
           }
           return gesture.crop;
@@ -395,7 +401,23 @@ export function PageCanvasCell({
     : null;
   const effectiveBase = perspFullRect ?? base;
   const effectiveDisplay = perspFullRect ?? display;
-  const effectiveDisplayAngle = perspFullRect ? 0 : angle;
+  const baseCropAngle = isCropMode ? (cropAngleDrafts[page.id] ?? 0) : 0;
+  const cropAngleDeg =
+    active && gesture?.handle === 'crop-rotate' && isCropMode
+      ? Math.round(
+          rotationFromPointer(
+            gesture.cropAngle,
+            gesture.centerX,
+            gesture.centerY,
+            effPointerX(gesture.x, gesture.centerX),
+            gesture.y,
+            effPointerX(gesture.x, gesture.centerX) + delta.x,
+            gesture.y + delta.y,
+            delta.shift
+          ) * 10
+        ) / 10
+      : baseCropAngle;
+  const effectiveDisplayAngle = perspFullRect ? 0 : angle + cropAngleDeg;
 
   const detectedScan = storePage.overrides?.detectedBoundaries ?? page.overrides?.detectedBoundaries;
   const detectedDispQuad: PerspectiveQuad | null = detectedScan
@@ -444,7 +466,7 @@ export function PageCanvasCell({
     : undefined;
 
   const computeSnappedRect = (start: Gesture, dx: number, dy: number, commit: boolean): Rect | null => {
-    if (!smartGuides || tool !== 'move' || start.handle === 'rotate' || start.handle === 'marquee' || isPerspectiveCorner(start.handle)) {
+    if (!smartGuides || tool !== 'move' || start.handle === 'rotate' || start.handle === 'crop-rotate' || start.handle === 'marquee' || isPerspectiveCorner(start.handle)) {
       return null;
     }
     const gAngle = normalizeAngle(start.transform.rotationDeg ?? 0);
@@ -477,7 +499,7 @@ export function PageCanvasCell({
     event.preventDefault();
     event.stopPropagation();
     onCurrentPage(page.id, true, occurrenceKey);
-    const bounds = (handle === 'marquee' ? (cropOverlayRef.current ?? contentRef.current) : contentRef.current)?.getBoundingClientRect();
+    const bounds = (handle === 'marquee' || handle === 'crop-rotate' ? (cropOverlayRef.current ?? contentRef.current) : contentRef.current)?.getBoundingClientRect();
     const hasRealBounds = Boolean(bounds && bounds.width > 1 && bounds.height > 1);
     const centerX = hasRealBounds ? bounds!.left + bounds!.width / 2 : effectiveBase.x + effectiveBase.width / 2;
     const centerY = hasRealBounds ? bounds!.top + bounds!.height / 2 : effectiveBase.y + effectiveBase.height / 2;
@@ -501,6 +523,7 @@ export function PageCanvasCell({
       rect: effectiveBase,
       transform,
       crop: { ...storedCrop },
+      cropAngle: baseCropAngle,
       quad: clonePerspectiveQuad(storedQuad),
       centerX: bounds ? bounds.left + bounds.width / 2 : event.clientX,
       centerY: bounds ? bounds.top + bounds.height / 2 : event.clientY,
@@ -564,6 +587,20 @@ export function PageCanvasCell({
       const transform = { ...start.transform, rotationDeg };
       if (scope === 'current') applyCellTransform(page.id, occurrenceKey, transform);
       else applyPageGeometry(page.id, scope, { kind: 'transform', transform });
+    } else if (tool === 'crop' && start.handle === 'crop-rotate') {
+      const nextAngle = Math.round(
+        rotationFromPointer(
+          start.cropAngle,
+          start.centerX,
+          start.centerY,
+          effPointerX(start.x, start.centerX),
+          start.y,
+          effPointerX(event.clientX, start.centerX),
+          event.clientY,
+          event.shiftKey
+        ) * 10
+      ) / 10;
+      setCropAngleDraft(page.id, isPerCellMode ? 'current' : scope, nextAngle);
     } else if (tool === 'crop' && start.handle !== 'rotate') {
       const local = rotateVector(dx, dy, -(start.transform.rotationDeg ?? 0));
       const nextCrop =
@@ -575,7 +612,8 @@ export function PageCanvasCell({
               Math.max(0, Math.min(start.rect.width, start.marqueeStart.x + local.x)),
               Math.max(0, Math.min(start.rect.height, start.marqueeStart.y + local.y)),
               start.rect.width,
-              start.rect.height
+              start.rect.height,
+              cropLockedAspectRatio
             )
           : start.handle === 'move'
             ? panFullCrop(start.crop, cell.effectiveRotation, local.x, local.y, start.rect.width, start.rect.height)
@@ -587,7 +625,8 @@ export function PageCanvasCell({
                   local.x,
                   local.y,
                   start.rect.width,
-                  start.rect.height
+                  start.rect.height,
+                  cropLockedAspectRatio
                 )
               : start.crop;
       // Hold in deferred draft state while Crop tool stays open so full image stays visible.
@@ -607,7 +646,7 @@ export function PageCanvasCell({
         start.rect.height
       );
       setPerspectiveDraft(page.id, nextQuad, { effectiveRotation: effectivePageRotation });
-    } else if (tool === 'move' && start.handle !== 'rotate' && start.handle !== 'marquee' && !isPerspectiveCorner(start.handle)) {
+    } else if (tool === 'move' && start.handle !== 'rotate' && start.handle !== 'crop-rotate' && start.handle !== 'marquee' && !isPerspectiveCorner(start.handle)) {
       const rawRect =
         start.handle === 'move'
           ? { ...start.rect, x: start.rect.x + dx, y: start.rect.y + dy }
@@ -1048,11 +1087,32 @@ export function PageCanvasCell({
             }}
             className="pointer-events-none absolute border-2 border-amber-500"
           >
-            {/* Rule-of-thirds interior lines */}
-            <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/3 w-px bg-white/40" />
-            <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-white/40" />
-            <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/3 h-px bg-white/40" />
-            <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-2/3 h-px bg-white/40" />
+            {/* Rule-of-thirds interior lines + finer straightening grid while rotating */}
+            {Math.abs(cropAngleDeg) >= 0.01 ? (
+              <div data-crop-straighten-grid aria-hidden="true" className="pointer-events-none absolute inset-0">
+                {[12.5, 25, 37.5, 50, 62.5, 75, 87.5].map((pct) => (
+                  <span
+                    key={`v-${pct}`}
+                    className={`absolute inset-y-0 w-px ${pct === 50 ? 'bg-amber-300/65' : 'bg-white/35'}`}
+                    style={{ left: `${pct}%` }}
+                  />
+                ))}
+                {[12.5, 25, 37.5, 50, 62.5, 75, 87.5].map((pct) => (
+                  <span
+                    key={`h-${pct}`}
+                    className={`absolute inset-x-0 h-px ${pct === 50 ? 'bg-amber-300/65' : 'bg-white/35'}`}
+                    style={{ top: `${pct}%` }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <>
+                <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/3 w-px bg-white/40" />
+                <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-white/40" />
+                <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/3 h-px bg-white/40" />
+                <span aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-2/3 h-px bg-white/40" />
+              </>
+            )}
 
             {(liveRotCrop.left > 0.005 || liveRotCrop.right > 0.005 || liveRotCrop.top > 0.005 || liveRotCrop.bottom > 0.005) &&
               cropBoxRect.width >= 60 && (
@@ -1076,6 +1136,53 @@ export function PageCanvasCell({
                   <Move className="h-3 w-3" aria-hidden="true" />
                 </button>
               )}
+
+            {/* On-image Crop Angle rotation stem & handle */}
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute left-1/2 -top-[28px] h-[28px] w-px -translate-x-1/2 bg-indigo-500/90"
+            />
+            <button
+              type="button"
+              data-crop-rotation-handle
+              aria-label={fa ? 'تغییر زاویه برش روی تصویر' : 'Rotate crop image'}
+              title={
+                fa
+                  ? 'کشیدن برای تغییر زاویه تصویر (Shift: گام‌های ۴۵ درجه) • دوبار کلیک: بازنشانی به صفر • کلیدهای چپ/راست: تنظیم دقیق'
+                  : 'Drag to rotate image angle (Shift: 45° snap) • Double-click: reset to 0° • Arrow keys: fine adjust'
+              }
+              onPointerDown={(e) => begin(e, 'crop-rotate')}
+              onDoubleClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setCropAngleDraft(page.id, isPerCellMode ? 'current' : scope, 0);
+              }}
+              onClick={(e) => e.stopPropagation()}
+              {...pointerEvents}
+              onKeyDown={(e) => {
+                if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                e.preventDefault();
+                e.stopPropagation();
+                const step = e.shiftKey ? 5 : 0.5;
+                const direction = e.key === 'ArrowRight' ? 1 : -1;
+                const nextAngle = Math.round(normalizeAngle(baseCropAngle + direction * step) * 10) / 10;
+                setCropAngleDraft(page.id, isPerCellMode ? 'current' : scope, nextAngle);
+              }}
+              style={{ left: '50%', top: -30, transform: 'translate(-50%, -50%)', touchAction: 'none' }}
+              className="pointer-events-auto absolute flex h-7 w-7 cursor-grab items-center justify-center rounded-full border-2 border-white bg-indigo-600 text-white shadow-md hover:bg-indigo-500 active:cursor-grabbing"
+            >
+              <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            {((active && gesture?.handle === 'crop-rotate') || Math.abs(cropAngleDeg) >= 0.01) && (
+              <span
+                data-crop-angle-value
+                dir="ltr"
+                style={{ left: '50%', top: -54, transform: 'translateX(-50%)' }}
+                className="pointer-events-none absolute whitespace-nowrap rounded border border-indigo-400/70 bg-slate-950/90 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white shadow"
+              >
+                {cropAngleDeg > 0 ? '+' : ''}{cropAngleDeg.toFixed(1)}°
+              </span>
+            )}
 
             {HANDLES.map((handle) => (
               <button

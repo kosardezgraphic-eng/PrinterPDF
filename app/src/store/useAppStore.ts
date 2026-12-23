@@ -144,7 +144,7 @@ import {
   getExportScopeResolution,
   sanitizeImageFilenamePrefix,
 } from '../engine/imageExportService';
-import { centeredAspectCrop, cropToMm, IDENTITY_TRANSFORM, normalizeInsets, pageCropFractions, type Insets } from '../engine/pageGeometry';
+import { centeredAspectCrop, cropToMm, IDENTITY_TRANSFORM, normalizeInsets, pageCropFractions, rotatedCropBoxToDisplayQuad, rotateInsets, type Insets } from '../engine/pageGeometry';
 import {
   DEFAULT_PERSPECTIVE_QUAD,
   clonePerspectiveQuad,
@@ -715,6 +715,8 @@ interface AppState {
   activeOccurrenceKey: string | null;
   cropDrafts: Record<string, Insets>;
   cellCropDrafts: Record<string, Insets>;
+  cropAngleDrafts: Record<string, number>;
+  cropLockedAspectRatio: number | null;
   perspectiveDrafts: Record<
     string,
     {
@@ -835,11 +837,14 @@ interface AppState {
   rotateCell: (pageId: string, occurrenceKey: string, deltaDeg: 90 | 180 | 270) => void;
   setEditScope: (scope: PageEditScope) => void;
   setActiveOccurrenceKey: (occurrenceKey: string | null) => void;
-  applyAspectRatioCrop: (pageId: string, scope: PageEditScope, ratio: number) => boolean;
-  applyAspectRatioCellCrop: (pageId: string, occurrenceKey: string, ratio: number) => boolean;
+  applyAspectRatioCrop: (pageId: string, scope: PageEditScope, ratio: number, fromFullPage?: boolean) => boolean;
+  applyAspectRatioCellCrop: (pageId: string, occurrenceKey: string, ratio: number, fromFullPage?: boolean) => boolean;
+  setCropLockedAspectRatio: (ratio: number | null) => void;
   applyPageGeometry: (pageId: string, scope: PageEditScope, edit: { kind: 'crop'; crop: Insets } | { kind: 'transform'; transform: NonNullable<PageItem['overrides']>['transform'] } | { kind: 'reset' }) => void;
   setCropDraft: (pageId: string, scope: PageEditScope, crop: Insets) => void;
   setCellCropDraft: (occurrenceKey: string, crop: Insets) => void;
+  setCropAngleDraft: (pageId: string, scope: PageEditScope, angleDeg: number) => void;
+  applyCropWithAngle: (items?: Array<{ pageId: string; crop: Insets; angleDeg: number; effectiveRotation: PageRotation }>) => Promise<boolean>;
   applyCellCrop: (pageId: string, occurrenceKey: string, crop: Insets) => void;
   commitCropDrafts: () => void;
   discardCropDrafts: () => void;
@@ -1628,6 +1633,8 @@ export const useAppStore = create<AppState>((set, get) => {
     activeOccurrenceKey: null,
     cropDrafts: {},
     cellCropDrafts: {},
+    cropAngleDrafts: {},
+    cropLockedAspectRatio: null,
     perspectiveDrafts: {},
     isApplyingPerspectiveCrop: false,
     isAutoDetectingPerspective: false,
@@ -2548,11 +2555,18 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setActiveOccurrenceKey: (occurrenceKey) => set({ activeOccurrenceKey: occurrenceKey }),
 
-    applyAspectRatioCrop: (pageId, scope, ratio) => {
+    applyAspectRatioCrop: (pageId, scope, ratio, fromFullPage = false) => {
       const state = get();
       const targets = state.pages.filter(page => scope === 'all' || (scope === 'selected' ? page.isHighlighted : page.id === pageId));
       if (!targets.length) return false;
-      const crops = new Map(targets.map(page => [page.id, centeredAspectCrop(page, ratio)]));
+      const crops = new Map(
+        targets.map((page) => {
+          const basis = fromFullPage && page.overrides?.cropBoxMm
+            ? { ...page, overrides: { ...page.overrides, cropBoxMm: undefined } }
+            : page;
+          return [page.id, centeredAspectCrop(basis, ratio)];
+        })
+      );
       if ([...crops.values()].some(crop => !crop)) return false;
       const before = captureSnapshot(state);
       const ids = new Set(crops.keys());
@@ -2578,12 +2592,15 @@ export const useAppStore = create<AppState>((set, get) => {
       return true;
     },
 
-    applyAspectRatioCellCrop: (pageId, occurrenceKey, ratio) => {
+    applyAspectRatioCellCrop: (pageId, occurrenceKey, ratio, fromFullPage = false) => {
       const state = get();
       const page = state.pages.find((p) => p.id === pageId);
       if (!page || !occurrenceKey) return false;
-      const existingCellCrop = state.layout.cellOverrides?.[occurrenceKey]?.cropBoxMm;
-      const crop = centeredAspectCrop(page, ratio, existingCellCrop);
+      const existingCellCrop = fromFullPage ? undefined : state.layout.cellOverrides?.[occurrenceKey]?.cropBoxMm;
+      const basis = fromFullPage && page.overrides?.cropBoxMm
+        ? { ...page, overrides: { ...page.overrides, cropBoxMm: undefined } }
+        : page;
+      const crop = centeredAspectCrop(basis, ratio, existingCellCrop);
       if (!crop) return false;
       const before = captureSnapshot(state);
       const nextCellCropDrafts = { ...state.cellCropDrafts };
@@ -2602,6 +2619,11 @@ export const useAppStore = create<AppState>((set, get) => {
       });
       pushUndo('برش اختصاصی سلول با نسبت ابعاد', 'Crop cell to aspect ratio', before, captureSnapshot(get()));
       return true;
+    },
+
+    setCropLockedAspectRatio: (ratio) => {
+      const next = ratio !== null && Number.isFinite(ratio) && ratio > 0 ? ratio : null;
+      set({ cropLockedAspectRatio: next });
     },
 
     applyPageGeometry: (pageId, scope, edit) => {
@@ -2663,6 +2685,187 @@ export const useAppStore = create<AppState>((set, get) => {
       }));
     },
 
+    setCropAngleDraft: (pageId, scope, angleDeg) => {
+      const state = get();
+      const clamped = Number.isFinite(angleDeg)
+        ? Math.max(-180, Math.min(180, angleDeg))
+        : 0;
+      const rounded = Math.round(clamped * 100) / 100;
+      const targets = state.pages.filter((page) =>
+        scope === 'all' ? true : scope === 'selected' ? page.isHighlighted : page.id === pageId
+      );
+      if (!targets.length) return;
+      const next = { ...state.cropAngleDrafts };
+      for (const target of targets) {
+        if (Math.abs(rounded) < 0.01) delete next[target.id];
+        else next[target.id] = rounded;
+      }
+      set({ cropAngleDrafts: next });
+    },
+
+    applyCropWithAngle: async (explicitItems) => {
+      const state = get();
+      if (state.isApplyingPerspectiveCrop) return false;
+      const sheets = computeImpositionSheets(state.pages, state.layout);
+      const cellRotationByPage = new Map<string, PageRotation>();
+      for (const s of sheets) {
+        for (const c of s.cells) {
+          if (c.page && !cellRotationByPage.has(c.page.id)) {
+            cellRotationByPage.set(c.page.id, c.effectiveRotation);
+          }
+        }
+      }
+
+      const items: Array<{ pageId: string; crop: Insets; angleDeg: number; effectiveRotation: PageRotation }> =
+        explicitItems ??
+        Object.entries(state.cropAngleDrafts)
+          .filter(([, deg]) => Number.isFinite(deg) && Math.abs(deg) >= 0.01)
+          .map(([pageId, angleDeg]) => {
+            const page = state.pages.find((p) => p.id === pageId);
+            const fallbackCellEntry = Object.entries(state.cellCropDrafts).find(
+              ([occKey]) => (state.layout.cellOverrides?.[occKey]?.pageId ?? occKey.split('::')[0]) === pageId
+            );
+            const crop =
+              state.cropDrafts[pageId] ??
+              fallbackCellEntry?.[1] ??
+              (page ? pageCropFractions(page) : { top: 0, right: 0, bottom: 0, left: 0 });
+            return {
+              pageId,
+              crop,
+              angleDeg,
+              effectiveRotation: cellRotationByPage.get(pageId) ?? page?.rotation ?? 0,
+            };
+          });
+
+      if (items.length === 0) return false;
+
+      const before = captureSnapshot(state);
+      const isFa = state.settings.language === 'fa';
+      set({ isApplyingPerspectiveCrop: true });
+
+      try {
+        const newDocs: SourceDocument[] = [];
+        const updatedPagesById = new Map<string, PageItem>();
+
+        for (const item of items) {
+          const page = state.pages.find((p) => p.id === item.pageId);
+          if (!page || Math.abs(item.angleDeg) < 0.01) continue;
+          const doc = state.documents.find((d) => d.id === page.documentId);
+          const rot = item.effectiveRotation;
+          const dispW = rot === 90 || rot === 270 ? page.heightMm : page.widthMm;
+          const dispH = rot === 90 || rot === 270 ? page.widthMm : page.heightMm;
+          const rotCrop = rotateInsets(normalizeInsets(item.crop), rot);
+          const displayQuad = rotatedCropBoxToDisplayQuad(rotCrop, dispW, dispH, item.angleDeg);
+          const cropWMm = Math.max(1, (1 - rotCrop.left - rotCrop.right) * dispW);
+          const cropHMm = Math.max(1, (1 - rotCrop.top - rotCrop.bottom) * dispH);
+
+          const canCreateBlobUrl =
+            typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
+          const { rectifyPagePerspective } = await import('../engine/perspectiveCrop');
+          const rectified = await rectifyPagePerspective({
+            page,
+            sourceDoc: doc,
+            displayQuad,
+            effectiveRotation: rot,
+            aspectPreset: 'custom',
+            customRatioW: cropWMm,
+            customRatioH: cropHMm,
+            generateThumbnail: !canCreateBlobUrl,
+          });
+
+          const previewUrl = canCreateBlobUrl
+            ? URL.createObjectURL(
+                new Blob([new Uint8Array(rectified.pngBytes)], { type: 'image/png' })
+              )
+            : rectified.thumbnailDataUrl;
+          globalThumbnailCache.set(page.id, previewUrl);
+
+          const newDocId = `doc-crop-rot-${page.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          newDocs.push({
+            id: newDocId,
+            name: `${page.documentName} (${isFa ? 'برش زاویه‌دار' : 'Straightened'})`,
+            filePath: '',
+            fileSize: rectified.pngBytes.byteLength,
+            fileType: 'image',
+            mimeType: 'image/png',
+            pageCount: 1,
+            createdAt: new Date().toISOString(),
+            rawBytes: rectified.pngBytes,
+            ...(doc?.batchGroupId
+              ? {
+                  batchGroupId: doc.batchGroupId,
+                  batchGroupTitle: doc.batchGroupTitle,
+                }
+              : {}),
+          });
+
+          const nextOverrides = page.overrides ? { ...page.overrides } : {};
+          delete nextOverrides.cropBoxMm;
+          delete nextOverrides.transform;
+          delete nextOverrides.autoPackBaseRotation;
+          delete nextOverrides.detectedBoundaries;
+          delete nextOverrides.deskewInfo;
+          delete nextOverrides.perspectiveSource;
+          nextOverrides.manualRotation = true;
+
+          updatedPagesById.set(page.id, {
+            ...page,
+            documentId: newDocId,
+            sourcePageNumber: 1,
+            widthMm: rectified.widthMm,
+            heightMm: rectified.heightMm,
+            rotation: 0,
+            thumbnailDataUrl: previewUrl,
+            overrides: nextOverrides,
+          });
+        }
+
+        if (updatedPagesById.size === 0) {
+          set({ isApplyingPerspectiveCrop: false });
+          return false;
+        }
+
+        const latest = get();
+        const nextCellOverrides = Object.fromEntries(
+          Object.entries(latest.layout.cellOverrides ?? {}).map(([key, value]) => {
+            if (!updatedPagesById.has(value.pageId)) return [key, value];
+            const { transform: _transform, allowOverflow: _overflow, cropBoxMm: _cellCrop, ...rest } = value;
+            return [key, rest];
+          })
+        );
+
+        set({
+          documents: [...latest.documents, ...newDocs],
+          pages: latest.pages.map((p) => updatedPagesById.get(p.id) ?? p),
+          layout: { ...latest.layout, cellOverrides: nextCellOverrides },
+          isApplyingPerspectiveCrop: false,
+        });
+
+        pushUndo(
+          `برش و تغییر زاویه ${updatedPagesById.size} صفحه`,
+          `Crop & rotate ${updatedPagesById.size} page(s)`,
+          before,
+          captureSnapshot(get())
+        );
+
+        get().addToast({
+          type: 'success',
+          title: isFa
+            ? 'برش و تغییر زاویه با موفقیت اعمال شد'
+            : 'Crop and angle applied successfully',
+        });
+        return true;
+      } catch (err) {
+        set({ isApplyingPerspectiveCrop: false });
+        get().addToast({
+          type: 'error',
+          title: isFa ? 'خطا در اعمال تغییر زاویه برش' : 'Failed to apply crop angle',
+          message: err instanceof Error ? err.message : String(err),
+        });
+        return false;
+      }
+    },
+
     applyCellCrop: (pageId, occurrenceKey, crop) => {
       const state = get();
       const page = state.pages.find((p) => p.id === pageId);
@@ -2696,10 +2899,42 @@ export const useAppStore = create<AppState>((set, get) => {
       const state = get();
       const pageEntries = Object.entries(state.cropDrafts);
       const cellEntries = Object.entries(state.cellCropDrafts);
-      if (pageEntries.length === 0 && cellEntries.length === 0) return;
+      const angleEntries = Object.entries(state.cropAngleDrafts).filter(
+        ([, deg]) => Number.isFinite(deg) && Math.abs(deg) >= 0.01
+      );
+      if (pageEntries.length === 0 && cellEntries.length === 0 && angleEntries.length === 0) return;
+
+      const anglePageIds = new Set(angleEntries.map(([id]) => id));
+      const angleItems: Array<{ pageId: string; crop: Insets; angleDeg: number; effectiveRotation: PageRotation }> = [];
+      if (angleEntries.length > 0) {
+        const sheets = computeImpositionSheets(state.pages, state.layout);
+        const cellRotationByPage = new Map<string, PageRotation>();
+        for (const s of sheets) {
+          for (const c of s.cells) {
+            if (c.page && !cellRotationByPage.has(c.page.id)) {
+              cellRotationByPage.set(c.page.id, c.effectiveRotation);
+            }
+          }
+        }
+        for (const [pageId, angleDeg] of angleEntries) {
+          const page = state.pages.find((p) => p.id === pageId);
+          if (!page) continue;
+          const fallbackCellEntry = cellEntries.find(
+            ([occKey]) => (state.layout.cellOverrides?.[occKey]?.pageId ?? occKey.split('::')[0]) === pageId
+          );
+          const crop = state.cropDrafts[pageId] ?? fallbackCellEntry?.[1] ?? pageCropFractions(page);
+          angleItems.push({
+            pageId,
+            crop,
+            angleDeg,
+            effectiveRotation: cellRotationByPage.get(pageId) ?? page.rotation,
+          });
+        }
+      }
 
       const changedIds = new Set<string>();
       for (const [pageId, draft] of pageEntries) {
+        if (anglePageIds.has(pageId)) continue;
         const page = state.pages.find((p) => p.id === pageId);
         if (!page) continue;
         const current = pageCropFractions(page);
@@ -2716,6 +2951,7 @@ export const useAppStore = create<AppState>((set, get) => {
       const changedCellKeys = new Set<string>();
       for (const [occKey, draft] of cellEntries) {
         const pageId = state.layout.cellOverrides?.[occKey]?.pageId ?? occKey.split('::')[0];
+        if (anglePageIds.has(pageId)) continue;
         const page = state.pages.find((p) => p.id === pageId);
         if (!page) continue;
         const current = pageCropFractions(page, state.layout.cellOverrides?.[occKey]?.cropBoxMm);
@@ -2730,7 +2966,8 @@ export const useAppStore = create<AppState>((set, get) => {
       }
 
       if (changedIds.size === 0 && changedCellKeys.size === 0) {
-        set({ cropDrafts: {}, cellCropDrafts: {} });
+        set({ cropDrafts: {}, cellCropDrafts: {}, cropAngleDrafts: {} });
+        if (angleItems.length > 0) void get().applyCropWithAngle(angleItems);
         return;
       }
 
@@ -2760,6 +2997,7 @@ export const useAppStore = create<AppState>((set, get) => {
       set({
         cropDrafts: {},
         cellCropDrafts: {},
+        cropAngleDrafts: {},
         layout: { ...state.layout, cellOverrides: nextCellOverrides },
         pages: state.pages.map((page) => {
           if (!changedIds.has(page.id)) return page;
@@ -2776,11 +3014,18 @@ export const useAppStore = create<AppState>((set, get) => {
         }),
       });
       pushUndo('برش صفحات', 'Crop pages', before, captureSnapshot(get()));
+      if (angleItems.length > 0) void get().applyCropWithAngle(angleItems);
     },
 
     discardCropDrafts: () => {
-      if (Object.keys(get().cropDrafts).length > 0 || Object.keys(get().cellCropDrafts).length > 0) {
-        set({ cropDrafts: {}, cellCropDrafts: {} });
+      const s = get();
+      if (
+        Object.keys(s.cropDrafts).length > 0 ||
+        Object.keys(s.cellCropDrafts).length > 0 ||
+        Object.keys(s.cropAngleDrafts).length > 0 ||
+        s.cropLockedAspectRatio !== null
+      ) {
+        set({ cropDrafts: {}, cellCropDrafts: {}, cropAngleDrafts: {}, cropLockedAspectRatio: null });
       }
     },
 
@@ -10116,6 +10361,8 @@ export const useAppStore = create<AppState>((set, get) => {
       const prev = get().canvasTool;
       if (prev === 'crop' && tool !== 'crop') {
         get().commitCropDrafts();
+        set({ canvasTool: tool, cropLockedAspectRatio: null, cropAngleDrafts: {} });
+        return;
       } else if (prev === 'perspective-crop' && tool !== 'perspective-crop') {
         const drafts = get().perspectiveDrafts;
         const pages = get().pages;

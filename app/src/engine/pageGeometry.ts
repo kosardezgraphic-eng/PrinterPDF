@@ -71,7 +71,8 @@ export function dragCrop(crop: Insets, rotation: PageRotation, handle: Handle, d
   return normalizeInsets(rotateInsets(c, ((360 - rotation) % 360) as PageRotation));
 }
 
-/** Adjust crop handles directly over a full uncropped display box (1:1 pointer motion across full image). */
+/** Adjust crop handles directly over a full uncropped display box (1:1 pointer motion across full image).
+ * When `lockedRatio` (source width / source height) is provided, corner and edge drags preserve that ratio. */
 export function dragFullCrop(
   crop: Insets,
   rotation: PageRotation,
@@ -79,11 +80,93 @@ export function dragFullCrop(
   dx: number,
   dy: number,
   fullDisplayWidth: number,
-  fullDisplayHeight: number
+  fullDisplayHeight: number,
+  lockedRatio?: number | null
 ): Insets {
   const c = rotateInsets(crop, rotation);
-  const fx = dx / Math.max(1, fullDisplayWidth);
-  const fy = dy / Math.max(1, fullDisplayHeight);
+  const W = Math.max(1, fullDisplayWidth);
+  const H = Math.max(1, fullDisplayHeight);
+
+  if (lockedRatio && Number.isFinite(lockedRatio) && lockedRatio > 0) {
+    const displayRatio = rotation % 180 !== 0 ? 1 / lockedRatio : lockedRatio;
+    const x0 = c.left * W;
+    const x1 = (1 - c.right) * W;
+    const y0 = c.top * H;
+    const y1 = (1 - c.bottom) * H;
+    const curW = Math.max(1, x1 - x0);
+    const curH = Math.max(1, y1 - y0);
+    const minW = 0.02 * W;
+    const minH = 0.02 * H;
+    const tMin = Math.max(minW / displayRatio, minH);
+
+    let nx0 = x0;
+    let nx1 = x1;
+    let ny0 = y0;
+    let ny1 = y1;
+
+    if (handle.length === 2) {
+      const sx = handle.includes('w') ? -1 : 1;
+      const sy = handle.includes('n') ? -1 : 1;
+      const ax = sx < 0 ? x1 : x0;
+      const ay = sy < 0 ? y1 : y0;
+      const maxW = sx > 0 ? W - ax : ax;
+      const maxH = sy > 0 ? H - ay : ay;
+      const tMax = Math.min(maxW / displayRatio, maxH);
+      const propW = curW + sx * dx;
+      const propH = curH + sy * dy;
+      const rawT = (propW * displayRatio + propH) / (displayRatio * displayRatio + 1);
+      const t = tMax >= tMin ? Math.max(tMin, Math.min(tMax, rawT)) : Math.max(0, tMax);
+      const newW = t * displayRatio;
+      const newH = t;
+      nx0 = sx > 0 ? ax : ax - newW;
+      nx1 = sx > 0 ? ax + newW : ax;
+      ny0 = sy > 0 ? ay : ay - newH;
+      ny1 = sy > 0 ? ay + newH : ay;
+    } else if (handle === 'e' || handle === 'w') {
+      const sx = handle === 'w' ? -1 : 1;
+      const ax = sx < 0 ? x1 : x0;
+      const cy = (y0 + y1) / 2;
+      const maxW = sx > 0 ? W - ax : ax;
+      const tMax = Math.min(maxW / displayRatio, H);
+      const rawT = (curW + sx * dx) / displayRatio;
+      const t = tMax >= tMin ? Math.max(tMin, Math.min(tMax, rawT)) : Math.max(0, tMax);
+      const newW = t * displayRatio;
+      const newH = t;
+      nx0 = sx > 0 ? ax : ax - newW;
+      nx1 = sx > 0 ? ax + newW : ax;
+      ny0 = Math.max(0, Math.min(H - newH, cy - newH / 2));
+      ny1 = ny0 + newH;
+    } else {
+      const sy = handle === 'n' ? -1 : 1;
+      const ay = sy < 0 ? y1 : y0;
+      const cx = (x0 + x1) / 2;
+      const maxH = sy > 0 ? H - ay : ay;
+      const tMax = Math.min(W / displayRatio, maxH);
+      const rawT = curH + sy * dy;
+      const t = tMax >= tMin ? Math.max(tMin, Math.min(tMax, rawT)) : Math.max(0, tMax);
+      const newW = t * displayRatio;
+      const newH = t;
+      ny0 = sy > 0 ? ay : ay - newH;
+      ny1 = sy > 0 ? ay + newH : ay;
+      nx0 = Math.max(0, Math.min(W - newW, cx - newW / 2));
+      nx1 = nx0 + newW;
+    }
+
+    return normalizeInsets(
+      rotateInsets(
+        {
+          left: nx0 / W,
+          right: 1 - nx1 / W,
+          top: ny0 / H,
+          bottom: 1 - ny1 / H,
+        },
+        ((360 - rotation) % 360) as PageRotation
+      )
+    );
+  }
+
+  const fx = dx / W;
+  const fy = dy / H;
   if (handle.includes('w')) c.left = Math.max(0, Math.min(0.98 - c.right, c.left + fx));
   if (handle.includes('e')) c.right = Math.max(0, Math.min(0.98 - c.left, c.right - fx));
   if (handle.includes('n')) c.top = Math.max(0, Math.min(0.98 - c.bottom, c.top + fy));
@@ -112,7 +195,8 @@ export function panFullCrop(
   return normalizeInsets(rotateInsets(c, ((360 - rotation) % 360) as PageRotation));
 }
 
-/** Define a crop rectangle directly from arbitrary pointer start and end points inside a full uncropped display box. */
+/** Define a crop rectangle directly from arbitrary pointer start and end points inside a full uncropped display box.
+ * When `lockedRatio` (source width / source height) is provided, the drawn rectangle matches that aspect ratio. */
 export function marqueeFullCrop(
   rotation: PageRotation,
   startX: number,
@@ -120,7 +204,8 @@ export function marqueeFullCrop(
   endX: number,
   endY: number,
   fullDisplayWidth: number,
-  fullDisplayHeight: number
+  fullDisplayHeight: number,
+  lockedRatio?: number | null
 ): Insets {
   const w = Math.max(1, fullDisplayWidth);
   const h = Math.max(1, fullDisplayHeight);
@@ -129,18 +214,49 @@ export function marqueeFullCrop(
   const ex = Math.max(0, Math.min(w, endX));
   const ey = Math.max(0, Math.min(h, endY));
 
-  let left = Math.min(sx, ex) / w;
-  let right = 1 - Math.max(sx, ex) / w;
-  let top = Math.min(sy, ey) / h;
-  let bottom = 1 - Math.max(sy, ey) / h;
+  let left: number;
+  let right: number;
+  let top: number;
+  let bottom: number;
 
-  if (left + right > 0.98) {
-    if (ex >= sx) right = Math.max(0, 0.98 - left);
-    else left = Math.max(0, 0.98 - right);
-  }
-  if (top + bottom > 0.98) {
-    if (ey >= sy) bottom = Math.max(0, 0.98 - top);
-    else top = Math.max(0, 0.98 - bottom);
+  if (lockedRatio && Number.isFinite(lockedRatio) && lockedRatio > 0) {
+    const displayRatio = rotation % 180 !== 0 ? 1 / lockedRatio : lockedRatio;
+    const dirX = ex >= sx ? 1 : -1;
+    const dirY = ey >= sy ? 1 : -1;
+    const maxW = dirX > 0 ? w - sx : sx;
+    const maxH = dirY > 0 ? h - sy : sy;
+    const minW = 0.02 * w;
+    const minH = 0.02 * h;
+    const rawW = Math.abs(ex - sx);
+    const rawH = Math.abs(ey - sy);
+    const tMin = Math.max(minW / displayRatio, minH);
+    const tMax = Math.min(maxW / displayRatio, maxH);
+    const rawT = (rawW * displayRatio + rawH) / (displayRatio * displayRatio + 1);
+    const t = tMax >= tMin ? Math.max(tMin, Math.min(tMax, rawT)) : Math.max(0, tMax);
+    const boxW = t * displayRatio;
+    const boxH = t;
+    const x0 = dirX > 0 ? sx : sx - boxW;
+    const x1 = dirX > 0 ? sx + boxW : sx;
+    const y0 = dirY > 0 ? sy : sy - boxH;
+    const y1 = dirY > 0 ? sy + boxH : sy;
+    left = x0 / w;
+    right = 1 - x1 / w;
+    top = y0 / h;
+    bottom = 1 - y1 / h;
+  } else {
+    left = Math.min(sx, ex) / w;
+    right = 1 - Math.max(sx, ex) / w;
+    top = Math.min(sy, ey) / h;
+    bottom = 1 - Math.max(sy, ey) / h;
+
+    if (left + right > 0.98) {
+      if (ex >= sx) right = Math.max(0, 0.98 - left);
+      else left = Math.max(0, 0.98 - right);
+    }
+    if (top + bottom > 0.98) {
+      if (ey >= sy) bottom = Math.max(0, 0.98 - top);
+      else top = Math.max(0, 0.98 - bottom);
+    }
   }
 
   return normalizeInsets(rotateInsets({ top, right, bottom, left }, ((360 - rotation) % 360) as PageRotation));
@@ -279,5 +395,53 @@ export function computeCellTransformForBox(
       next.rotationDeg !== undefined && Number.isFinite(next.rotationDeg)
         ? Math.round(normalizeAngle(next.rotationDeg) * 10) / 10
         : baseTransform.rotationDeg,
+  };
+}
+
+/**
+ * Converts an axis-aligned display-space crop rectangle (`rotCrop`) and a clockwise
+ * image preview rotation (`angleDeg`) into the exact normalized [0..1] display-space
+ * quadrilateral on the unrotated image.
+ *
+ * Rotates in physical units (`dispWidthMm` × `dispHeightMm`) so non-square pages never shear.
+ */
+export function rotatedCropBoxToDisplayQuad(
+  rotCrop: Insets,
+  dispWidthMm: number,
+  dispHeightMm: number,
+  angleDeg: number
+): {
+  tl: { x: number; y: number };
+  tr: { x: number; y: number };
+  br: { x: number; y: number };
+  bl: { x: number; y: number };
+} {
+  const w = Math.max(1e-6, dispWidthMm);
+  const h = Math.max(1e-6, dispHeightMm);
+  const cx = w * 0.5;
+  const cy = h * 0.5;
+  const rad = (-angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+
+  const mapCorner = (nx: number, ny: number) => {
+    const dx = nx * w - cx;
+    const dy = ny * h - cy;
+    return {
+      x: (cx + dx * cos - dy * sin) / w,
+      y: (cy + dx * sin + dy * cos) / h,
+    };
+  };
+
+  const l = rotCrop.left;
+  const r = 1 - rotCrop.right;
+  const t = rotCrop.top;
+  const b = 1 - rotCrop.bottom;
+
+  return {
+    tl: mapCorner(l, t),
+    tr: mapCorner(r, t),
+    br: mapCorner(r, b),
+    bl: mapCorner(l, b),
   };
 }
