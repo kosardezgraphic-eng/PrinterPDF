@@ -542,6 +542,18 @@ function readStoredNumber(key: string, min: number, max: number, fallback: numbe
   }
 }
 
+function readStoredBoolean(key: string, fallback: boolean): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return fallback;
+    const raw = localStorage.getItem(key);
+    if (raw === '1' || raw === 'true') return true;
+    if (raw === '0' || raw === 'false') return false;
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function writeStoredNumber(key: string, value: number): void {
   try {
     if (typeof localStorage !== 'undefined') {
@@ -1608,7 +1620,7 @@ export const useAppStore = create<AppState>((set, get) => {
     virtualPrinterBusy: false,
 
     activeRibbonTab: 'layout',
-    ribbonCollapsed: false,
+    ribbonCollapsed: readStoredBoolean('printstudio:ribbon-collapsed', false),
     activeInspectorTool: 'layout',
     inspectorCollapsed: false,
     canvasTool: 'move',
@@ -2954,6 +2966,8 @@ export const useAppStore = create<AppState>((set, get) => {
           const appliedRotation =
             draft.effectiveRotation ?? prevSource?.effectiveRotation ?? sourcePage.rotation;
 
+          const canCreateBlobUrl =
+            typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
           const { rectifyPagePerspective } = await import('../engine/perspectiveCrop');
           const rectified = await rectifyPagePerspective({
             page: sourcePage,
@@ -2963,11 +2977,19 @@ export const useAppStore = create<AppState>((set, get) => {
             aspectPreset: draft.aspectPreset,
             customRatioW: draft.customRatioW,
             customRatioH: draft.customRatioH,
+            generateThumbnail: !canCreateBlobUrl,
           });
 
           if (prevSource && page.documentId !== prevSource.documentId && page.documentId.startsWith('doc-persp-')) {
             supersededPerspDocIds.add(page.documentId);
           }
+
+          const previewUrl = canCreateBlobUrl
+            ? URL.createObjectURL(
+                new Blob([new Uint8Array(rectified.pngBytes)], { type: 'image/png' })
+              )
+            : rectified.thumbnailDataUrl;
+          globalThumbnailCache.set(page.id, previewUrl);
 
           const newDocId = `doc-persp-${page.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
           newDocs.push({
@@ -3017,7 +3039,7 @@ export const useAppStore = create<AppState>((set, get) => {
             widthMm: rectified.widthMm,
             heightMm: rectified.heightMm,
             rotation: 0,
-            thumbnailDataUrl: rectified.thumbnailDataUrl,
+            thumbnailDataUrl: previewUrl,
             overrides: nextOverrides,
           });
         }
@@ -10042,7 +10064,16 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     setActiveRibbonTab: (tab) => set({ activeRibbonTab: tab, workspaceDrawer: null }),
-    setRibbonCollapsed: (collapsed) => set({ ribbonCollapsed: collapsed }),
+    setRibbonCollapsed: (collapsed) => {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('printstudio:ribbon-collapsed', collapsed ? '1' : '0');
+        }
+      } catch {
+        // Ignore storage errors in restricted contexts
+      }
+      set({ ribbonCollapsed: collapsed });
+    },
     setActiveInspectorTool: (tool) =>
       set((state) => {
         const nextRibbon: Partial<AppState> =

@@ -4,6 +4,7 @@ import {
   computePerspectiveOutputDimensions,
   detectDocumentQuadOffline,
   displayQuadToSourceQuad,
+  downsampleRgbaArea,
   evaluateHomography,
   isConvexQuad,
   isDefaultPerspectiveQuad,
@@ -255,5 +256,111 @@ describe('perspectiveCrop engine', () => {
     const flatRes = detectDocumentQuadOffline({ rgba: flat, width: 30, height: 30 });
     expect(flatRes.found).toBe(false);
     expect(isDefaultPerspectiveQuad(flatRes.quad)).toBe(true);
+  });
+
+  it('preserves full high-resolution print dimensions without capping at 2400px or discarding height', () => {
+    // 300 DPI+ A4-like photo (3508 x 2480) stays full resolution under default caps
+    const hiRes = computePerspectiveOutputDimensions({
+      sourceWidthPx: 3508,
+      sourceHeightPx: 2480,
+      sourceWidthMm: 297,
+      sourceHeightMm: 210,
+      sourceQuad: DEFAULT_PERSPECTIVE_QUAD,
+      aspectPreset: 'auto',
+    });
+    expect(hiRes.widthPx).toBe(3508);
+    expect(hiRes.heightPx).toBe(2480);
+
+    // Tall landscape-preset crop must not discard vertical pixels
+    const tallLandscape = computePerspectiveOutputDimensions({
+      sourceWidthPx: 1200,
+      sourceHeightPx: 1400,
+      sourceWidthMm: 120,
+      sourceHeightMm: 140,
+      sourceQuad: DEFAULT_PERSPECTIVE_QUAD,
+      aspectPreset: 'card-landscape',
+    });
+    expect(tallLandscape.heightPx).toBeGreaterThanOrEqual(1400);
+    expect(tallLandscape.widthPx).toBeGreaterThanOrEqual(2100);
+
+    // Huge 8000x6000 image is bounded safely around 4800px max side (not 2400px)
+    const huge = computePerspectiveOutputDimensions({
+      sourceWidthPx: 8000,
+      sourceHeightPx: 6000,
+      sourceWidthMm: 400,
+      sourceHeightMm: 300,
+      sourceQuad: DEFAULT_PERSPECTIVE_QUAD,
+      aspectPreset: 'auto',
+    });
+    expect(Math.max(huge.widthPx, huge.heightPx)).toBeLessThanOrEqual(4800);
+    expect(Math.max(huge.widthPx, huge.heightPx)).toBeGreaterThanOrEqual(4000);
+  });
+
+  it('preserves thin dark strokes when minifying via Jacobian supersampling and area downsampling', () => {
+    // White background with a crisp 1px black vertical line every 4 columns
+    const W = 80;
+    const H = 80;
+    const src = new Uint8ClampedArray(W * H * 4);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = (y * W + x) * 4;
+        const v = x % 4 === 1 ? 0 : 255;
+        src[i] = v;
+        src[i + 1] = v;
+        src[i + 2] = v;
+        src[i + 3] = 255;
+      }
+    }
+
+    // Minify 80x80 -> 20x20: pure point/bilinear sampling misses lines; area averaging captures ~75% gray (191)
+    const ds = downsampleRgbaArea(src, W, H, 20, 20);
+    for (let x = 0; x < 20; x++) {
+      const i = (10 * 20 + x) * 4;
+      expect(ds[i]).toBeGreaterThan(175);
+      expect(ds[i]).toBeLessThan(210);
+    }
+
+    const warped = warpPerspectiveRgba({
+      srcRgba: src,
+      srcWidth: W,
+      srcHeight: H,
+      dstWidth: 20,
+      dstHeight: 20,
+      sourceQuad: DEFAULT_PERSPECTIVE_QUAD,
+      interpolation: 'bicubic',
+    });
+    let sum = 0;
+    for (let x = 2; x < 18; x++) {
+      sum += warped[(10 * 20 + x) * 4];
+    }
+    const mean = sum / 16;
+    expect(mean).toBeGreaterThan(165);
+    expect(mean).toBeLessThan(220);
+
+    // Clamped bicubic keeps values strictly inside [0, 255] with no haloing beyond local neighbors
+    const edgeSrc = new Uint8ClampedArray(16 * 16 * 4);
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const i = (y * 16 + x) * 4;
+        const v = x < 8 ? 40 : 220;
+        edgeSrc[i] = v;
+        edgeSrc[i + 1] = v;
+        edgeSrc[i + 2] = v;
+        edgeSrc[i + 3] = 255;
+      }
+    }
+    const edgeOut = warpPerspectiveRgba({
+      srcRgba: edgeSrc,
+      srcWidth: 16,
+      srcHeight: 16,
+      dstWidth: 32,
+      dstHeight: 32,
+      sourceQuad: DEFAULT_PERSPECTIVE_QUAD,
+      interpolation: 'bicubic',
+    });
+    for (let i = 0; i < edgeOut.length; i += 4) {
+      expect(edgeOut[i]).toBeGreaterThanOrEqual(40);
+      expect(edgeOut[i]).toBeLessThanOrEqual(220);
+    }
   });
 });

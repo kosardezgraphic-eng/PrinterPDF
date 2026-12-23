@@ -10,6 +10,7 @@ import {
   Boxes,
   Check,
   ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   ClipboardPaste,
   Columns2,
@@ -226,6 +227,7 @@ export const TopToolRibbon: React.FC = () => {
     exportProgress,
     isGeneratingPdfPreview,
     ribbonMenuConfig,
+    ribbonCollapsed,
     showCustomizeMenusModal,
     resetAllSettings,
     importFiles,
@@ -268,6 +270,7 @@ export const TopToolRibbon: React.FC = () => {
     moveRibbonMenuItem,
     transferRibbonMenuItem,
     reorderRibbonCategoryTabs,
+    setRibbonCollapsed,
   } = useAppStore();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1809,6 +1812,7 @@ export const TopToolRibbon: React.FC = () => {
     <div
       data-top-tool-ribbon
       data-ribbon-customize-mode={inlineEditMode ? 'true' : undefined}
+      data-ribbon-collapsed={ribbonCollapsed ? 'true' : undefined}
       className="flex w-full flex-col border-b border-slate-200 bg-white text-slate-900 shadow-xs dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
     >
       {/* Hidden file inputs for Add Docs, Insert Image Overlay, and Open .prsp */}
@@ -1851,7 +1855,11 @@ export const TopToolRibbon: React.FC = () => {
       />
 
       {/* TOP STRIP: Category Tabs + Always-Visible Quick-Access Strip + Menu Customization Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50/90 px-2.5 py-1 dark:border-slate-800 dark:bg-slate-950/50">
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 bg-slate-50/90 px-2.5 py-1 dark:bg-slate-950/50 ${
+          ribbonCollapsed ? '' : 'border-b border-slate-200 dark:border-slate-800'
+        }`}
+      >
         {/* Category Tabs */}
         <div
           role="tablist"
@@ -1889,10 +1897,19 @@ export const TopToolRibbon: React.FC = () => {
                   setDraggedCategoryIdx(null);
                 }}
                 onDragEnd={() => setDraggedCategoryIdx(null)}
-                onClick={() => setActiveCategory(cat.id)}
+                onClick={() => {
+                  setActiveCategory(cat.id);
+                  if (ribbonCollapsed) setRibbonCollapsed(false);
+                }}
+                onDoubleClick={() => setRibbonCollapsed(!ribbonCollapsed)}
+                title={
+                  isFa
+                    ? 'کلیک: نمایش ابزارها · دوبار کلیک: جمع/باز کردن ریبون'
+                    : 'Click: show tools · Double-click: collapse/expand ribbon'
+                }
                 className={`flex items-center gap-1.5 rounded-md px-3 py-1 text-[11px] font-bold transition-colors whitespace-nowrap cursor-pointer ${
                   inlineEditMode ? 'border border-dashed border-sky-400/70' : ''
-                } ${active ? theme.tabActive : theme.tabIdle}`}
+                } ${active ? (ribbonCollapsed ? theme.tabIdle : theme.tabActive) : theme.tabIdle}`}
               >
                 <CatIcon
                   aria-hidden="true"
@@ -1969,7 +1986,10 @@ export const TopToolRibbon: React.FC = () => {
             type="button"
             data-ribbon-inline-edit-toggle
             aria-pressed={inlineEditMode}
-            onClick={() => setInlineEditMode((v) => !v)}
+            onClick={() => {
+              if (!inlineEditMode && ribbonCollapsed) setRibbonCollapsed(false);
+              setInlineEditMode((v) => !v);
+            }}
             title={
               isFa
                 ? 'حالت کشیدن، جابجایی و حذف مستقیم در منوها'
@@ -2008,11 +2028,47 @@ export const TopToolRibbon: React.FC = () => {
             <LayoutList className="h-3 w-3 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
             <span>{isFa ? 'شخصی‌سازی منوها' : 'Customize'}</span>
           </button>
+
+          <button
+            type="button"
+            data-ribbon-collapse-toggle
+            aria-expanded={!ribbonCollapsed}
+            aria-label={
+              ribbonCollapsed
+                ? isFa
+                  ? 'باز کردن ریبون بالا'
+                  : 'Expand top ribbon'
+                : isFa
+                  ? 'جمع کردن ریبون بالا'
+                  : 'Collapse top ribbon'
+            }
+            title={
+              ribbonCollapsed
+                ? isFa
+                  ? 'باز کردن ریبون بالا'
+                  : 'Expand top ribbon'
+                : isFa
+                  ? 'جمع کردن ریبون بالا برای فضای بیشتر'
+                  : 'Collapse top ribbon for more space'
+            }
+            onClick={() => setRibbonCollapsed(!ribbonCollapsed)}
+            className={`flex h-6 w-6 items-center justify-center rounded-md border transition-colors cursor-pointer shrink-0 ${
+              ribbonCollapsed
+                ? 'border-sky-400 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-500/60 dark:bg-sky-950/50 dark:text-sky-300'
+                : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+            }`}
+          >
+            {ribbonCollapsed ? (
+              <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
         </div>
       </div>
 
       {/* Inline Edit Hint Banner */}
-      {inlineEditMode && (
+      {!ribbonCollapsed && inlineEditMode && (
         <div
           data-ribbon-inline-banner
           className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-200 bg-sky-50/90 px-3 py-1 text-[11px] text-sky-900 dark:border-sky-500/30 dark:bg-sky-950/40 dark:text-sky-200"
@@ -2035,6 +2091,7 @@ export const TopToolRibbon: React.FC = () => {
       )}
 
       {/* CATEGORY PANELS: Color-coordinated with the active category tab */}
+      {!ribbonCollapsed && (
       <div
         data-ribbon-panel-shell
         data-ribbon-active-theme={activeCategory}
@@ -2160,6 +2217,7 @@ export const TopToolRibbon: React.FC = () => {
           );
         })}
       </div>
+      )}
 
       {/* Full Customize Menus Modal */}
       <RibbonCustomizeModal

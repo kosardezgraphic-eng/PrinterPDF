@@ -201,4 +201,54 @@ describe('TopToolRibbon & RibbonCustomizeModal interactive workflow', () => {
 
     act(() => root.unmount());
   });
+
+  it('collapses and expands the top ribbon body, expands on tab click, toggles on double-click, and persists state', () => {
+    localStorage.clear();
+    useAppStore.setState({
+      ribbonCollapsed: false,
+      ribbonMenuConfig: createDefaultRibbonMenuConfig(),
+      showCustomizeMenusModal: false,
+    });
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => {
+      root.render(React.createElement(TopToolRibbon));
+    });
+
+    const ribbon = container.querySelector('[data-top-tool-ribbon]')!;
+    const toggleBtn = container.querySelector<HTMLButtonElement>('[data-ribbon-collapse-toggle]')!;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('[data-ribbon-panel-shell]')).not.toBeNull();
+
+    // Collapse via toggle button
+    act(() => toggleBtn.click());
+    expect(useAppStore.getState().ribbonCollapsed).toBe(true);
+    expect(localStorage.getItem('printstudio:ribbon-collapsed')).toBe('1');
+    expect(ribbon.getAttribute('data-ribbon-collapsed')).toBe('true');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-ribbon-panel-shell]')).toBeNull();
+    // Quick access strip & category tabs remain accessible
+    expect(container.querySelector('[data-ribbon-quick-access]')).not.toBeNull();
+    expect(container.querySelector('[data-ribbon-category-tabs]')).not.toBeNull();
+
+    // Clicking a category tab while collapsed switches to it and expands the ribbon
+    const toolsTab = container.querySelector<HTMLButtonElement>('[data-ribbon-category="tools"]')!;
+    act(() => toolsTab.click());
+    expect(useAppStore.getState().ribbonCollapsed).toBe(false);
+    expect(localStorage.getItem('printstudio:ribbon-collapsed')).toBe('0');
+    expect(container.querySelector('[data-ribbon-panel-shell]')?.getAttribute('data-ribbon-active-theme')).toBe('tools');
+
+    // Double-clicking a category tab toggles collapse
+    act(() => {
+      toolsTab.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(useAppStore.getState().ribbonCollapsed).toBe(true);
+    expect(container.querySelector('[data-ribbon-panel-shell]')).toBeNull();
+
+    act(() => root.unmount());
+    container.remove();
+  });
 });
