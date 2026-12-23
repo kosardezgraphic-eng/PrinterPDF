@@ -1,6 +1,7 @@
 import type {
   ComputedCellPlacement,
   ComputedSheetSide,
+  MarginsMm,
   PageItem,
   PageOverlay,
   PageTransform,
@@ -149,7 +150,8 @@ export function resolveStudioCellAlignTransform(
   cell: ComputedCellPlacement,
   direction: AlignDirection,
   refMode: AlignReferenceMode,
-  otherBoxes: Box2D[]
+  otherBoxes: Box2D[],
+  printableMarginsMm?: MarginsMm
 ): PageTransform | null {
   const subject: Box2D = {
     x: cell.contentXMm,
@@ -162,7 +164,7 @@ export function resolveStudioCellAlignTransform(
   if (refMode === 'sheet') {
     reference = { x: 0, y: 0, width: sheet.widthMm, height: sheet.heightMm };
   } else if (refMode === 'margins') {
-    const margins = sheet.marginsMm ?? { left: 0, top: 0, right: 0, bottom: 0 };
+    const margins = printableMarginsMm ?? sheet.marginsMm ?? { left: 0, top: 0, right: 0, bottom: 0 };
     reference = {
       x: margins.left,
       y: margins.top,
@@ -199,7 +201,8 @@ export function resolveStudioOverlayAlignPercent(
   item: PageOverlay,
   direction: AlignDirection,
   refMode: AlignReferenceMode,
-  otherBoxes: Box2D[]
+  otherBoxes: Box2D[],
+  printableMarginsMm?: MarginsMm
 ): { xPercent: number; yPercent: number } | null {
   const cell =
     item.target === 'page'
@@ -226,7 +229,7 @@ export function resolveStudioOverlayAlignPercent(
   if (refMode === 'sheet') {
     reference = { x: 0, y: 0, width: sheet.widthMm, height: sheet.heightMm };
   } else if (refMode === 'margins') {
-    const margins = sheet.marginsMm ?? { left: 0, top: 0, right: 0, bottom: 0 };
+    const margins = printableMarginsMm ?? sheet.marginsMm ?? { left: 0, top: 0, right: 0, bottom: 0 };
     reference = {
       x: margins.left,
       y: margins.top,
@@ -255,7 +258,8 @@ export function resolveTicketSlotAlignPercent(
   otherSlots: Array<{ xPercent: number; yPercent: number; widthPercent: number; heightPercent: number }>,
   cellSheetBoundsPct: Box2D,
   direction: AlignDirection,
-  refMode: 'cell' | 'sheet' | 'others'
+  refMode: 'cell' | 'sheet' | 'margins' | 'others',
+  sheetPrintableBoundsPct?: Box2D
 ): { xPercent: number; yPercent: number } | null {
   const subject: Box2D = {
     x: slot.xPercent,
@@ -277,14 +281,18 @@ export function resolveTicketSlotAlignPercent(
       }))
     );
   } else {
-    // Convert full-sheet bounds [0..100]% into active cell's percentage coordinate system
+    const targetSheetBounds =
+      refMode === 'margins' && sheetPrintableBoundsPct
+        ? sheetPrintableBoundsPct
+        : { x: 0, y: 0, width: 100, height: 100 };
+    // Convert target sheet bounds (full sheet or printable area) into active cell's percentage coordinate system
     const cw = Math.max(1, cellSheetBoundsPct.width);
     const ch = Math.max(1, cellSheetBoundsPct.height);
     reference = {
-      x: ((0 - cellSheetBoundsPct.x) / cw) * 100,
-      y: ((0 - cellSheetBoundsPct.y) / ch) * 100,
-      width: (100 / cw) * 100,
-      height: (100 / ch) * 100,
+      x: ((targetSheetBounds.x - cellSheetBoundsPct.x) / cw) * 100,
+      y: ((targetSheetBounds.y - cellSheetBoundsPct.y) / ch) * 100,
+      width: (targetSheetBounds.width / cw) * 100,
+      height: (targetSheetBounds.height / ch) * 100,
     };
   }
 

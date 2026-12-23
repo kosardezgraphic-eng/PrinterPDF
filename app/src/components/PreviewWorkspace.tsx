@@ -20,6 +20,12 @@ import {
   Boxes,
   ClipboardPaste,
   RotateCw,
+  AlignStartVertical,
+  AlignCenterVertical,
+  AlignEndVertical,
+  AlignStartHorizontal,
+  AlignCenterHorizontal,
+  AlignEndHorizontal,
 } from 'lucide-react';
 import { useAppStore, type CanvasTool, type PageEditScope } from '../store/useAppStore';
 import { VirtualPrinterCard } from './VirtualPrinterCard';
@@ -183,7 +189,6 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     openPageSetup,
     updateSettings,
     setAppMode,
-    sendStudioSheetsToLithography,
   } = useAppStore();
 
   const activeWorkspaceDrawer = workspaceDrawer === 'closed'
@@ -2064,12 +2069,67 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
               const effRef: AlignReferenceMode =
                 studioAlignRef === 'others' && otherBoxes.length === 0 ? 'sheet' : studioAlignRef;
 
+              const activePrinterForAlign = printers.find((p) => p.name === selectedPrinterName);
+              const alignMinMargins = resolvePrinterMinMargins(printerMargins, activePrinterForAlign);
+              const alignFlipAxis = getDuplexFlipAxis(layout);
+              const mapAlignSide = (
+                side: 'left' | 'right' | 'top' | 'bottom'
+              ): 'left' | 'right' | 'top' | 'bottom' => {
+                if (activeSheet.side !== 'back') return side;
+                if (alignFlipAxis === 'horizontal') {
+                  if (side === 'left') return 'right';
+                  if (side === 'right') return 'left';
+                } else if (alignFlipAxis === 'vertical') {
+                  if (side === 'top') return 'bottom';
+                  if (side === 'bottom') return 'top';
+                }
+                return side;
+              };
+              const rawAlignMargins =
+                activeSheet.marginsMm ?? getEffectiveSideMarginsMm(layout, activeSheet.side);
+              const effectivePrintableMarginsMm = {
+                top: Math.max(
+                  alignMinMargins?.top ?? 0,
+                  alignMinMargins?.[mapAlignSide('top')] ?? 0,
+                  rawAlignMargins.top
+                ),
+                right: Math.max(
+                  alignMinMargins?.right ?? 0,
+                  alignMinMargins?.[mapAlignSide('right')] ?? 0,
+                  rawAlignMargins.right
+                ),
+                bottom: Math.max(
+                  alignMinMargins?.bottom ?? 0,
+                  alignMinMargins?.[mapAlignSide('bottom')] ?? 0,
+                  rawAlignMargins.bottom
+                ),
+                left: Math.max(
+                  alignMinMargins?.left ?? 0,
+                  alignMinMargins?.[mapAlignSide('left')] ?? 0,
+                  rawAlignMargins.left
+                ),
+              };
+
               const handleAlign = (dir: AlignDirection) => {
                 if (selectedOverlay) {
-                  const res = resolveStudioOverlayAlignPercent(activeSheet, selectedOverlay, dir, effRef, otherBoxes);
+                  const res = resolveStudioOverlayAlignPercent(
+                    activeSheet,
+                    selectedOverlay,
+                    dir,
+                    effRef,
+                    otherBoxes,
+                    effectivePrintableMarginsMm
+                  );
                   if (res) updateOverlay(selectedOverlay.id, res);
                 } else if (selectedCell?.page && selectedCell.occurrenceKey) {
-                  const nextTransform = resolveStudioCellAlignTransform(activeSheet, selectedCell, dir, effRef, otherBoxes);
+                  const nextTransform = resolveStudioCellAlignTransform(
+                    activeSheet,
+                    selectedCell,
+                    dir,
+                    effRef,
+                    otherBoxes,
+                    effectivePrintableMarginsMm
+                  );
                   if (nextTransform) {
                     if (editScope === 'current') {
                       applyCellTransform(selectedCell.page.id, selectedCell.occurrenceKey, nextTransform);
@@ -2095,13 +2155,13 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                     onChange={(e) => setStudioAlignRef(e.target.value as AlignReferenceMode)}
                     className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[10.5px] font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
-                    <option value="sheet">{lang === 'fa' ? 'نسبت به شیت' : 'To Sheet'}</option>
-                    <option value="margins">{lang === 'fa' ? 'نسبت به حاشیه چاپ' : 'To Margins'}</option>
-                    <option value="cell">{lang === 'fa' ? 'نسبت به خانه' : 'To Cell'}</option>
+                    <option value="sheet">{lang === 'fa' ? 'تمام صفحه' : 'Full page'}</option>
+                    <option value="margins">{lang === 'fa' ? 'محدوده قابل چاپ' : 'Printable area'}</option>
+                    <option value="cell">{lang === 'fa' ? 'خانه' : 'Cell'}</option>
                     <option value="others" disabled={peers.length === 0}>
                       {lang === 'fa'
-                        ? `نسبت به دیگر تصاویر (${formatLocalizedNumber(peers.length, lang)})`
-                        : `To Other Images (${peers.length})`}
+                        ? `دیگر تصاویر (${formatLocalizedNumber(peers.length, lang)})`
+                        : `Other images (${peers.length})`}
                     </option>
                   </select>
                   {effRef === 'others' && peers.length > 1 && (
@@ -2123,22 +2183,24 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                   <div className="flex items-center gap-0.5">
                     {(
                       [
-                        ['left', lang === 'fa' ? 'چپ' : 'L'],
-                        ['hcenter', lang === 'fa' ? 'وسط↔' : 'H'],
-                        ['right', lang === 'fa' ? 'راست' : 'R'],
-                        ['top', lang === 'fa' ? 'بالا' : 'T'],
-                        ['vcenter', lang === 'fa' ? 'وسط↕' : 'V'],
-                        ['bottom', lang === 'fa' ? 'پایین' : 'B'],
+                        ['left', lang === 'fa' ? 'تراز چپ' : 'Align left', AlignStartVertical],
+                        ['hcenter', lang === 'fa' ? 'وسط افقی' : 'Align center horizontally', AlignCenterVertical],
+                        ['right', lang === 'fa' ? 'تراز راست' : 'Align right', AlignEndVertical],
+                        ['top', lang === 'fa' ? 'تراز بالا' : 'Align top', AlignStartHorizontal],
+                        ['vcenter', lang === 'fa' ? 'وسط عمودی' : 'Align middle vertically', AlignCenterHorizontal],
+                        ['bottom', lang === 'fa' ? 'تراز پایین' : 'Align bottom', AlignEndHorizontal],
                       ] as const
-                    ).map(([dir, lbl]) => (
+                    ).map(([dir, label, Icon]) => (
                       <button
                         key={dir}
                         type="button"
                         data-studio-align={dir}
+                        title={label}
+                        aria-label={label}
                         onClick={() => handleAlign(dir)}
-                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
                       >
-                        {lbl}
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     ))}
                   </div>
@@ -2666,18 +2728,6 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden sm:inline">{lang === 'fa' ? 'بازنشانی برش' : 'Reset'}</span>
-            </button>
-
-            <button
-              type="button"
-              data-studio-send-litho
-              disabled={!!previewOnlyPage || pages.every((p) => !p.selectedForPrint)}
-              title={lang === 'fa' ? 'ارسال شیت فعلی به بخش لیتوگرافی برای پیش‌کنترل و پلیت‌گیری' : 'Send active sheet to Lithography workspace'}
-              onClick={() => void sendStudioSheetsToLithography('active-sheet')}
-              className="flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2 py-0.5 font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-45 dark:border-amber-500/40 dark:bg-amber-950/30 dark:text-amber-200 dark:hover:bg-amber-950/50 cursor-pointer"
-            >
-              <Layers className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-              <span>{lang === 'fa' ? 'ارسال شیت به لیتوگرافی' : 'Send Sheet to Litho'}</span>
             </button>
           </div>
           {canvasTool === 'move' && <span className="sr-only">{lang === 'fa' ? 'روی تصویر کلیک کنید؛ برای ترتیب لایه راست‌کلیک کنید یا انگشت را نگه دارید.' : 'Click an image to edit it. Right-click or touch and hold for layer order.'}</span>}

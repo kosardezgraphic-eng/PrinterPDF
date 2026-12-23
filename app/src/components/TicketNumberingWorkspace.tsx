@@ -4,6 +4,12 @@ import {
   AlignJustify,
   AlignLeft,
   AlignRight,
+  AlignStartVertical,
+  AlignCenterVertical,
+  AlignEndVertical,
+  AlignStartHorizontal,
+  AlignCenterHorizontal,
+  AlignEndHorizontal,
   ArrowLeft,
   ArrowRight,
   ChevronLeft,
@@ -55,7 +61,7 @@ import { formatLocalizedNumber } from '../i18n/shamsi';
 import { QuickGridPicker } from './QuickGridPicker';
 
 type TicketDrawTool = 'select' | 'perforation' | 'cut';
-type TicketAlignRef = 'cell' | 'sheet' | 'others';
+type TicketAlignRef = 'cell' | 'sheet' | 'margins' | 'others';
 
 function clamp(v: number, min: number, max: number): number {
   if (!Number.isFinite(v)) return min;
@@ -1930,6 +1936,15 @@ export const TicketNumberingWorkspace: React.FC = () => {
                 const cellCol = clamp(activeCellCoord.col, 0, Math.max(0, metrics.cols - 1));
                 const cellBounds = getCellPercentBounds(cellRow, cellCol);
 
+                const safeSheetW = Math.max(1, metrics.sheetWidthMm);
+                const safeSheetH = Math.max(1, metrics.sheetHeightMm);
+                const printableSheetBoundsPct = {
+                  x: (clamp(ticketConfig.marginsMm.left, 0, safeSheetW * 0.4) / safeSheetW) * 100,
+                  y: (clamp(ticketConfig.marginsMm.top, 0, safeSheetH * 0.4) / safeSheetH) * 100,
+                  width: (metrics.printableWidthMm / safeSheetW) * 100,
+                  height: (metrics.printableHeightMm / safeSheetH) * 100,
+                };
+
                 const applySlotAlign = (dir: AlignDirection) => {
                   const aligned = resolveTicketSlotAlignPercent(
                     selectedSlot,
@@ -1941,7 +1956,8 @@ export const TicketNumberingWorkspace: React.FC = () => {
                       height: cellBounds.heightPct,
                     },
                     dir,
-                    effRef
+                    effRef,
+                    printableSheetBoundsPct
                   );
                   if (aligned) {
                     updateSlot(selectedSlot.id, {
@@ -1966,12 +1982,13 @@ export const TicketNumberingWorkspace: React.FC = () => {
                       onChange={(e) => setTicketAlignRef(e.target.value as TicketAlignRef)}
                       className="rounded border border-slate-300 bg-white px-1 py-0.5 text-[10.5px] font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                     >
-                      <option value="cell">{isFa ? 'نسبت به خانه قبض' : 'To Cell'}</option>
-                      <option value="sheet">{isFa ? 'نسبت به شیت' : 'To Sheet'}</option>
+                      <option value="cell">{isFa ? 'خانه قبض' : 'Cell'}</option>
+                      <option value="sheet">{isFa ? 'تمام صفحه' : 'Full page'}</option>
+                      <option value="margins">{isFa ? 'محدوده قابل چاپ' : 'Printable area'}</option>
                       <option value="others" disabled={otherSlots.length === 0}>
                         {isFa
-                          ? `نسبت به دیگر باکس‌ها (${otherSlots.length})`
-                          : `To Other Slots (${otherSlots.length})`}
+                          ? `دیگر باکس‌ها (${otherSlots.length})`
+                          : `Other slots (${otherSlots.length})`}
                       </option>
                     </select>
                     {effRef === 'others' && otherSlots.length > 1 && (
@@ -1993,22 +2010,24 @@ export const TicketNumberingWorkspace: React.FC = () => {
                     <div className="flex items-center gap-0.5">
                       {(
                         [
-                          ['left', isFa ? 'چپ' : 'L'],
-                          ['hcenter', isFa ? 'وسط↔' : 'H'],
-                          ['right', isFa ? 'راست' : 'R'],
-                          ['top', isFa ? 'بالا' : 'T'],
-                          ['vcenter', isFa ? 'وسط↕' : 'V'],
-                          ['bottom', isFa ? 'پایین' : 'B'],
+                          ['left', isFa ? 'تراز چپ' : 'Align left', AlignStartVertical],
+                          ['hcenter', isFa ? 'وسط افقی' : 'Align center horizontally', AlignCenterVertical],
+                          ['right', isFa ? 'تراز راست' : 'Align right', AlignEndVertical],
+                          ['top', isFa ? 'تراز بالا' : 'Align top', AlignStartHorizontal],
+                          ['vcenter', isFa ? 'وسط عمودی' : 'Align middle vertically', AlignCenterHorizontal],
+                          ['bottom', isFa ? 'تراز پایین' : 'Align bottom', AlignEndHorizontal],
                         ] as const
-                      ).map(([dir, lbl]) => (
+                      ).map(([dir, label, Icon]) => (
                         <button
                           key={dir}
                           type="button"
                           data-ticket-align={dir}
+                          title={label}
+                          aria-label={label}
                           onClick={() => applySlotAlign(dir)}
-                          className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-700 hover:border-sky-400 hover:bg-sky-50 hover:text-sky-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
                         >
-                          {lbl}
+                          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                         </button>
                       ))}
                     </div>

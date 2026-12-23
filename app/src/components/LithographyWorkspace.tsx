@@ -32,6 +32,11 @@ import {
   Hand,
   Maximize2,
   AlignCenterHorizontal,
+  AlignStartVertical,
+  AlignCenterVertical,
+  AlignEndVertical,
+  AlignStartHorizontal,
+  AlignEndHorizontal,
   Lock,
   Unlock,
   X,
@@ -1513,22 +1518,24 @@ export const LithographyWorkspace: React.FC = () => {
               <div className="flex items-center gap-0.5 rounded border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-800">
                 {(
                   [
-                    ['left', isFa ? 'چپ' : 'L'],
-                    ['hcenter', isFa ? 'وسط↔' : 'H'],
-                    ['right', isFa ? 'راست' : 'R'],
-                    ['top', isFa ? 'بالا' : 'T'],
-                    ['vcenter', isFa ? 'وسط↕' : 'V'],
-                    ['bottom', isFa ? 'پایین' : 'B'],
+                    ['left', isFa ? 'تراز چپ' : 'Align left', AlignStartVertical],
+                    ['hcenter', isFa ? 'وسط افقی' : 'Align center horizontally', AlignCenterVertical],
+                    ['right', isFa ? 'تراز راست' : 'Align right', AlignEndVertical],
+                    ['top', isFa ? 'تراز بالا' : 'Align top', AlignStartHorizontal],
+                    ['vcenter', isFa ? 'وسط عمودی' : 'Align middle vertically', AlignCenterHorizontal],
+                    ['bottom', isFa ? 'تراز پایین' : 'Align bottom', AlignEndHorizontal],
                   ] as const
-                ).map(([dir, lbl]) => (
+                ).map(([dir, label, Icon]) => (
                   <button
                     key={dir}
                     type="button"
                     data-litho-align={dir}
+                    title={label}
+                    aria-label={label}
                     onClick={() => alignArtworkOnForm(dir)}
-                    className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-amber-50 hover:text-amber-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                    className="inline-flex h-5.5 w-5.5 items-center justify-center rounded text-slate-700 hover:bg-amber-50 hover:text-amber-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
                   >
-                    {lbl}
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 ))}
               </div>

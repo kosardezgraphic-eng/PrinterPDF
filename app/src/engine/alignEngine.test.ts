@@ -368,5 +368,80 @@ describe('MeasurementTool & Studio Move Align UI', () => {
     const stateAfterLeft = useAppStore.getState();
     const txLeft = Object.values(stateAfterLeft.layout.cellOverrides ?? {})[0]?.transform?.x ?? stateAfterLeft.pages[0].overrides?.transform?.x;
     expect(txLeft).toBeLessThan(0);
+
+    // Check clear Full page & Printable area option labels
+    const optionValues = Array.from(refSelect.options).map((o) => o.value);
+    expect(optionValues).toContain('sheet');
+    expect(optionValues).toContain('margins');
+    expect(refSelect.querySelector('option[value="sheet"]')?.textContent).toBe('تمام صفحه');
+    expect(refSelect.querySelector('option[value="margins"]')?.textContent).toBe('محدوده قابل چاپ');
+  });
+
+  it('aligns Studio overlays and Ticket slots to printable area using effective printer-clamped margins', () => {
+    const page1: PageItem = {
+      id: 'p1',
+      documentId: 'd1',
+      documentName: 'doc1',
+      sourcePageNumber: 1,
+      widthMm: 100,
+      heightMm: 100,
+      rotation: 0,
+      selectedForPrint: true,
+      isHighlighted: true,
+      isBlankPage: false,
+      colorProfile: 'color',
+      inkCoveragePercent: 0,
+    };
+    const sheets = computeImpositionSheets([page1], {
+      ...DEFAULT_LAYOUT,
+      paperSize: 'Custom',
+      customWidthMm: 200,
+      customHeightMm: 300,
+      rows: 1,
+      cols: 1,
+      marginsMm: { left: 2, right: 2, top: 2, bottom: 2 },
+    });
+    const ov: PageOverlayImage = {
+      id: 'ov-1',
+      kind: 'image',
+      src: 'data:image/png;base64,iVBORw0KGgo=',
+      name: 'logo',
+      naturalWidth: 20,
+      naturalHeight: 20,
+      xPercent: 40,
+      yPercent: 40,
+      widthPercent: 10,
+      heightPercent: 10,
+      rotation: 0,
+      opacity: 1,
+      target: 'sheet',
+      targetScope: 'all',
+      targetPageIds: [],
+      targetSheetIndex: 1,
+    };
+
+    const fullPageLeft = resolveStudioOverlayAlignPercent(sheets[0], ov, 'left', 'sheet', []);
+    expect(fullPageLeft?.xPercent).toBeCloseTo(0, 1);
+
+    const printableLeft = resolveStudioOverlayAlignPercent(
+      sheets[0],
+      ov,
+      'left',
+      'margins',
+      [],
+      { left: 10, right: 10, top: 15, bottom: 15 }
+    );
+    expect(printableLeft?.xPercent).toBeCloseTo(5, 1); // 10mm / 200mm = 5%
+
+    const ticketAligned = resolveTicketSlotAlignPercent(
+      { xPercent: 40, yPercent: 40, widthPercent: 20, heightPercent: 10 },
+      [],
+      { x: 0, y: 0, width: 100, height: 100 },
+      'left',
+      'margins',
+      { x: 8, y: 5, width: 84, height: 90 }
+    );
+    expect(ticketAligned?.xPercent).toBeCloseTo(8, 1);
   });
 });
+
