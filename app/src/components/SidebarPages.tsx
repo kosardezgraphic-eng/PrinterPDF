@@ -20,6 +20,9 @@ import {
   SlidersHorizontal,
   ZoomIn,
   ZoomOut,
+  Pencil,
+  Check,
+  X,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { t } from '../i18n/translations';
@@ -55,6 +58,14 @@ interface ContextMenuState {
   pageId: string;
 }
 
+interface BookmarkContextMenuState {
+  x: number;
+  y: number;
+  bookmarkId: string;
+  source: 'bookmarks-tab' | 'pages-header';
+  headerKey?: string;
+}
+
 const SIDEBAR_GROUP_PAGE_WINDOW = 48;
 
 export const SidebarPages: React.FC = () => {
@@ -80,6 +91,7 @@ export const SidebarPages: React.FC = () => {
     invertPrintSelection,
     reorderPages,
     movePagesToBookmark,
+    renameBookmark,
     movePagesToGroup,
     moveHighlightedPages,
     rotatePages,
@@ -154,8 +166,56 @@ export const SidebarPages: React.FC = () => {
     return (settings.language === 'fa' ? !isLeft : isLeft) ? 'before' : 'after';
   };
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [bookmarkContextMenu, setBookmarkContextMenu] = useState<BookmarkContextMenuState | null>(null);
+  const [editingBookmark, setEditingBookmark] = useState<{
+    id: string;
+    source: 'bookmarks-tab' | 'pages-header';
+    headerKey?: string;
+  } | null>(null);
+  const [bookmarkTitleDraft, setBookmarkTitleDraft] = useState('');
   const [mergeMatchEdge, setMergeMatchEdge] = useState(false);
   const [mergeKeepOriginals, setMergeKeepOriginals] = useState(false);
+
+  useEffect(() => {
+    if (!bookmarkContextMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-bookmark-context-menu]')) return;
+      setBookmarkContextMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBookmarkContextMenu(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [bookmarkContextMenu]);
+
+  const startBookmarkRename = (
+    bm: BookmarkItem,
+    source: 'bookmarks-tab' | 'pages-header',
+    headerKey?: string
+  ) => {
+    setBookmarkContextMenu(null);
+    setContextMenu(null);
+    setBookmarkTitleDraft(bm.title);
+    setEditingBookmark({ id: bm.id, source, headerKey });
+  };
+
+  const commitBookmarkRename = (bmId: string) => {
+    const draft = bookmarkTitleDraft.trim();
+    setEditingBookmark(null);
+    if (!draft) return;
+    renameBookmark(bmId, draft);
+  };
+
+  const cancelBookmarkRename = () => {
+    setEditingBookmark(null);
+    setBookmarkTitleDraft('');
+  };
 
   const [groupWindowStarts, setGroupWindowStarts] = useState<Record<string, number>>({});
   const [groupJumpDrafts, setGroupJumpDrafts] = useState<Record<string, string>>({});
@@ -339,7 +399,10 @@ export const SidebarPages: React.FC = () => {
     <aside
       data-sidebar-pages
       dir={lang === 'fa' ? 'rtl' : 'ltr'}
-      onClick={() => setContextMenu(null)}
+      onClick={() => {
+        setContextMenu(null);
+        setBookmarkContextMenu(null);
+      }}
       style={{ width: `${sidebarWidthPx}px` }}
       className="flex shrink-0 flex-col border-r border-slate-200 bg-slate-100 text-slate-800 select-none dark:border-slate-800 dark:bg-slate-900/95 dark:text-slate-200"
     >
@@ -810,58 +873,136 @@ export const SidebarPages: React.FC = () => {
                     onDragOver={handleGroupDragOver}
                     onDragLeave={handleGroupDragLeave}
                     onDrop={handleGroupDrop}
+                    onContextMenu={
+                      bookmark
+                        ? (e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setContextMenu(null);
+                            setBookmarkContextMenu({
+                              x: e.clientX,
+                              y: e.clientY,
+                              bookmarkId: bookmark.id,
+                              source: 'pages-header',
+                              headerKey: groupInstanceKey,
+                            });
+                          }
+                        : undefined
+                    }
                     className={`flex items-center justify-between px-2.5 py-2 border-b transition ${
                       isDropGroupTarget
                         ? 'border-sky-400 bg-sky-100/90 dark:border-sky-600 dark:bg-sky-900/50'
                         : 'border-slate-200 bg-slate-50 dark:border-slate-800/80 dark:bg-slate-900/90'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => { if (doc) toggleDocumentCollapse(doc.id); }}
-                      disabled={!doc}
-                      className="flex items-center gap-1.5 text-start min-w-0 flex-1 cursor-pointer"
-                    >
-                      {isCollapsed ? (
-                        <ChevronRight className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                      )}
-                      {bookmark && (
+                    {bookmark &&
+                    editingBookmark?.id === bookmark.id &&
+                    editingBookmark.source === 'pages-header' &&
+                    editingBookmark.headerKey === groupInstanceKey ? (
+                      <div
+                        className="flex min-w-0 flex-1 items-center gap-1"
+                        onClick={(e) => e.stopPropagation()}
+                        onContextMenu={(e) => e.stopPropagation()}
+                      >
                         <Bookmark className="h-3 w-3 text-sky-600 dark:text-sky-400 shrink-0" />
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">
-                          {headerTitle}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
-                          <span>
-                            {formatLocalizedNumber(docPages.length, lang)}{' '}
-                            {isBatchImageGroup
-                              ? (lang === 'fa' ? 'تصویر' : (docPages.length === 1 ? 'image' : 'images'))
-                              : (lang === 'fa' ? 'صفحه' : (docPages.length === 1 ? 'page' : 'pages'))}
-                          </span>
-                          {(doc || totalFileSize > 0) && <><span>•</span><span>{formatBytes(doc && docIds.length === 1 ? doc.fileSize : totalFileSize)}</span></>}
-                          {doc?.colorProfileInfo && (doc.colorProfileInfo.sourceColorSpace === 'CMYK' || doc.colorProfileInfo.hasEmbeddedIcc) && (
-                            <>
-                              <span>•</span>
-                              <span
-                                className={`truncate max-w-36 font-medium ${
-                                  doc.colorProfileInfo.sourceColorSpace === 'CMYK'
-                                    ? 'text-fuchsia-700 dark:text-fuchsia-300'
-                                    : 'text-sky-700 dark:text-sky-300'
-                                }`}
-                                title={doc.colorProfileInfo.iccProfileName || doc.colorProfileInfo.sourceColorSpace}
-                              >
-                                {doc.colorProfileInfo.iccProfileName
-                                  ? `${doc.colorProfileInfo.sourceColorSpace} · ${doc.colorProfileInfo.iccProfileName}`
-                                  : doc.colorProfileInfo.sourceColorSpace}
-                              </span>
-                            </>
-                          )}
-                        </div>
+                        <input
+                          type="text"
+                          data-bookmark-rename-input={bookmark.id}
+                          autoFocus
+                          value={bookmarkTitleDraft}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => setBookmarkTitleDraft(e.target.value.slice(0, 160))}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitBookmarkRename(bookmark.id);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              cancelBookmarkRename();
+                            }
+                          }}
+                          onBlur={() => commitBookmarkRename(bookmark.id)}
+                          aria-label={lang === 'fa' ? 'تغییر نام بوکمارک' : 'Rename bookmark'}
+                          className="min-w-0 flex-1 rounded-md border border-sky-500 bg-white px-1.5 py-0.5 text-xs font-bold text-slate-900 focus:outline-none dark:bg-slate-950 dark:text-slate-100"
+                        />
+                        <button
+                          type="button"
+                          data-bookmark-rename-confirm={bookmark.id}
+                          aria-label={lang === 'fa' ? 'ذخیره نام' : 'Save name'}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => commitBookmarkRename(bookmark.id)}
+                          className="rounded p-0.5 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/20 cursor-pointer"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          data-bookmark-rename-cancel={bookmark.id}
+                          aria-label={lang === 'fa' ? 'لغو' : 'Cancel'}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={cancelBookmarkRename}
+                          className="rounded p-0.5 text-slate-500 hover:bg-slate-200 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
                       </div>
-                    </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => { if (doc) toggleDocumentCollapse(doc.id); }}
+                        onDoubleClick={
+                          bookmark
+                            ? (e) => {
+                                e.stopPropagation();
+                                startBookmarkRename(bookmark, 'pages-header', groupInstanceKey);
+                              }
+                            : undefined
+                        }
+                        disabled={!doc}
+                        className="flex items-center gap-1.5 text-start min-w-0 flex-1 cursor-pointer"
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                        )}
+                        {bookmark && (
+                          <Bookmark className="h-3 w-3 text-sky-600 dark:text-sky-400 shrink-0" />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-bold text-slate-800 dark:text-slate-200">
+                            {headerTitle}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                            <span>
+                              {formatLocalizedNumber(docPages.length, lang)}{' '}
+                              {isBatchImageGroup
+                                ? (lang === 'fa' ? 'تصویر' : (docPages.length === 1 ? 'image' : 'images'))
+                                : (lang === 'fa' ? 'صفحه' : (docPages.length === 1 ? 'page' : 'pages'))}
+                            </span>
+                            {(doc || totalFileSize > 0) && <><span>•</span><span>{formatBytes(doc && docIds.length === 1 ? doc.fileSize : totalFileSize)}</span></>}
+                            {doc?.colorProfileInfo && (doc.colorProfileInfo.sourceColorSpace === 'CMYK' || doc.colorProfileInfo.hasEmbeddedIcc) && (
+                              <>
+                                <span>•</span>
+                                <span
+                                  className={`truncate max-w-36 font-medium ${
+                                    doc.colorProfileInfo.sourceColorSpace === 'CMYK'
+                                      ? 'text-fuchsia-700 dark:text-fuchsia-300'
+                                      : 'text-sky-700 dark:text-sky-300'
+                                  }`}
+                                  title={doc.colorProfileInfo.iccProfileName || doc.colorProfileInfo.sourceColorSpace}
+                                >
+                                  {doc.colorProfileInfo.iccProfileName
+                                    ? `${doc.colorProfileInfo.sourceColorSpace} · ${doc.colorProfileInfo.iccProfileName}`
+                                    : doc.colorProfileInfo.sourceColorSpace}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                    )}
 
                     {lastGroupPage && (
                       <button
@@ -1064,6 +1205,7 @@ export const SidebarPages: React.FC = () => {
                               e.preventDefault();
                               e.stopPropagation();
                               if (!page.isHighlighted) highlightPage(page.id, false, false);
+                              setBookmarkContextMenu(null);
                               setContextMenu({
                                 x: e.clientX,
                                 y: e.clientY,
@@ -1224,6 +1366,63 @@ export const SidebarPages: React.FC = () => {
         )}
         {bookmarks.map((bm) => {
           const isDropHot = dragOverBookmarkId === bm.id;
+          const isEditing =
+            editingBookmark?.id === bm.id && editingBookmark.source === 'bookmarks-tab';
+          if (isEditing) {
+            return (
+              <div
+                key={bm.id}
+                data-bookmark-id={bm.id}
+                data-bookmark-editing="true"
+                onClick={(e) => e.stopPropagation()}
+                onContextMenu={(e) => e.stopPropagation()}
+                className="flex w-full items-center gap-1.5 rounded-xl border border-sky-500 bg-sky-50/70 px-2.5 py-1.5 text-xs dark:bg-sky-950/40"
+              >
+                <Bookmark className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                <input
+                  type="text"
+                  data-bookmark-rename-input={bm.id}
+                  autoFocus
+                  value={bookmarkTitleDraft}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setBookmarkTitleDraft(e.target.value.slice(0, 160))}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitBookmarkRename(bm.id);
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      cancelBookmarkRename();
+                    }
+                  }}
+                  onBlur={() => commitBookmarkRename(bm.id)}
+                  aria-label={lang === 'fa' ? 'تغییر نام بوکمارک' : 'Rename bookmark'}
+                  className="min-w-0 flex-1 rounded-md border border-sky-400 bg-white px-2 py-1 text-xs font-semibold text-slate-900 focus:outline-none dark:bg-slate-950 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  data-bookmark-rename-confirm={bm.id}
+                  aria-label={lang === 'fa' ? 'ذخیره نام' : 'Save name'}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => commitBookmarkRename(bm.id)}
+                  className="rounded-md p-1 text-emerald-600 hover:bg-emerald-100 dark:text-emerald-400 dark:hover:bg-emerald-500/20 cursor-pointer"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  data-bookmark-rename-cancel={bm.id}
+                  aria-label={lang === 'fa' ? 'لغو' : 'Cancel'}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={cancelBookmarkRename}
+                  className="rounded-md p-1 text-slate-500 hover:bg-slate-200 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          }
           return (
             <button
               key={bm.id}
@@ -1249,6 +1448,22 @@ export const SidebarPages: React.FC = () => {
                 e.stopPropagation();
                 movePagesToBookmark(ids, bm.id);
                 endDrag();
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setContextMenu(null);
+                setBookmarkContextMenu({
+                  x: e.clientX,
+                  y: e.clientY,
+                  bookmarkId: bm.id,
+                  source: 'bookmarks-tab',
+                });
+              }}
+              onDoubleClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                startBookmarkRename(bm, 'bookmarks-tab');
               }}
               onClick={() => {
                 if (bm.targetPageId) {
@@ -1547,6 +1762,57 @@ export const SidebarPages: React.FC = () => {
           </button>
         </div>
       )}
+
+      {/* Right-Click Context Menu for Bookmark Operations */}
+      {bookmarkContextMenu && (() => {
+        const targetBm = bookmarks.find((bm) => bm.id === bookmarkContextMenu.bookmarkId);
+        if (!targetBm) return null;
+        return (
+          <div
+            data-bookmark-context-menu
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              top: Math.max(8, Math.min(window.innerHeight - 130, bookmarkContextMenu.y)),
+              left: Math.max(8, Math.min(window.innerWidth - 228, bookmarkContextMenu.x)),
+            }}
+            className="fixed z-50 w-52 rounded-xl border border-slate-200 bg-white p-1.5 text-xs text-slate-800 shadow-2xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <div className="truncate px-2.5 pb-1.5 pt-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+              {targetBm.title}
+            </div>
+            <button
+              type="button"
+              data-bookmark-context-action="rename"
+              onClick={() =>
+                startBookmarkRename(
+                  targetBm,
+                  bookmarkContextMenu.source,
+                  bookmarkContextMenu.headerKey
+                )
+              }
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-sky-50 hover:text-sky-800 dark:hover:bg-slate-800 dark:hover:text-sky-200 cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+              <span>{lang === 'fa' ? 'ویرایش / تغییر نام' : 'Edit / Rename'}</span>
+            </button>
+            <button
+              type="button"
+              data-bookmark-context-action="goto"
+              onClick={() => {
+                setBookmarkContextMenu(null);
+                if (targetBm.targetPageId) {
+                  highlightPage(targetBm.targetPageId);
+                  setSidebarTab('pages');
+                }
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              <Bookmark className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true" />
+              <span>{lang === 'fa' ? 'رفتن به صفحه شروع' : 'Go to start page'}</span>
+            </button>
+          </div>
+        );
+      })()}
     </aside>
   );
 };

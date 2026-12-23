@@ -1335,6 +1335,8 @@ export interface SettingsPreset {
   id: string;
   name: string;
   shortcut: string;
+  folder?: string;
+  tags?: string[];
   createdAt: string;
   updatedAt: string;
   layout: LayoutSettings;
@@ -1342,6 +1344,33 @@ export interface SettingsPreset {
   watermark: WatermarkSettings;
   pageNumbering: PageNumberSettings;
   numberingOverlays?: PageOverlayNumbering[];
+}
+
+export function sanitizePresetFolder(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/\s+/g, ' ').slice(0, 60);
+}
+
+export function sanitizePresetTags(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().replace(/^#+/, '').replace(/\s+/g, ' ').slice(0, 32);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 12) break;
+  }
+  return out;
+}
+
+export function parsePresetTagsInput(raw: string): string[] {
+  if (!raw) return [];
+  return sanitizePresetTags(raw.split(/[,،;\n]/));
 }
 
 /** The built-in "back to the shipped defaults" entry; applying it resets every section, sheet and app. */
@@ -2167,12 +2196,16 @@ export function sanitizeSettingsPresetList(raw: unknown): SettingsPreset[] {
           )
           .slice(0, 24)
       : undefined;
+    const folder = sanitizePresetFolder(source.folder);
+    const tags = sanitizePresetTags(source.tags);
     out.push({
       id: source.id,
       name: sanitizeDriverText(source.name).slice(0, 120) || source.name,
       // Normalised through the same rules the recorder uses, so a hand-edited file cannot claim a chord
       // the app would never accept (or one that belongs to the browser).
       shortcut: sanitizeSettingsShortcut(source.shortcut),
+      ...(folder ? { folder } : {}),
+      ...(tags.length > 0 ? { tags } : {}),
       createdAt: stamp(source.createdAt),
       updatedAt: stamp(source.updatedAt),
       layout: sanitizedLayout,

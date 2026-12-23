@@ -43,6 +43,7 @@ import { MM_PER_PT, shapeColorComponents, shapeCommands, shapeDashPattern, shape
 import { rasterizeOverlayImage } from './imageImport';
 import { eraseSignature } from './imageErase';
 import { inspectJpeg, inspectPng, planPictureEmbedding } from './imageFormat';
+import { attachPdfOutlines, buildSectionedOutlineTree } from './pdfOutlines';
 import { formatColorProfileLabel } from './iccColorEngine';
 import { computeImpositionSheets, sortCellsByLayer, stripTrailingEmptyDuplexSides } from './layoutEngine';
 import { normalizeAngle, pageCropFractions, rotateInsets } from './pageGeometry';
@@ -961,6 +962,10 @@ export type ExportImposedPdfParams = {
   forcePortraitSheetOrientation?: boolean;
   /** Optional per-sheet original workspace context so filtered/single-page exports keep sheet-targeted overlays intact. */
   sheetContextOverrides?: SheetScopeOverride[];
+  /** Optional workspace bookmarks embedded as sectioned PDF outlines (`/Outlines`). */
+  bookmarks?: BookmarkItem[];
+  /** Optional UI language used for generated sub-section labels (`صفحه 1` vs `Page 1`). */
+  language?: 'fa' | 'en';
   onProgress?: (percent: number) => void;
   onMeta?: (meta: { sheetCount: number }) => void;
 };
@@ -997,6 +1002,8 @@ async function exportImposedPdfCore(
     exportOptions,
     forcePortraitSheetOrientation = false,
     sheetContextOverrides,
+    bookmarks = [],
+    language,
     onProgress,
     onMeta,
   } = params;
@@ -2067,16 +2074,29 @@ async function exportImposedPdfCore(
     }
   }
   const exportCopyCount = Math.max(1, Math.min(999, Math.round(exportOptions?.copies ?? 1) || 1));
+  const exportCollate = exportOptions?.collate !== false;
+  let exportCopySequence: number[] | undefined;
   if (exportCopyCount > 1 && outputDoc.getPageCount() > 0) {
     const collatedPdf = await PDFDocument.create();
-    const copySequence = buildCollatedSheetIndices(
+    exportCopySequence = buildCollatedSheetIndices(
       outputDoc.getPageCount(),
       exportCopyCount,
-      exportOptions?.collate !== false
+      exportCollate
     );
-    const copiedPages = await collatedPdf.copyPages(outputDoc, copySequence);
+    const copiedPages = await collatedPdf.copyPages(outputDoc, exportCopySequence);
     for (const p of copiedPages) collatedPdf.addPage(p);
     outputDoc = collatedPdf;
+  }
+  if (bookmarks.length > 0 && outputDoc.getPageCount() > 0) {
+    const outlineNodes = buildSectionedOutlineTree({
+      sheets,
+      bookmarks,
+      language: language ?? 'en',
+      copies: exportCopyCount,
+      collate: exportCollate,
+      copySequence: exportCopySequence,
+    });
+    attachPdfOutlines(outputDoc, outlineNodes);
   }
   const finalBytes = await outputDoc.save({ useObjectStreams: true });
   onProgress?.(100);

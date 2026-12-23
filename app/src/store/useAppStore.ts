@@ -122,6 +122,8 @@ import {
   SHEET_DEFAULT_PRESET_SHORTCUT,
   STANDARD_PAPER_SIZES,
   sanitizePrinterInfo,
+  sanitizePresetFolder,
+  sanitizePresetTags,
   sanitizeSettingsPresetList,
   sanitizeSettingsShortcut,
 } from '@shared/models';
@@ -811,6 +813,7 @@ interface AppState {
   reorderPage: (fromIndex: number, toIndex: number) => void;
   reorderPages: (pageIds: string[], targetPageId: string, position: 'before' | 'after') => void;
   movePagesToBookmark: (pageIds: string[], targetBookmarkId: string) => void;
+  renameBookmark: (bookmarkId: string, newTitle: string) => void;
   movePagesToGroup: (
     pageIds: string[],
     target: { bookmarkId?: string; targetPageId?: string }
@@ -1176,9 +1179,20 @@ interface AppState {
   /** Reads back the settings and the saved profiles from start-up — they used to be write-only. */
   restorePreferences: () => Promise<void>;
   /** Captures the current sheet settings under a name; a name already used is updated, like a save button. */
-  saveSettingsPreset: (name: string, shortcut?: string) => string | null;
-  /** Renames a profile, (re)assigns its shortcut, or both. Returns why it refused, if it did. */
-  editSettingsPreset: (presetId: string, patch: { name?: string; shortcut?: string }) => SettingsPresetEditResult;
+  saveSettingsPreset: (
+    name: string,
+    shortcut?: string,
+    category?: { folder?: string; tags?: string[] }
+  ) => string | null;
+  /** Renames a profile, (re)assigns its shortcut, folder, or tags. Returns why it refused, if it did. */
+  editSettingsPreset: (
+    presetId: string,
+    patch: { name?: string; shortcut?: string; folder?: string; tags?: string[] }
+  ) => SettingsPresetEditResult;
+  /** Renames a custom folder across every preset belonging to it. */
+  renamePresetFolder: (oldFolder: string, newFolder: string) => void;
+  /** Removes a custom folder and moves its presets back to Uncategorized without deleting them. */
+  deletePresetFolder: (folder: string) => void;
   /** Re-captures the current sheet settings into an existing profile, keeping its name and chord. */
   overwriteSettingsPreset: (presetId: string) => SettingsPresetEditResult;
   applySettingsPreset: (presetId: string) => void;
@@ -2342,6 +2356,39 @@ export const useAppStore = create<AppState>((set, get) => {
           ? `${moved.length} مورد به بوکمارک «${targetBm.title}» منتقل شد`
           : `Moved ${moved.length} item(s) to "${targetBm.title}"`,
       });
+    },
+
+    renameBookmark: (bookmarkId, newTitle) => {
+      const state = get();
+      const target = state.bookmarks.find((bm) => bm.id === bookmarkId);
+      if (!target) return;
+      const cleanTitle = newTitle.replace(/\s+/g, ' ').trim().slice(0, 160);
+      if (!cleanTitle || cleanTitle === target.title) return;
+
+      const before = captureSnapshot(state);
+      const docIdSet = new Set(
+        target.documentIds && target.documentIds.length > 0
+          ? target.documentIds
+          : [target.documentId]
+      );
+      const nextBookmarks = state.bookmarks.map((bm) =>
+        bm.id === bookmarkId ? { ...bm, title: cleanTitle } : bm
+      );
+      const nextDocuments = state.documents.map((doc) =>
+        doc.batchGroupId && docIdSet.has(doc.id)
+          ? { ...doc, batchGroupTitle: cleanTitle }
+          : doc
+      );
+      set({
+        bookmarks: nextBookmarks,
+        documents: nextDocuments,
+      });
+      pushUndo(
+        `تغییر نام بوکمارک «${target.title}» به «${cleanTitle}»`,
+        `Rename bookmark "${target.title}" to "${cleanTitle}"`,
+        before,
+        captureSnapshot(get())
+      );
     },
 
     movePagesToGroup: (pageIds, target) => {
@@ -5910,7 +5957,7 @@ export const useAppStore = create<AppState>((set, get) => {
       syncCrispPreview();
     },
 
-    saveSettingsPreset: (name, shortcut) => {
+    saveSettingsPreset: (name, shortcut, category) => {
       const trimmed = name.trim();
       if (!trimmed) { reportPresetError('empty-name'); return null; }
       const chord = resolvePresetShortcut(shortcut, '');
@@ -5918,13 +5965,37 @@ export const useAppStore = create<AppState>((set, get) => {
       const lang = get().settings.language;
       const now = new Date().toISOString();
       const sections = capturePresetSections();
+      const hasFolderPatch = category?.folder !== undefined;
+      const hasTagsPatch = category?.tags !== undefined;
+      const folder = sanitizePresetFolder(category?.folder);
+      const tags = sanitizePresetTags(category?.tags);
       const current = get().settingsPresets;
       const duplicate = current.find((preset) => presetNameKey(preset.name) === presetNameKey(trimmed));
       const next = duplicate
         ? current.map((preset) => preset.id === duplicate.id
-            ? { ...preset, ...sections, name: trimmed, shortcut: chord.value || preset.shortcut, updatedAt: now }
+            ? {
+                ...preset,
+                ...sections,
+                name: trimmed,
+                shortcut: chord.value || preset.shortcut,
+                ...(hasFolderPatch ? (folder ? { folder } : { folder: undefined }) : {}),
+                ...(hasTagsPatch ? (tags.length > 0 ? { tags } : { tags: undefined }) : {}),
+                updatedAt: now,
+              }
             : preset)
-        : [...current, { id: newPresetId(), name: trimmed, shortcut: chord.value, createdAt: now, updatedAt: now, ...sections }];
+        : [
+            ...current,
+            {
+              id: newPresetId(),
+              name: trimmed,
+              shortcut: chord.value,
+              ...(folder ? { folder } : {}),
+              ...(tags.length > 0 ? { tags } : {}),
+              createdAt: now,
+              updatedAt: now,
+              ...sections,
+            },
+          ];
       set({ settingsPresets: next });
       persistPresets(next);
       get().addToast({
@@ -5954,13 +6025,61 @@ export const useAppStore = create<AppState>((set, get) => {
         ? { ok: true as const, value: preset.shortcut }
         : resolvePresetShortcut(patch.shortcut, presetId);
       if (!chord.ok) { reportPresetError(chord.error); return { ok: false, error: chord.error }; }
+      const nextFolder = patch.folder === undefined ? preset.folder : (sanitizePresetFolder(patch.folder) || undefined);
+      const nextTags = patch.tags === undefined
+        ? preset.tags
+        : (() => {
+            const clean = sanitizePresetTags(patch.tags);
+            return clean.length > 0 ? clean : undefined;
+          })();
       const now = new Date().toISOString();
       const next = current.map((item) => item.id === presetId
-        ? { ...item, name, shortcut: chord.value, updatedAt: now }
+        ? {
+            ...item,
+            name,
+            shortcut: chord.value,
+            ...(nextFolder ? { folder: nextFolder } : { folder: undefined }),
+            ...(nextTags && nextTags.length > 0 ? { tags: nextTags } : { tags: undefined }),
+            updatedAt: now,
+          }
         : item);
       set({ settingsPresets: next });
       persistPresets(next);
       return { ok: true, id: presetId };
+    },
+
+    renamePresetFolder: (oldFolder, newFolder) => {
+      const fromKey = sanitizePresetFolder(oldFolder).toLowerCase();
+      const to = sanitizePresetFolder(newFolder);
+      if (!fromKey || !to) return;
+      const current = get().settingsPresets;
+      const now = new Date().toISOString();
+      let changed = false;
+      const next = current.map((item) => {
+        if ((item.folder ?? '').toLowerCase() !== fromKey) return item;
+        changed = true;
+        return { ...item, folder: to, updatedAt: now };
+      });
+      if (!changed) return;
+      set({ settingsPresets: next });
+      persistPresets(next);
+    },
+
+    deletePresetFolder: (folder) => {
+      const targetKey = sanitizePresetFolder(folder).toLowerCase();
+      if (!targetKey) return;
+      const current = get().settingsPresets;
+      const now = new Date().toISOString();
+      let changed = false;
+      const next = current.map((item) => {
+        if ((item.folder ?? '').toLowerCase() !== targetKey) return item;
+        changed = true;
+        const { folder: _removed, ...rest } = item;
+        return { ...rest, updatedAt: now };
+      });
+      if (!changed) return;
+      set({ settingsPresets: next });
+      persistPresets(next);
     },
 
     overwriteSettingsPreset: (presetId) => {
@@ -6200,6 +6319,8 @@ export const useAppStore = create<AppState>((set, get) => {
           overlays: state.overlays,
           allPages: state.pages,
           sheetContextOverrides,
+          bookmarks: state.bookmarks,
+          language: state.settings.language,
           userName: state.settings.userName,
           exportOptions: state.pdfExportOptions,
           onProgress: (percent) => {
@@ -6543,6 +6664,8 @@ export const useAppStore = create<AppState>((set, get) => {
           pageNumbering: state.pageNumbering,
           overlays: state.overlays,
           allPages: state.pages,
+          bookmarks: state.bookmarks,
+          language: state.settings.language,
           userName: state.settings.userName,
           exportOptions: state.pdfExportOptions,
           onProgress: (percent) => {
@@ -7676,6 +7799,8 @@ export const useAppStore = create<AppState>((set, get) => {
           pageNumbering: state.pageNumbering,
           overlays: state.overlays,
           allPages: state.pages,
+          bookmarks: state.bookmarks,
+          language: state.settings.language,
           userName: state.settings.userName,
           forcePortraitSheetOrientation: autoDuplexPlan.rotateLandscapePdfToPortrait,
           onProgress: (percent) => {
@@ -9074,6 +9199,8 @@ export const useAppStore = create<AppState>((set, get) => {
           pageNumbering: state.pageNumbering,
           overlays: state.overlays,
           allPages: state.pages,
+          bookmarks: state.bookmarks,
+          language: state.settings.language,
           userName: state.settings.userName,
           exportOptions: { imageHandling: 'preserve', compression: 'lossless' },
           onProgress: (p) => set({ lithoProgress: Math.max(10, Math.round(p * 0.6)) }),
