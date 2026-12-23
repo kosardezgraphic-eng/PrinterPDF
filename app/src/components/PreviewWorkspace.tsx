@@ -2724,16 +2724,21 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
           aria-hidden="true"
           data-paper-size-watermark
           dir="ltr"
-          className="pointer-events-none select-none absolute inset-x-0 top-0 z-0 flex items-start justify-center overflow-hidden pt-2 sm:pt-3"
+          className="pointer-events-none select-none absolute inset-0 z-0 grid grid-cols-2 grid-rows-4 place-items-center overflow-hidden p-4 sm:grid-cols-3 sm:grid-rows-4 lg:grid-cols-4"
         >
-          <div className="flex items-baseline gap-4 text-slate-900/[0.08] dark:text-white/[0.06]">
-            <span className="text-[clamp(3.25rem,8.5vw,7rem)] font-black leading-none tracking-tight">
-              {watermarkPaperLabel}
-            </span>
-            <span className="font-mono text-[clamp(0.85rem,1.6vw,1.35rem)] font-bold tracking-widest">
-              {watermarkDimsLabel}
-            </span>
-          </div>
+          {Array.from({ length: 16 }, (_, idx) => (
+            <div
+              key={idx}
+              className="flex -rotate-12 flex-col items-center justify-center text-slate-900/[0.06] dark:text-white/[0.045]"
+            >
+              <span className="text-[clamp(2rem,4.5vw,3.75rem)] font-black leading-none tracking-tight">
+                {watermarkPaperLabel}
+              </span>
+              <span className="mt-1 font-mono text-[clamp(0.65rem,0.9vw,0.85rem)] font-bold tracking-widest">
+                {watermarkDimsLabel}
+              </span>
+            </div>
+          ))}
         </div>
       <div
         ref={viewportRef}
