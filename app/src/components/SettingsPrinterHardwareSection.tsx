@@ -14,6 +14,7 @@ import {
   STANDARD_PAPER_SIZES,
   findSavedPrinterConfigKey,
   getSavedPrinterHardwareConfig,
+  isSharpOrLegacyPclPrinter,
   mergeSavedHardwareIntoProfile,
   type DuplexMode,
   type PageOrientation,
@@ -181,6 +182,11 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
     ? Boolean(findSavedPrinterConfigKey(settings.printerHardwareDefaults, activeEntry.name))
     : false;
   const autoPortraitEnabled = Boolean(savedConfig?.autoPortraitDuplex);
+  const preferDirectGdiEnabled = Boolean(savedConfig?.preferDirectGdi);
+  const invertDuplexEdgeEnabled = Boolean(savedConfig?.invertDuplexEdge);
+  const isSharpOrLegacy = activeEntry
+    ? isSharpOrLegacyPclPrinter(activeEntry.name, livePrinter?.driverName)
+    : false;
 
   const handleAddPrinterByName = () => {
     const trimmed = manualPrinterName.trim();
@@ -267,6 +273,8 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
                 ? mergeSavedHardwareIntoProfile(entry.live, entry.saved)
                 : entry.saved;
               const entryAutoPortrait = Boolean(entry.saved?.autoPortraitDuplex);
+              const entryDirectGdi = Boolean(entry.saved?.preferDirectGdi);
+              const entryInvertDuplex = Boolean(entry.saved?.invertDuplexEdge);
 
               return (
                 <div
@@ -300,6 +308,16 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
                         {entryAutoPortrait && (
                           <span className="rounded bg-indigo-100 px-1.5 py-0.5 font-bold text-indigo-800 dark:bg-indigo-500/20 dark:text-indigo-300">
                             {isFa ? 'دوروی عمودی خودکار' : 'Portrait-Auto'}
+                          </span>
+                        )}
+                        {entryDirectGdi && (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                            {isFa ? 'GDI سازگار' : 'Direct GDI'}
+                          </span>
+                        )}
+                        {entryInvertDuplex && (
+                          <span className="rounded bg-rose-100 px-1.5 py-0.5 font-bold text-rose-800 dark:bg-rose-500/20 dark:text-rose-300">
+                            {isFa ? 'لبه معکوس' : 'Flip Swap'}
                           </span>
                         )}
                         <span
@@ -701,8 +719,31 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
                 )}
               </div>
 
-              {/* Dedicated Auto Portrait-Duplex Setting */}
-              <div className="rounded-xl border border-indigo-200 bg-indigo-50/75 p-3 dark:border-indigo-500/35 dark:bg-indigo-950/35">
+              {/* Dedicated Auto Portrait-Duplex & Driver Compatibility Settings */}
+              <div className="space-y-2.5 rounded-xl border border-indigo-200 bg-indigo-50/75 p-3 dark:border-indigo-500/35 dark:bg-indigo-950/35">
+                {isSharpOrLegacy && !(autoPortraitEnabled && preferDirectGdiEnabled) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300/70 bg-amber-50 px-2.5 py-1.5 text-[10.5px] text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-200">
+                    <span>
+                      {isFa
+                        ? 'درایور Sharp / PCL6 شناسایی شد؛ فعال‌سازی حالت سازگار می‌تواند خطای ارسال و برعکس شدن پشت‌ورو را برطرف کند.'
+                        : 'Sharp / PCL6 driver detected; enabling compatibility mode helps prevent stalled jobs and flipped duplex backs.'}
+                    </span>
+                    <button
+                      type="button"
+                      data-settings-apply-compat-preset
+                      onClick={() =>
+                        void savePrinterHardwareDefault(activeEntry.name, {
+                          autoPortraitDuplex: true,
+                          preferDirectGdi: true,
+                        })
+                      }
+                      className="shrink-0 rounded-md bg-amber-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-amber-500 cursor-pointer"
+                    >
+                      {isFa ? 'اعمال حالت سازگار' : 'Apply Safe Mode'}
+                    </button>
+                  </div>
+                )}
+
                 <label className="flex items-start gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
@@ -728,6 +769,56 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
                     </p>
                   </div>
                 </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 border-t border-indigo-200/70 pt-2.5 dark:border-indigo-500/25">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-settings-prefer-direct-gdi
+                      checked={preferDirectGdiEnabled}
+                      onChange={(e) =>
+                        void savePrinterHardwareDefault(activeEntry.name, {
+                          preferDirectGdi: e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 h-3.5 w-3.5 accent-amber-600 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-indigo-950 dark:text-indigo-100">
+                        {isFa ? 'ارسال مستقیم سازگار (GDI)' : 'Direct GDI Compatibility'}
+                      </div>
+                      <p className="text-[10px] leading-snug text-indigo-900/75 dark:text-indigo-200/75">
+                        {isFa
+                          ? 'مناسب پرینترهایی مثل Sharp MX-3140N که در ارسال XPS خطا می‌دهند یا گیر می‌کنند.'
+                          : 'Bypasses XPS/PrintTicket for drivers like Sharp MX-3140N that stall or reject jobs.'}
+                      </p>
+                    </div>
+                  </label>
+
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      data-settings-invert-duplex-edge
+                      checked={invertDuplexEdgeEnabled}
+                      onChange={(e) =>
+                        void savePrinterHardwareDefault(activeEntry.name, {
+                          invertDuplexEdge: e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 h-3.5 w-3.5 accent-rose-600 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-indigo-950 dark:text-indigo-100">
+                        {isFa ? 'معکوس کردن لبه پشت‌ورو' : 'Swap Duplex Flip Edge'}
+                      </div>
+                      <p className="text-[10px] leading-snug text-indigo-900/75 dark:text-indigo-200/75">
+                        {isFa
+                          ? 'اگر پشت برگه این پرینتر سروته چاپ می‌شود، لبه بلند و کوتاه را جابه‌جا ارسال می‌کند.'
+                          : 'Swaps long-edge and short-edge flags if this printer flips backs upside-down.'}
+                      </p>
+                    </div>
+                  </label>
+                </div>
               </div>
 
               {/* Live Printer Readiness & Troubleshooting */}

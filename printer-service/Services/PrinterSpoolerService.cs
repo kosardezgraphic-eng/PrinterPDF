@@ -3,6 +3,7 @@ using System.IO;
 using System.Printing;
 using System.Printing.Interop;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -1275,29 +1276,40 @@ public sealed class PrinterSpoolerService
 
         var options = ReadSupportedPaperOptions(printerName, portName);
         PrinterPaperOptionDto? matched = null;
+        bool hasExplicitDims = widthMm is > 10 && heightMm is > 10;
+
+        static bool IsRotatedPaperAlias(string? name) =>
+            !string.IsNullOrWhiteSpace(name) &&
+            Regex.IsMatch(name.Trim(), @"\b(?:A[0-6]|B[45]|Letter|Legal)R\b", RegexOptions.IgnoreCase);
+
+        bool DimsMatch(PrinterPaperOptionDto o, double tol) =>
+            Math.Abs(Math.Min(o.WidthMm, o.HeightMm) - shortMm) <= tol &&
+            Math.Abs(Math.Max(o.WidthMm, o.HeightMm) - longMm) <= tol;
 
         if (!string.IsNullOrWhiteSpace(paperName))
         {
             matched = options.FirstOrDefault(o =>
                 o.RawKind.HasValue &&
-                string.Equals(o.Name, paperName.Trim(), StringComparison.OrdinalIgnoreCase));
+                string.Equals(o.Name, paperName.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                (!hasExplicitDims || DimsMatch(o, 2.5)));
         }
 
         if (matched == null && !string.IsNullOrWhiteSpace(paperSize) && !string.Equals(paperSize, "Custom", StringComparison.OrdinalIgnoreCase))
         {
-            matched = options.FirstOrDefault(o =>
+            var stdMatches = options.Where(o =>
                 o.RawKind.HasValue &&
                 string.Equals(o.Id, paperSize, StringComparison.OrdinalIgnoreCase) &&
-                Math.Abs(Math.Min(o.WidthMm, o.HeightMm) - shortMm) <= 2.5 &&
-                Math.Abs(Math.Max(o.WidthMm, o.HeightMm) - longMm) <= 2.5);
+                DimsMatch(o, 2.5)).ToList();
+            matched = stdMatches.FirstOrDefault(o => !IsRotatedPaperAlias(o.Name) && string.Equals(o.Name.Trim(), paperSize, StringComparison.OrdinalIgnoreCase))
+                      ?? stdMatches.FirstOrDefault(o => !IsRotatedPaperAlias(o.Name))
+                      ?? stdMatches.FirstOrDefault();
         }
 
         if (matched == null)
         {
-            matched = options.FirstOrDefault(o =>
-                o.RawKind.HasValue &&
-                Math.Abs(Math.Min(o.WidthMm, o.HeightMm) - shortMm) <= 2.2 &&
-                Math.Abs(Math.Max(o.WidthMm, o.HeightMm) - longMm) <= 2.2);
+            var dimMatches = options.Where(o => o.RawKind.HasValue && DimsMatch(o, 2.2)).ToList();
+            matched = dimMatches.FirstOrDefault(o => !IsRotatedPaperAlias(o.Name))
+                      ?? dimMatches.FirstOrDefault();
         }
 
         short? rawKind = matched?.RawKind is int rk && rk > 0 ? (short)rk : null;
@@ -1368,7 +1380,10 @@ public sealed class PrinterSpoolerService
             int duplexOffset = Marshal.OffsetOf<WinSpoolInterop.DEVMODEW>(nameof(WinSpoolInterop.DEVMODEW.dmDuplex)).ToInt32();
             int yResOffset = Marshal.OffsetOf<WinSpoolInterop.DEVMODEW>(nameof(WinSpoolInterop.DEVMODEW.dmYResolution)).ToInt32();
             int collateOffset = Marshal.OffsetOf<WinSpoolInterop.DEVMODEW>(nameof(WinSpoolInterop.DEVMODEW.dmCollate)).ToInt32();
+            int formNameOffset = Marshal.OffsetOf<WinSpoolInterop.DEVMODEW>(nameof(WinSpoolInterop.DEVMODEW.dmFormName)).ToInt32();
             int mediaTypeOffset = Marshal.OffsetOf<WinSpoolInterop.DEVMODEW>(nameof(WinSpoolInterop.DEVMODEW.dmMediaType)).ToInt32();
+            int dmSizeOffset = Marshal.OffsetOf<WinSpoolInterop.DEVMODEW>(nameof(WinSpoolInterop.DEVMODEW.dmSize)).ToInt32();
+            short actualDmSize = Marshal.ReadInt16(pDevMode, dmSizeOffset);
 
             // Save baseline DEVMODE bytes so driver rejections on optional passes can roll back cleanly.
             var lastGoodBytes = new byte[dmBytes];
@@ -1392,6 +1407,10 @@ public sealed class PrinterSpoolerService
                 dmFields |= WinSpoolInterop.DM_PAPERSIZE;
                 dmFields &= ~(WinSpoolInterop.DM_PAPERWIDTH | WinSpoolInterop.DM_PAPERLENGTH | WinSpoolInterop.DM_FORMNAME);
                 Marshal.WriteInt16(pDevMode, paperSizeOffset, matchedRawKind.Value);
+                Marshal.WriteInt16(pDevMode, paperWidthOffset, 0);
+                Marshal.WriteInt16(pDevMode, paperLengthOffset, 0);
+                if (actualDmSize >= formNameOffset + 64)
+                    Marshal.Copy(new byte[64], 0, IntPtr.Add(pDevMode, formNameOffset), 64);
             }
             else
             {
@@ -1400,6 +1419,8 @@ public sealed class PrinterSpoolerService
                 Marshal.WriteInt16(pDevMode, paperSizeOffset, WinSpoolInterop.DMPAPER_USER);
                 Marshal.WriteInt16(pDevMode, paperWidthOffset, (short)Math.Clamp((int)Math.Round(shortMm * 10.0), 100, 20000));
                 Marshal.WriteInt16(pDevMode, paperLengthOffset, (short)Math.Clamp((int)Math.Round(longMm * 10.0), 100, 20000));
+                if (actualDmSize >= formNameOffset + 64)
+                    Marshal.Copy(new byte[64], 0, IntPtr.Add(pDevMode, formNameOffset), 64);
             }
             Marshal.WriteInt32(pDevMode, fieldsOffset, dmFields);
             if (WinSpoolInterop.DocumentProperties(IntPtr.Zero, hPrinter, printerName, pDevMode, pDevMode, WinSpoolInterop.DM_IN_BUFFER | WinSpoolInterop.DM_OUT_BUFFER) >= 0)
@@ -1687,21 +1708,7 @@ public sealed class PrinterSpoolerService
 
         if (!ticketMediaMatches)
         {
-            PageMediaSizeName? stdName = paperSize switch
-            {
-                "A0" => PageMediaSizeName.ISOA0,
-                "A1" => PageMediaSizeName.ISOA1,
-                "A2" => PageMediaSizeName.ISOA2,
-                "A3" => PageMediaSizeName.ISOA3,
-                "A4" => PageMediaSizeName.ISOA4,
-                "A5" => PageMediaSizeName.ISOA5,
-                "A6" => PageMediaSizeName.ISOA6,
-                "B4" => PageMediaSizeName.JISB4,
-                "B5" => PageMediaSizeName.JISB5,
-                "Letter" => PageMediaSizeName.NorthAmericaLetter,
-                "Legal" => PageMediaSizeName.NorthAmericaLegal,
-                _ => null
-            };
+            PageMediaSizeName? stdName = ResolveStandardPageMediaSizeName(paperSize, shortMm, longMm);
             ticket.PageMediaSize = stdName.HasValue
                 ? new PageMediaSize(stdName.Value, shortMm * dipPerMm, longMm * dipPerMm)
                 : new PageMediaSize(shortMm * dipPerMm, longMm * dipPerMm);
@@ -1744,7 +1751,7 @@ public sealed class PrinterSpoolerService
                 "short-edge" => "TwoSidedShortEdge",
                 _ => "OneSided"
             };
-            TrySetCapabilityOptionInXml(ticketDoc, capsDoc, new[] { "JobDuplexAllDocumentsContiguously", "DocumentDuplex", "Duplex" }, duplexTarget);
+            TrySetCapabilityOptionInXml(ticketDoc, capsDoc, new[] { "JobDuplexAllDocumentsContiguously", "DocumentDuplex", "Duplex" }, duplexTarget, updateAllMatchingFeatures: true);
 
             if (!string.IsNullOrWhiteSpace(tray))
                 TrySetCapabilityOptionInXml(ticketDoc, capsDoc, new[] { "JobInputBin", "DocumentInputBin", "PageInputBin", "InputBin" }, tray);
@@ -1786,6 +1793,43 @@ public sealed class PrinterSpoolerService
         }
     }
 
+    private static PageMediaSizeName? ResolveStandardPageMediaSizeName(string? paperSize, double shortMm, double longMm)
+    {
+        var byName = paperSize switch
+        {
+            "A0" => PageMediaSizeName.ISOA0,
+            "A1" => PageMediaSizeName.ISOA1,
+            "A2" => PageMediaSizeName.ISOA2,
+            "A3" => PageMediaSizeName.ISOA3,
+            "A4" => PageMediaSizeName.ISOA4,
+            "A5" => PageMediaSizeName.ISOA5,
+            "A6" => PageMediaSizeName.ISOA6,
+            "B4" => PageMediaSizeName.JISB4,
+            "B5" => PageMediaSizeName.JISB5,
+            "Letter" => PageMediaSizeName.NorthAmericaLetter,
+            "Legal" => PageMediaSizeName.NorthAmericaLegal,
+            _ => (PageMediaSizeName?)null
+        };
+        if (byName.HasValue) return byName;
+
+        string inferred = MatchPaperSize(shortMm, longMm);
+        return inferred switch
+        {
+            "A0" => PageMediaSizeName.ISOA0,
+            "A1" => PageMediaSizeName.ISOA1,
+            "A2" => PageMediaSizeName.ISOA2,
+            "A3" => PageMediaSizeName.ISOA3,
+            "A4" => PageMediaSizeName.ISOA4,
+            "A5" => PageMediaSizeName.ISOA5,
+            "A6" => PageMediaSizeName.ISOA6,
+            "B4" => PageMediaSizeName.JISB4,
+            "B5" => PageMediaSizeName.JISB5,
+            "Letter" => PageMediaSizeName.NorthAmericaLetter,
+            "Legal" => PageMediaSizeName.NorthAmericaLegal,
+            _ => null
+        };
+    }
+
     private static void TrySetPaperMediaSizeOptionInXml(
         XmlDocument ticketDoc,
         XmlDocument capsDoc,
@@ -1801,6 +1845,29 @@ public sealed class PrinterSpoolerService
         var options = feat.SelectNodes("./*[local-name()='Option']");
         if (options == null || options.Count == 0) return;
 
+        double targetShortMicrons = shortMm * 1000.0;
+        double targetLongMicrons = longMm * 1000.0;
+        static bool IsRotatedAlias(string? name) =>
+            !string.IsNullOrWhiteSpace(name) &&
+            Regex.IsMatch(name.Trim(), @"\b(?:A[0-6]|B[45]|Letter|Legal)R\b", RegexOptions.IgnoreCase);
+
+        static bool OptionDimsMatch(XmlElement optEl, double tShortMic, double tLongMic, out bool hasScoredDims)
+        {
+            var wText = optEl.SelectSingleNode("./*[local-name()='ScoredProperty' and contains(@name,'MediaSizeWidth')]/*[local-name()='Value']")?.InnerText;
+            var hText = optEl.SelectSingleNode("./*[local-name()='ScoredProperty' and contains(@name,'MediaSizeHeight')]/*[local-name()='Value']")?.InnerText;
+            if (double.TryParse(wText, NumberStyles.Float, CultureInfo.InvariantCulture, out var wMic) &&
+                double.TryParse(hText, NumberStyles.Float, CultureInfo.InvariantCulture, out var hMic) &&
+                wMic > 10000 && hMic > 10000)
+            {
+                hasScoredDims = true;
+                double oShort = Math.Min(wMic, hMic);
+                double oLong = Math.Max(wMic, hMic);
+                return Math.Abs(oShort - tShortMic) <= 2500 && Math.Abs(oLong - tLongMic) <= 2500;
+            }
+            hasScoredDims = false;
+            return true;
+        }
+
         foreach (XmlNode node in options)
         {
             if (node is not XmlElement optEl) continue;
@@ -1809,7 +1876,8 @@ public sealed class PrinterSpoolerService
             var cleanRaw = rawName.Contains(':') ? rawName[(rawName.IndexOf(':') + 1)..] : rawName;
             if (!string.IsNullOrWhiteSpace(paperName) &&
                 (string.Equals(dn, paperName, StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(cleanRaw, paperName, StringComparison.OrdinalIgnoreCase)))
+                 string.Equals(cleanRaw, paperName, StringComparison.OrdinalIgnoreCase)) &&
+                OptionDimsMatch(optEl, targetShortMicrons, targetLongMicrons, out _))
             {
                 chosen = optEl;
                 break;
@@ -1818,41 +1886,54 @@ public sealed class PrinterSpoolerService
 
         if (chosen == null)
         {
-            double targetShortMicrons = shortMm * 1000.0;
-            double targetLongMicrons = longMm * 1000.0;
+            XmlElement? nonRotatedMatch = null;
+            XmlElement? anyDimMatch = null;
             foreach (XmlNode node in options)
             {
                 if (node is not XmlElement optEl) continue;
-                var wText = optEl.SelectSingleNode("./*[local-name()='ScoredProperty' and contains(@name,'MediaSizeWidth')]/*[local-name()='Value']")?.InnerText;
-                var hText = optEl.SelectSingleNode("./*[local-name()='ScoredProperty' and contains(@name,'MediaSizeHeight')]/*[local-name()='Value']")?.InnerText;
-                if (double.TryParse(wText, System.Globalization.CultureInfo.InvariantCulture, out var wMic) &&
-                    double.TryParse(hText, System.Globalization.CultureInfo.InvariantCulture, out var hMic))
+                if (OptionDimsMatch(optEl, targetShortMicrons, targetLongMicrons, out bool hasScored) && hasScored)
                 {
-                    double oShort = Math.Min(wMic, hMic);
-                    double oLong = Math.Max(wMic, hMic);
-                    if (Math.Abs(oShort - targetShortMicrons) <= 2500 && Math.Abs(oLong - targetLongMicrons) <= 2500)
+                    var dn = SanitizeDriverText(optEl.SelectSingleNode("./*[local-name()='Property' and contains(@name,'DisplayName')]/*[local-name()='Value']")?.InnerText);
+                    var rawName = optEl.GetAttribute("name");
+                    var cleanRaw = rawName.Contains(':') ? rawName[(rawName.IndexOf(':') + 1)..] : rawName;
+                    bool rotated = IsRotatedAlias(dn) || IsRotatedAlias(cleanRaw);
+                    if (!rotated && !string.IsNullOrWhiteSpace(paperSize) &&
+                        (string.Equals(dn, paperSize, StringComparison.OrdinalIgnoreCase) ||
+                         cleanRaw.Equals($"ISO{paperSize}", StringComparison.OrdinalIgnoreCase) ||
+                         cleanRaw.Equals($"JIS{paperSize}", StringComparison.OrdinalIgnoreCase) ||
+                         cleanRaw.Equals($"NorthAmerica{paperSize}", StringComparison.OrdinalIgnoreCase)))
                     {
                         chosen = optEl;
                         break;
                     }
+                    if (!rotated && nonRotatedMatch == null) nonRotatedMatch = optEl;
+                    if (anyDimMatch == null) anyDimMatch = optEl;
                 }
             }
+            chosen ??= nonRotatedMatch ?? anyDimMatch;
         }
 
         if (chosen == null && !string.IsNullOrWhiteSpace(paperSize) && !string.Equals(paperSize, "Custom", StringComparison.OrdinalIgnoreCase))
         {
+            string pattern = $@"\b{Regex.Escape(paperSize)}\b";
+            XmlElement? fallbackMatch = null;
             foreach (XmlNode node in options)
             {
                 if (node is not XmlElement optEl) continue;
                 var dn = SanitizeDriverText(optEl.SelectSingleNode("./*[local-name()='Property' and contains(@name,'DisplayName')]/*[local-name()='Value']")?.InnerText);
                 var rawName = optEl.GetAttribute("name");
-                if (rawName.Contains(paperSize, StringComparison.OrdinalIgnoreCase) ||
-                    dn.Contains(paperSize, StringComparison.OrdinalIgnoreCase))
+                var cleanRaw = rawName.Contains(':') ? rawName[(rawName.IndexOf(':') + 1)..] : rawName;
+                if (Regex.IsMatch(cleanRaw, pattern, RegexOptions.IgnoreCase) || Regex.IsMatch(dn, pattern, RegexOptions.IgnoreCase))
                 {
-                    chosen = optEl;
-                    break;
+                    if (!IsRotatedAlias(dn) && !IsRotatedAlias(cleanRaw))
+                    {
+                        chosen = optEl;
+                        break;
+                    }
+                    fallbackMatch ??= optEl;
                 }
             }
+            chosen ??= fallbackMatch;
         }
 
         if (chosen != null)
@@ -1863,7 +1944,8 @@ public sealed class PrinterSpoolerService
         XmlDocument ticketDoc,
         XmlDocument capsDoc,
         string[] featureKeywords,
-        string targetValue)
+        string targetValue,
+        bool updateAllMatchingFeatures = false)
     {
         string target = targetValue.Trim();
         foreach (var keyword in featureKeywords)
@@ -1909,7 +1991,7 @@ public sealed class PrinterSpoolerService
                 if (chosen != null && !string.IsNullOrWhiteSpace(featName))
                 {
                     ReplaceTicketFeatureWithOption(ticketDoc, featName, chosen);
-                    return;
+                    if (!updateAllMatchingFeatures) return;
                 }
             }
         }
@@ -2029,6 +2111,16 @@ public sealed class PrinterSpoolerService
             }
             bitmap.Freeze();
 
+            BitmapSource pageSource = bitmap;
+            bool pageIsLand = pageWidthDip > pageHeightDip;
+            bool imgIsLand = bitmap.PixelWidth > bitmap.PixelHeight;
+            if (bitmap.PixelWidth != bitmap.PixelHeight && Math.Abs(pageWidthDip - pageHeightDip) > 1.0 && pageIsLand != imgIsLand)
+            {
+                var rotated = new TransformedBitmap(bitmap, new RotateTransform(270));
+                rotated.Freeze();
+                pageSource = rotated;
+            }
+
             var page = new FixedPage
             {
                 Width = pageWidthDip,
@@ -2037,7 +2129,7 @@ public sealed class PrinterSpoolerService
             };
             var imageControl = new Image
             {
-                Source = bitmap,
+                Source = pageSource,
                 Width = pageWidthDip,
                 Height = pageHeightDip,
                 Stretch = Stretch.Uniform
@@ -2087,7 +2179,10 @@ public sealed class PrinterSpoolerService
             };
             double shortMm = Math.Min(widthMm, heightMm);
             double longMm = Math.Max(widthMm, heightMm);
-            ticket.PageMediaSize = new PageMediaSize(shortMm * dipPerMm, longMm * dipPerMm);
+            PageMediaSizeName? stdName = ResolveStandardPageMediaSizeName(request.PaperSize, shortMm, longMm);
+            ticket.PageMediaSize = stdName.HasValue
+                ? new PageMediaSize(stdName.Value, shortMm * dipPerMm, longMm * dipPerMm)
+                : new PageMediaSize(shortMm * dipPerMm, longMm * dipPerMm);
         }
         catch
         {

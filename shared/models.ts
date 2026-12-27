@@ -787,6 +787,15 @@ export interface SavedPrinterHardwareConfig {
    * vs Horizontal (short-edge) duplexing automatically.
    */
   autoPortraitDuplex?: boolean;
+  /**
+   * Bypass the WPF/XPS sidecar and dispatch directly through the compatible Windows GDI path.
+   * Useful for multifunction PCL6 drivers (such as Sharp MX-3140N) that intermittently stall or reject XPS tickets.
+   */
+  preferDirectGdi?: boolean;
+  /**
+   * Swap long-edge and short-edge duplex flags sent to the printer driver so backs do not print upside-down.
+   */
+  invertDuplexEdge?: boolean;
 }
 
 export interface PrinterInfo {
@@ -1149,6 +1158,8 @@ export interface PrintJobRequest {
   mirrorPrint?: boolean;
   autoPortraitDuplex?: boolean;
   autoDetectedDuplexDirection?: 'vertical' | 'horizontal';
+  preferDirectGdi?: boolean;
+  invertDuplexEdge?: boolean;
 }
 
 /**
@@ -1806,6 +1817,8 @@ export function sanitizeSavedPrinterHardwareConfig(raw: unknown): SavedPrinterHa
   const fold = text(src.fold, 120); if (fold) out.fold = fold;
   if (typeof src.borderless === 'boolean') out.borderless = src.borderless;
   if (typeof src.autoPortraitDuplex === 'boolean') out.autoPortraitDuplex = src.autoPortraitDuplex;
+  if (typeof src.preferDirectGdi === 'boolean') out.preferDirectGdi = src.preferDirectGdi;
+  if (typeof src.invertDuplexEdge === 'boolean') out.invertDuplexEdge = src.invertDuplexEdge;
   return out;
 }
 
@@ -1835,6 +1848,109 @@ export function isPrinterAutoPortraitDuplexEnabled(
   printerName: string | undefined | null
 ): boolean {
   return Boolean(getSavedPrinterHardwareConfig(settings, printerName)?.autoPortraitDuplex);
+}
+
+export function isPrinterPreferDirectGdiEnabled(
+  settings: Pick<AppSettings, 'printerHardwareDefaults'> | undefined | null,
+  printerName: string | undefined | null
+): boolean {
+  return Boolean(getSavedPrinterHardwareConfig(settings, printerName)?.preferDirectGdi);
+}
+
+export function isPrinterInvertDuplexEdgeEnabled(
+  settings: Pick<AppSettings, 'printerHardwareDefaults'> | undefined | null,
+  printerName: string | undefined | null
+): boolean {
+  return Boolean(getSavedPrinterHardwareConfig(settings, printerName)?.invertDuplexEdge);
+}
+
+export function invertDuplexMode(mode: DuplexMode): DuplexMode {
+  if (mode === 'long-edge') return 'short-edge';
+  if (mode === 'short-edge') return 'long-edge';
+  return 'none';
+}
+
+export function isSharpOrLegacyPclPrinter(
+  printerName?: string | null,
+  driverName?: string | null
+): boolean {
+  const combined = `${printerName ?? ''} ${driverName ?? ''}`.trim();
+  if (!combined) return false;
+  return /\bsharp\b.*\bmx[-\s]?\d{3,4}/i.test(combined) ||
+    /\bmx[-\s]?3140\b/i.test(combined) ||
+    /\bsharp\b.*\bpcl/i.test(combined);
+}
+
+/**
+ * Prevents stale driver paper names (for example a leftover "A4" from the printer profile)
+ * from overriding a newly requested paper size (such as "A3" or a custom sheet size).
+ */
+export function resolveCompatiblePrintPaperName(params: {
+  paperSize: PaperSizeId;
+  candidateName?: string | null;
+  widthMm?: number;
+  heightMm?: number;
+  paperOptions?: PrinterPaperOption[];
+}): string {
+  const candidate = sanitizeDriverText(params.candidateName ?? '');
+  const shortMm =
+    typeof params.widthMm === 'number' && typeof params.heightMm === 'number' && params.widthMm > 10 && params.heightMm > 10
+      ? Math.min(params.widthMm, params.heightMm)
+      : params.paperSize !== 'Custom'
+        ? STANDARD_PAPER_SIZES[params.paperSize].widthMm
+        : null;
+  const longMm =
+    typeof params.widthMm === 'number' && typeof params.heightMm === 'number' && params.widthMm > 10 && params.heightMm > 10
+      ? Math.max(params.widthMm, params.heightMm)
+      : params.paperSize !== 'Custom'
+        ? STANDARD_PAPER_SIZES[params.paperSize].heightMm
+        : null;
+
+  const isRotatedAlias = (name: string) => /\b(?:A[0-6]|B[45]|Letter|Legal)R\b/i.test(name.trim());
+  const dimsMatch = (w: number, h: number) =>
+    shortMm !== null &&
+    longMm !== null &&
+    Math.abs(Math.min(w, h) - shortMm) <= 2.5 &&
+    Math.abs(Math.max(w, h) - longMm) <= 2.5;
+
+  if (candidate) {
+    const opt = params.paperOptions?.find(
+      (o) => o.name.toLowerCase() === candidate.toLowerCase()
+    );
+    if (opt) {
+      const optMatchesSize =
+        params.paperSize === 'Custom'
+          ? dimsMatch(opt.widthMm, opt.heightMm)
+          : opt.id === params.paperSize && (shortMm === null || dimsMatch(opt.widthMm, opt.heightMm));
+      if (optMatchesSize) return opt.name;
+    } else if (params.paperSize === 'Custom') {
+      if (!/^(A[0-6]|B[45]|Letter|Legal)(?:\s+.*|R)?$/i.test(candidate)) {
+        return candidate;
+      }
+    } else {
+      const stdPattern = new RegExp(`(^|[^a-z0-9])${params.paperSize}([^a-z0-9]|$)`, 'i');
+      if (stdPattern.test(candidate) && !isRotatedAlias(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  if (params.paperOptions && params.paperOptions.length > 0 && shortMm !== null && longMm !== null) {
+    const matching = params.paperOptions.filter(
+      (o) =>
+        (params.paperSize === 'Custom' || o.id === params.paperSize) &&
+        dimsMatch(o.widthMm, o.heightMm)
+    );
+    if (matching.length > 0) {
+      const preferred =
+        matching.find((o) => !isRotatedAlias(o.name) && o.name.trim().toLowerCase() === params.paperSize.toLowerCase()) ??
+        matching.find((o) => !isRotatedAlias(o.name)) ??
+        matching[0];
+      return preferred.name;
+    }
+  }
+
+  return params.paperSize;
 }
 
 export function mergeSavedHardwareIntoProfile(
@@ -1921,10 +2037,13 @@ export function resolveAutoPortraitDuplexPlan(params: {
   requestedDuplex: DuplexMode;
   autoPortraitDuplex: boolean;
   cellsRotatedLandscape?: boolean;
+  invertDuplexEdge?: boolean;
 }): AutoPortraitDuplexPlan {
   const shortMm = Math.min(params.sheetWidthMm, params.sheetHeightMm);
   const longMm = Math.max(params.sheetWidthMm, params.sheetHeightMm);
   const isLandscapeSheet = params.sheetWidthMm > params.sheetHeightMm + 0.5;
+  const applyInvert = (mode: DuplexMode): DuplexMode =>
+    params.invertDuplexEdge ? invertDuplexMode(mode) : mode;
 
   if (!params.autoPortraitDuplex || params.requestedDuplex === 'none') {
     return {
@@ -1932,7 +2051,7 @@ export function resolveAutoPortraitDuplexPlan(params: {
       driverOrientation: isLandscapeSheet ? 'landscape' : 'portrait',
       driverPaperWidthMm: shortMm,
       driverPaperHeightMm: longMm,
-      driverDuplexMode: params.requestedDuplex,
+      driverDuplexMode: applyInvert(params.requestedDuplex),
       rotateLandscapePdfToPortrait: false,
       detectedDirection: null,
     };
@@ -1944,7 +2063,7 @@ export function resolveAutoPortraitDuplexPlan(params: {
       driverOrientation: 'portrait',
       driverPaperWidthMm: shortMm,
       driverPaperHeightMm: longMm,
-      driverDuplexMode: 'short-edge',
+      driverDuplexMode: applyInvert('short-edge'),
       rotateLandscapePdfToPortrait: true,
       detectedDirection: 'horizontal',
     };
@@ -1956,7 +2075,7 @@ export function resolveAutoPortraitDuplexPlan(params: {
     driverOrientation: 'portrait',
     driverPaperWidthMm: shortMm,
     driverPaperHeightMm: longMm,
-    driverDuplexMode: useHorizontal ? 'short-edge' : 'long-edge',
+    driverDuplexMode: applyInvert(useHorizontal ? 'short-edge' : 'long-edge'),
     rotateLandscapePdfToPortrait: false,
     detectedDirection: useHorizontal ? 'horizontal' : 'vertical',
   };

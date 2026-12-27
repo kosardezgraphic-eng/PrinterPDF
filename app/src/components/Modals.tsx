@@ -46,6 +46,7 @@ import { formatLocalizedNumber, formatShamsiDate } from '../i18n/shamsi';
 import {
   STANDARD_PAPER_SIZES,
   isPrinterAutoPortraitDuplexEnabled,
+  isPrinterInvertDuplexEdgeEnabled,
   resolveAutoPortraitDuplexPlan,
   type DuplexMode,
   type PageOrientation,
@@ -296,28 +297,33 @@ export const ModalsAndToasts: React.FC = () => {
     settings,
     selectedPrinter?.name
   );
+  const printInvertDuplexEdge = isPrinterInvertDuplexEdgeEnabled(
+    settings,
+    selectedPrinter?.name
+  );
   const cellsMostlyRotatedLandscape = useMemo(() => {
-    if (!showPrintModal || layout.rows !== 1 || layout.cols !== 1 || layout.booklet?.enabled || layout.poster) {
+    if (!showPrintModal || layout.rows !== 1 || layout.cols !== 1 || layout.booklet?.enabled || layout.poster?.enabled) {
       return false;
     }
     let landscapeCount = 0;
     let totalCount = 0;
     for (const s of sheets) {
       for (const c of s.cells) {
-        if (!c.page) continue;
+        if (!c.page || c.page.isBlankPage) continue;
         totalCount++;
-        const deg = Math.abs(c.page.rotation ?? 0) % 180;
+        const deg = Math.abs(c.effectiveRotation ?? c.page.rotation ?? 0) % 180;
         if (deg === 90) landscapeCount++;
       }
     }
-    return totalCount > 0 && landscapeCount * 2 >= totalCount;
-  }, [showPrintModal, sheets, layout.rows, layout.cols, layout.booklet?.enabled, layout.poster]);
+    return totalCount > 0 && landscapeCount > totalCount - landscapeCount;
+  }, [showPrintModal, sheets, layout.rows, layout.cols, layout.booklet?.enabled, layout.poster?.enabled]);
   const printAutoPortraitPlan = resolveAutoPortraitDuplexPlan({
     sheetWidthMm: sheetDims.widthMm,
     sheetHeightMm: sheetDims.heightMm,
     requestedDuplex: duplexMode,
     autoPortraitDuplex: printAutoPortraitEnabled,
     cellsRotatedLandscape: cellsMostlyRotatedLandscape,
+    invertDuplexEdge: printInvertDuplexEdge,
   });
   const pdfRecommendation = useMemo(
     () => (showPrintModal ? detectPdfPaperRecommendation(documents, pages) : null),
@@ -1828,6 +1834,10 @@ export const ModalsAndToasts: React.FC = () => {
           settings,
           pendingDuplexPrint.printerName
         );
+        const pendingInvertDuplexEdge = isPrinterInvertDuplexEdgeEnabled(
+          settings,
+          pendingDuplexPrint.printerName
+        );
         const pendingEffectiveDims = {
           widthMm:
             quickDuplexOrientation === 'landscape'
@@ -1844,6 +1854,7 @@ export const ModalsAndToasts: React.FC = () => {
           requestedDuplex: quickDuplexMode,
           autoPortraitDuplex: pendingAutoPortrait,
           cellsRotatedLandscape: cellsMostlyRotatedLandscape,
+          invertDuplexEdge: pendingInvertDuplexEdge,
         });
 
         return (

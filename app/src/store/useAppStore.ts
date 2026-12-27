@@ -74,8 +74,11 @@ import {
   findSavedPrinterConfigKey,
   getSavedPrinterHardwareConfig,
   isPrinterAutoPortraitDuplexEnabled,
+  isPrinterInvertDuplexEdgeEnabled,
+  isPrinterPreferDirectGdiEnabled,
   mergeSavedHardwareIntoProfile,
   resolveAutoPortraitDuplexPlan,
+  resolveCompatiblePrintPaperName,
   sanitizeDriverText,
   sanitizeEraseColor,
   sanitizeEraseShapes,
@@ -7971,6 +7974,10 @@ export const useAppStore = create<AppState>((set, get) => {
       const rawEstimatedSheets = computeImpositionSheets(targetPages, printLayout);
       const autoPortraitEnabled =
         request.autoPortraitDuplex ?? isPrinterAutoPortraitDuplexEnabled(state.settings, printerName);
+      const preferDirectGdi =
+        request.preferDirectGdi ?? isPrinterPreferDirectGdiEnabled(state.settings, printerName);
+      const invertDuplexEdge =
+        request.invertDuplexEdge ?? isPrinterInvertDuplexEdgeEnabled(state.settings, printerName);
       const cellsRotatedLandscape = detectCellsMostlyRotatedLandscape(rawEstimatedSheets, printLayout);
       const autoDuplexPlan = resolveAutoPortraitDuplexPlan({
         sheetWidthMm: dims.widthMm,
@@ -7978,6 +7985,7 @@ export const useAppStore = create<AppState>((set, get) => {
         requestedDuplex: effectiveDuplex,
         autoPortraitDuplex: autoPortraitEnabled,
         cellsRotatedLandscape,
+        invertDuplexEdge,
       });
 
       const basePaperWidthMm = posterMode
@@ -7987,11 +7995,21 @@ export const useAppStore = create<AppState>((set, get) => {
         ? Math.max(dims.widthMm, dims.heightMm)
         : resolvedPaperDimsMm?.heightMm ?? Math.max(dims.widthMm, dims.heightMm);
 
+      const safePaperName = posterMode
+        ? effectivePaperSize
+        : resolveCompatiblePrintPaperName({
+            paperSize: effectivePaperSize,
+            candidateName: request.paperName ?? profile?.paperName,
+            widthMm: autoDuplexPlan.active ? autoDuplexPlan.driverPaperWidthMm : basePaperWidthMm,
+            heightMm: autoDuplexPlan.active ? autoDuplexPlan.driverPaperHeightMm : basePaperHeightMm,
+            paperOptions: targetPrinter?.capabilities.paperOptions,
+          });
+
       const finalRequest: PrintJobRequest = {
         ...request,
         printerName,
         paperSize: effectivePaperSize,
-        paperName: posterMode ? effectivePaperSize : request.paperName ?? profile?.paperName ?? effectivePaperSize,
+        paperName: safePaperName,
         paperWidthMm: autoDuplexPlan.active ? autoDuplexPlan.driverPaperWidthMm : basePaperWidthMm,
         paperHeightMm: autoDuplexPlan.active ? autoDuplexPlan.driverPaperHeightMm : basePaperHeightMm,
         orientation: autoDuplexPlan.active ? autoDuplexPlan.driverOrientation : effectiveOrientation,
@@ -7999,7 +8017,7 @@ export const useAppStore = create<AppState>((set, get) => {
         mediaType: request.mediaType ?? profile?.mediaType ?? 'Plain Paper',
         dpi: request.dpi || profile?.dpi || 600,
         quality: request.quality ?? profile?.quality ?? 'normal',
-        duplexMode: autoDuplexPlan.active ? autoDuplexPlan.driverDuplexMode : effectiveDuplex,
+        duplexMode: autoDuplexPlan.driverDuplexMode,
         staple: request.staple ?? profile?.staple,
         outputBin: request.outputBin ?? profile?.outputBin,
         holePunch: request.holePunch ?? profile?.holePunch,
@@ -8007,6 +8025,8 @@ export const useAppStore = create<AppState>((set, get) => {
         borderless: request.borderless ?? profile?.borderless,
         mirrorPrint: effectiveMirrorPrint,
         autoPortraitDuplex: autoPortraitEnabled,
+        preferDirectGdi,
+        invertDuplexEdge,
         ...(autoDuplexPlan.detectedDirection
           ? { autoDetectedDuplexDirection: autoDuplexPlan.detectedDirection }
           : {}),
@@ -9919,6 +9939,14 @@ export const useAppStore = create<AppState>((set, get) => {
               liveState.settings,
               plan.request.printerName
             );
+            const batchPreferDirectGdi = isPrinterPreferDirectGdiEnabled(
+              liveState.settings,
+              plan.request.printerName
+            );
+            const batchInvertDuplexEdge = isPrinterInvertDuplexEdgeEnabled(
+              liveState.settings,
+              plan.request.printerName
+            );
             const batchSheetDims = getSheetDimensionsMm(plan.layout);
             const batchRawSheets = computeImpositionSheets(plan.targetPages, plan.layout);
             const batchDuplexPlan = resolveAutoPortraitDuplexPlan({
@@ -9927,20 +9955,29 @@ export const useAppStore = create<AppState>((set, get) => {
               requestedDuplex: plan.request.duplexMode,
               autoPortraitDuplex: batchAutoPortrait,
               cellsRotatedLandscape: detectCellsMostlyRotatedLandscape(batchRawSheets, plan.layout),
+              invertDuplexEdge: batchInvertDuplexEdge,
             });
-            const effectiveBatchRequest: PrintJobRequest = batchDuplexPlan.active
-              ? {
-                  ...plan.request,
-                  orientation: batchDuplexPlan.driverOrientation,
-                  paperWidthMm: batchDuplexPlan.driverPaperWidthMm,
-                  paperHeightMm: batchDuplexPlan.driverPaperHeightMm,
-                  duplexMode: batchDuplexPlan.driverDuplexMode,
-                  autoPortraitDuplex: true,
-                  ...(batchDuplexPlan.detectedDirection
-                    ? { autoDetectedDuplexDirection: batchDuplexPlan.detectedDirection }
-                    : {}),
-                }
-              : plan.request;
+            const batchSafePaperName = resolveCompatiblePrintPaperName({
+              paperSize: plan.request.paperSize ?? plan.layout.paperSize,
+              candidateName: plan.request.paperName,
+              widthMm: batchDuplexPlan.active ? batchDuplexPlan.driverPaperWidthMm : batchSheetDims.widthMm,
+              heightMm: batchDuplexPlan.active ? batchDuplexPlan.driverPaperHeightMm : batchSheetDims.heightMm,
+              paperOptions: matchedPrinter?.capabilities.paperOptions,
+            });
+            const effectiveBatchRequest: PrintJobRequest = {
+              ...plan.request,
+              paperName: batchSafePaperName,
+              orientation: batchDuplexPlan.active ? batchDuplexPlan.driverOrientation : plan.request.orientation,
+              paperWidthMm: batchDuplexPlan.active ? batchDuplexPlan.driverPaperWidthMm : plan.request.paperWidthMm,
+              paperHeightMm: batchDuplexPlan.active ? batchDuplexPlan.driverPaperHeightMm : plan.request.paperHeightMm,
+              duplexMode: batchDuplexPlan.driverDuplexMode,
+              autoPortraitDuplex: batchAutoPortrait,
+              preferDirectGdi: batchPreferDirectGdi,
+              invertDuplexEdge: batchInvertDuplexEdge,
+              ...(batchDuplexPlan.detectedDirection
+                ? { autoDetectedDuplexDirection: batchDuplexPlan.detectedDirection }
+                : {}),
+            };
 
             const { exportImposedPdf, renderPdfToSheetPngs } = await import('../engine/pdfService');
             const imposedPdfBytes = await exportImposedPdf({

@@ -6,7 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PageItem, PrinterInfo, SourceDocument } from '@shared/models';
 import {
   buildPrinterDiagnosticsResult,
+  isSharpOrLegacyPclPrinter,
   resolveAutoPortraitDuplexPlan,
+  resolveCompatiblePrintPaperName,
   sanitizeDriverText,
   sanitizePrinterInfo,
 } from '@shared/models';
@@ -1403,6 +1405,201 @@ describe('direct print & printer hardware integration', () => {
       await useAppStore.getState().retryLastPrintJob({ skipReadinessCheck: true });
     });
     expect(submitSpy).toHaveBeenCalledTimes(3);
+
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('prevents stale paperName overrides, avoids A4R aliases, hardens Sharp MX-3140N GDI dispatch, and supports Direct GDI & Swap Duplex Edge toggles', async () => {
+    expect(isSharpOrLegacyPclPrinter('SHARP MX-3140N PCL6', 'SHARP UD3 PCL6')).toBe(true);
+    expect(isSharpOrLegacyPclPrinter('HP LaserJet Pro M404', 'HP PCL 6')).toBe(false);
+
+    const sharpPaperOptions = [
+      { id: 'A4' as const, name: 'A4R', widthMm: 210, heightMm: 297, rawKind: 260 },
+      { id: 'A4' as const, name: 'A4', widthMm: 210, heightMm: 297, rawKind: 9 },
+      { id: 'A3' as const, name: 'A3', widthMm: 297, heightMm: 420, rawKind: 8 },
+      { id: 'Custom' as const, name: 'SRA3', widthMm: 320, heightMm: 450, rawKind: 256 },
+    ];
+
+    // Stale "A4" from profile must NEVER override an A3 or Custom job
+    expect(
+      resolveCompatiblePrintPaperName({
+        paperSize: 'A3',
+        candidateName: 'A4',
+        widthMm: 297,
+        heightMm: 420,
+        paperOptions: sharpPaperOptions,
+      })
+    ).toBe('A3');
+    expect(
+      resolveCompatiblePrintPaperName({
+        paperSize: 'Custom',
+        candidateName: 'A4',
+        widthMm: 320,
+        heightMm: 450,
+        paperOptions: sharpPaperOptions,
+      })
+    ).toBe('SRA3');
+    // When matching A4 with no explicit name, prefer non-rotated "A4" over "A4R"
+    expect(
+      resolveCompatiblePrintPaperName({
+        paperSize: 'A4',
+        widthMm: 210,
+        heightMm: 297,
+        paperOptions: sharpPaperOptions,
+      })
+    ).toBe('A4');
+
+    // invertDuplexEdge swaps long-edge <-> short-edge both with and without autoPortraitDuplex
+    expect(
+      resolveAutoPortraitDuplexPlan({
+        sheetWidthMm: 210,
+        sheetHeightMm: 297,
+        requestedDuplex: 'long-edge',
+        autoPortraitDuplex: false,
+        invertDuplexEdge: true,
+      }).driverDuplexMode
+    ).toBe('short-edge');
+    expect(
+      resolveAutoPortraitDuplexPlan({
+        sheetWidthMm: 297,
+        sheetHeightMm: 210,
+        requestedDuplex: 'long-edge',
+        autoPortraitDuplex: true,
+        invertDuplexEdge: true,
+      })
+    ).toMatchObject({
+      active: true,
+      driverOrientation: 'portrait',
+      driverDuplexMode: 'long-edge',
+      rotateLandscapePdfToPortrait: true,
+    });
+
+    // Windows PowerShell GDI script invariants for Sharp MX-3140N reliability
+    const psScript = buildWindowsPrintPowerShellScript('C:\\Temp\\sharp-compat.json');
+    expect(psScript).toContain('Marshal.WriteInt16(pDev, pwOff, 0);');
+    expect(psScript).toContain('Marshal.WriteInt16(pDev, plOff, 0);');
+    expect(psScript).toContain('Marshal.Copy(new byte[64], 0, IntPtr.Add(pDev, fnOff), 64);');
+    expect(psScript).toContain('Rotate270FlipNone');
+    expect(psScript).toContain('if ($e.PageSettings.Landscape -ne $targetLandscape)');
+    expect(psScript).toContain('IsRotatedPaperAlias');
+    // Print dispatch must NOT mutate global per-user PRINTER_INFO_9 or call UserPrintTicket Commit
+    const dispatchBody = psScript.slice(psScript.indexOf('function Invoke-PrintDocumentDispatch'));
+    expect(dispatchBody).not.toContain('Sync-PrintStudioUserPrintTicket $cfg');
+    expect(dispatchBody).toContain('        $false');
+
+    // Compact safe-GDI script still fits well under -EncodedCommand limit and rotates mismatched pages
+    const safeText = buildSafeMinimalWindowsPrintPowerShellScript('C:\\Temp\\sharp-safe.json').join('\r\n');
+    expect(Buffer.from(safeText, 'utf16le').toString('base64').length).toBeLessThan(12000);
+    expect(safeText).toContain('Rotate270FlipNone');
+    expect(safeText).toContain('if ($e.PageSettings.Landscape -ne $isLand)');
+
+    // Settings UI shows 1-click Sharp safe-mode preset & persists preferDirectGdi / invertDuplexEdge
+    const sharp = makePrinter({
+      name: 'SHARP MX-3140N PCL6',
+      driverName: 'SHARP MX-3140N PCL6',
+      isDefault: true,
+      capabilities: {
+        ...makePrinter().capabilities,
+        paperOptions: sharpPaperOptions,
+      },
+      activeProfile: {
+        ...makePrinter().activeProfile,
+        printerName: 'SHARP MX-3140N PCL6',
+        paperSize: 'A4',
+        paperName: 'A4',
+        duplexMode: 'long-edge',
+      },
+    });
+    vi.spyOn(ipcBridge, 'listPrinters').mockResolvedValue([sharp]);
+    vi.spyOn(ipcBridge, 'updatePrinterProfile').mockImplementation(async (_name, p) => ({
+      ...sharp,
+      activeProfile: p,
+    }));
+
+    useAppStore.setState({
+      printers: [sharp],
+      selectedPrinterName: sharp.name,
+      showSettingsModal: true,
+      settings: { ...DEFAULT_SETTINGS, printerHardwareDefaults: {} },
+    });
+
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root: Root = createRoot(container);
+
+    act(() => {
+      root.render(React.createElement(ModalsAndToasts));
+    });
+
+    const presetBtn = container.querySelector<HTMLButtonElement>('[data-settings-apply-compat-preset]');
+    expect(presetBtn).toBeTruthy();
+    await act(async () => {
+      presetBtn!.click();
+      await Promise.resolve();
+    });
+
+    const invertCheckbox = container.querySelector<HTMLInputElement>('[data-settings-invert-duplex-edge]');
+    expect(invertCheckbox).toBeTruthy();
+    await act(async () => {
+      invertCheckbox!.click();
+      await Promise.resolve();
+    });
+
+    const savedSharp = useAppStore.getState().settings.printerHardwareDefaults?.[sharp.name];
+    expect(savedSharp).toMatchObject({
+      autoPortraitDuplex: true,
+      preferDirectGdi: true,
+      invertDuplexEdge: true,
+    });
+
+    // Submitting A3 print job with stale profile.paperName="A4" must resolve paperName="A3" and include flags
+    let sentReq: Record<string, unknown> | null = null;
+    vi.spyOn(ipcBridge, 'submitPrintJob').mockImplementation(async (req) => {
+      sentReq = req as unknown as Record<string, unknown>;
+      return {
+        jobId: 3141,
+        printerName: req.printerName,
+        documentTitle: req.jobTitle,
+        userName: 'tester',
+        status: 'Spooling',
+        totalPages: 1,
+        pagesPrinted: 0,
+        sizeBytes: 1024,
+        priority: 1,
+        submittedAt: new Date().toISOString(),
+      };
+    });
+
+    await useAppStore.getState().submitPrintJob({
+      printerName: sharp.name,
+      jobTitle: 'SharpA3CompatTest',
+      copies: 1,
+      collate: true,
+      pageRangeMode: 'all-selected',
+      customRangeText: '',
+      oddEvenFilter: 'all',
+      reverseOrder: false,
+      duplexMode: 'long-edge',
+      scaleMode: 'fit',
+      dpi: 600,
+      colorMode: 'bw',
+      tray: 'Tray 1',
+      silent: true,
+      paperSize: 'A3',
+      paperWidthMm: 297,
+      paperHeightMm: 420,
+      orientation: 'portrait',
+    });
+
+    expect(sentReq).toMatchObject({
+      paperSize: 'A3',
+      paperName: 'A3',
+      preferDirectGdi: true,
+      invertDuplexEdge: true,
+      duplexMode: 'short-edge',
+    });
 
     act(() => root.unmount());
     container.remove();

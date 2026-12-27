@@ -836,10 +836,18 @@ function registerIpcHandlers(): void {
           : undefined;
 
       try {
+        const preferDirectGdi =
+          process.platform === 'win32' &&
+          tempImagePaths.length > 0 &&
+          Boolean(payload.request?.preferDirectGdi);
         const skipCrashedXps =
           process.platform === 'win32' &&
           tempImagePaths.length > 0 &&
           sidecar.hasPrinterXpsCrashed(targetPrinter);
+
+        if (preferDirectGdi) {
+          return await printToWindowsPrinterViaPowerShell(payload.request, tempImagePaths);
+        }
 
         if (!skipCrashedXps && !sidecar.isRunning && process.platform === 'win32') {
           sidecar.restartIfStopped();
@@ -849,7 +857,7 @@ function registerIpcHandlers(): void {
             return await sidecar.submitPrintJob(payload.request, tempPdfPath, tempImagePaths);
           } catch (sidecarError) {
             const sidecarMessage = sidecarError instanceof Error ? sidecarError.message : String(sidecarError);
-            if (/named pipe closed unexpectedly|timeout/i.test(sidecarMessage)) {
+            if (/named pipe closed unexpectedly|timeout|PrintTicket|XpsDocument|FixedDocument|0xC0000/i.test(sidecarMessage)) {
               sidecar.markPrinterXpsCrashed(targetPrinter);
             }
             if (!sidecar.isRunning) {
