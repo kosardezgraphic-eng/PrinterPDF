@@ -93,6 +93,18 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
   );
   const [manualPrinterName, setManualPrinterName] = useState('');
 
+  const prevSelectedRef = React.useRef(selectedPrinterName);
+  useEffect(() => {
+    if (prevSelectedRef.current === selectedPrinterName) return;
+    prevSelectedRef.current = selectedPrinterName;
+    if (
+      selectedPrinterName &&
+      entries.some((e) => e.name.toLowerCase() === selectedPrinterName.toLowerCase())
+    ) {
+      setEditingPrinterName(selectedPrinterName);
+    }
+  }, [selectedPrinterName, entries]);
+
   useEffect(() => {
     if (entries.length === 0) {
       if (editingPrinterName) setEditingPrinterName('');
@@ -219,8 +231,8 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
             </h3>
             <p className="text-[10px] text-slate-500 dark:text-slate-400">
               {isFa
-                ? 'برای هر پرینتر به‌صورت مجزا تنظیمات سخت‌افزاری و پیش‌فرض برنامه را مشخص کنید؛ با انتخاب هر پرینتر همین پیش‌فرض‌ها بارگذاری می‌شوند.'
-                : 'Configure independent hardware defaults per printer and designate the default application printer.'}
+                ? 'تنظیمات این بخش فقط مخصوص همین برنامه هستند و تنظیمات پیش‌فرض پرینتر در ویندوز را تغییر نمی‌دهند.'
+                : 'Settings here apply only inside PrintStudio and never change Windows default printer settings.'}
             </p>
           </div>
         </div>
@@ -459,6 +471,7 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
                   </span>
                   <select
                     data-settings-hw-duplex
+                    aria-label={isFa ? 'چاپ دورو سخت‌افزاری' : 'Hardware Duplex'}
                     value={effectiveProfile.duplexMode}
                     onChange={(e) =>
                       void savePrinterHardwareDefault(activeEntry.name, {
@@ -841,7 +854,7 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
                       onClick={() => void openPrinterPreferences(livePrinter.name)}
                       className="rounded-lg border border-emerald-400/50 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300 cursor-pointer"
                     >
-                      {isFa ? 'تنظیمات کامل درایور ویندوز' : 'Windows Driver UI'}
+                      {isFa ? 'باز کردن درایور ویندوز (اختیاری)' : 'Windows Driver UI (Optional)'}
                     </button>
                   )}
                 </div>

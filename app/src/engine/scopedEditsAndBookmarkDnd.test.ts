@@ -158,8 +158,8 @@ describe('Selected-thumbnail-first scoping, independent step-and-repeat cells, a
     vi.unstubAllGlobals();
   });
 
-  it('defaults effects scope to selected thumbnails so edits apply one-by-one unless Apply to All is chosen', async () => {
-    expect(DEFAULT_EFFECTS.scope).toBe('selected');
+  it('defaults effects scope to all images and allows switching to selected thumbnails for per-page edits', async () => {
+    expect(DEFAULT_EFFECTS.scope).toBe('all');
 
     const p1 = makePage('p1', 'd1', true);
     const p2 = makePage('p2', 'd1', false);
@@ -171,7 +171,7 @@ describe('Selected-thumbnail-first scoping, independent step-and-repeat cells, a
       activePageId: 'p1',
       activeRibbonTab: 'effects',
       ribbonCollapsed: false,
-      effects: { ...DEFAULT_EFFECTS },
+      effects: { ...DEFAULT_EFFECTS, scope: 'selected' },
       settings: { ...DEFAULT_SETTINGS, language: 'fa' },
       layout: {
         ...DEFAULT_LAYOUT,

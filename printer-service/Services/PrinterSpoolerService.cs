@@ -1236,8 +1236,8 @@ public sealed class PrinterSpoolerService
 
     public PrinterInfoDto? UpdateProfile(PrinterProfileDto profile)
     {
+        // Keep printer profiles app-scoped in memory; never mutate Windows global defaults.
         _profiles[profile.PrinterName] = profile;
-        TryApplyProfileToWindowsPrinter(profile);
         var matched = ListPrinters().FirstOrDefault(p =>
             string.Equals(p.Name, profile.PrinterName, StringComparison.OrdinalIgnoreCase));
         return matched is null

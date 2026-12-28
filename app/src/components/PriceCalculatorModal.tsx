@@ -191,6 +191,13 @@ export const PriceCalculatorModal: React.FC<{
     manualBwPages,
   ]);
 
+  const orderedSizes = useMemo(() => {
+    const keys = Object.keys(pricingConfig.sizeRates);
+    const known = COMMON_SIZE_ORDER.filter((k) => keys.includes(k));
+    const extras = keys.filter((k) => !COMMON_SIZE_ORDER.includes(k));
+    return [...known, ...extras];
+  }, [pricingConfig.sizeRates]);
+
   if (!showCounterModal || !quote) return null;
 
   const divisor = currency === 'TMN' ? 10 : 1;
@@ -209,13 +216,6 @@ export const PriceCalculatorModal: React.FC<{
     const safe = Number.isFinite(raw) ? Math.max(0, raw) : 0;
     return Math.round(safe * divisor);
   };
-
-  const orderedSizes = useMemo(() => {
-    const keys = Object.keys(pricingConfig.sizeRates);
-    const known = COMMON_SIZE_ORDER.filter((k) => keys.includes(k));
-    const extras = keys.filter((k) => !COMMON_SIZE_ORDER.includes(k));
-    return [...known, ...extras];
-  }, [pricingConfig.sizeRates]);
 
   const editingTier =
     sortedTiers.find((t) => t.id === editingTierId) ?? sortedTiers[0];

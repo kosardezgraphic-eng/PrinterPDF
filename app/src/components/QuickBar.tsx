@@ -19,7 +19,6 @@ import {
   SlidersHorizontal,
   Zap,
   Layers,
-  X,
   FileText,
   RectangleVertical,
   BookOpen,
@@ -32,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { PrinterRetryButton } from './PrinterStatus';
+import { FeatureSearchBox } from './FeatureSearchBox';
 import { t } from '../i18n/translations';
 import { getSheetDimensionsMm } from '../engine/layoutEngine';
 import {
@@ -40,7 +40,6 @@ import {
 } from '../engine/paperSizeRecommendation';
 import {
   STANDARD_PAPER_SIZES,
-  isPrinterAutoPortraitDuplexEnabled,
   type DuplexMode,
   type PageOrientation,
   type PaperSizeId,
@@ -75,7 +74,6 @@ export const QuickBar: React.FC = () => {
     updatePrinterProfile,
     applyRecommendedPdfPaper,
     updateLayout,
-    openPrinterPreferences,
     setQuickPrintCopies,
     setQuickPrintCollate,
     silentPrintNow,
@@ -84,13 +82,11 @@ export const QuickBar: React.FC = () => {
     savePspProject,
     openPspProjectFile,
     updateSettings,
-    togglePrinterAutoPortraitDuplex,
+    openPrinterPreferences,
     setModalState,
   } = useAppStore();
 
   const pspInputRef = useRef<HTMLInputElement>(null);
-  const hardwarePopoverRef = useRef<HTMLDivElement>(null);
-  const [showHardwarePopover, setShowHardwarePopover] = useState(false);
   const [copiesDraft, setCopiesDraft] = useState(() => String(quickPrintCopies ?? 1));
 
   const lang = settings.language;
@@ -112,20 +108,6 @@ export const QuickBar: React.FC = () => {
     window.addEventListener('printstudio:open-psp', onOpenPsp);
     return () => window.removeEventListener('printstudio:open-psp', onOpenPsp);
   }, []);
-
-  useEffect(() => {
-    if (!showHardwarePopover) return;
-    const onDown = (e: MouseEvent) => {
-      if (
-        hardwarePopoverRef.current &&
-        !hardwarePopoverRef.current.contains(e.target as Node)
-      ) {
-        setShowHardwarePopover(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [showHardwarePopover]);
 
   const statusColor = (status?: string) => {
     if (!status) return 'bg-slate-400 dark:bg-slate-500';
@@ -215,12 +197,6 @@ export const QuickBar: React.FC = () => {
   const trays = currentPrinter?.capabilities.supportedTrays?.length
     ? currentPrinter.capabilities.supportedTrays
     : ['Auto Select'];
-  const mediaTypes = currentPrinter?.capabilities.supportedMediaTypes?.length
-    ? currentPrinter.capabilities.supportedMediaTypes
-    : ['Plain Paper'];
-  const dpis = currentPrinter?.capabilities.supportedDpi?.length
-    ? currentPrinter.capabilities.supportedDpi
-    : [300, 600];
 
   const activeOrientation = currentPrinter?.activeProfile.orientation ?? layout.orientation;
   const activeDuplex = currentPrinter?.activeProfile.duplexMode ?? layout.duplexMode;
@@ -467,8 +443,10 @@ export const QuickBar: React.FC = () => {
           )}
         </div>
 
-        {/* Right Application Controls: Language, Theme, Shortcuts, Tour, Settings */}
+        {/* Right Application Controls: Feature Search, Language, Theme, Shortcuts, Tour, Settings */}
         <div className="flex items-center gap-1 shrink-0">
+          <FeatureSearchBox />
+          <div className="h-5 w-px bg-slate-200 dark:bg-slate-700 mx-0.5" aria-hidden="true" />
           <button
             type="button"
             onClick={() =>
@@ -600,9 +578,8 @@ export const QuickBar: React.FC = () => {
                 <span>{isFa ? 'Quick Print' : 'Quick Print'}</span>
               </button>
 
-              {/* Printer selector + Hardware gear popover */}
+              {/* Printer selector + direct Printer Settings button */}
               <div
-                ref={hardwarePopoverRef}
                 data-printer-selector-group
                 className="relative flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 dark:border-slate-700 dark:bg-slate-800/90 shrink-0"
               >
@@ -657,379 +634,26 @@ export const QuickBar: React.FC = () => {
                   <span>{isFa ? 'خودکار' : 'Auto'}</span>
                 </button>
 
-                {/* Hardware Settings Popover Toggle */}
+                {/* Open the selected printer's own native driver preferences window */}
                 <button
                   type="button"
-                  aria-expanded={showHardwarePopover}
-                  aria-label={isFa ? 'تنظیمات سخت‌افزاری پرینتر' : 'Printer Hardware Settings'}
+                  data-open-printer-settings
+                  disabled={!selectedPrinterName}
+                  aria-label={isFa ? 'تنظیمات درایور پرینتر انتخاب‌شده' : 'Selected printer driver preferences'}
                   title={
-                    isFa
-                      ? 'تنظیمات سخت‌افزاری و درایور پرینتر برای چاپ فوری'
-                      : 'Printer Hardware & Driver Settings for Quick Print'
+                    selectedPrinterName
+                      ? isFa
+                        ? `باز کردن تنظیمات خود پرینتر (${selectedPrinterName})`
+                        : `Open driver preferences for ${selectedPrinterName}`
+                      : isFa
+                        ? 'ابتدا یک پرینتر انتخاب کنید'
+                        : 'Select a printer first'
                   }
-                  onClick={() => setShowHardwarePopover((v) => !v)}
-                  className={`flex h-5 items-center justify-center rounded px-1 transition cursor-pointer ${
-                    showHardwarePopover
-                      ? 'bg-sky-500/20 text-sky-700 dark:text-sky-200'
-                      : 'text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-700'
-                  }`}
+                  onClick={() => selectedPrinterName && void openPrinterPreferences(selectedPrinterName)}
+                  className="flex h-5 items-center justify-center rounded px-1 text-slate-600 hover:bg-slate-200 hover:text-sky-700 disabled:opacity-40 disabled:cursor-not-allowed dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-sky-300 transition cursor-pointer"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 </button>
-
-                {/* Hardware & Driver Settings Popover */}
-                {showHardwarePopover && (
-                  <div
-                    dir={isFa ? 'rtl' : 'ltr'}
-                    className="absolute top-full left-0 mt-1.5 w-[360px] sm:w-[430px] rounded-xl border border-slate-200 bg-white p-4 text-xs text-slate-800 shadow-2xl z-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                  >
-                    <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <SlidersHorizontal className="h-4 w-4 text-sky-600 dark:text-sky-400 shrink-0" />
-                        <span className="font-bold truncate">
-                          {isFa
-                            ? 'تنظیمات سخت‌افزاری پرینتر (چاپ فوری)'
-                            : 'Printer Hardware Settings (Quick Print)'}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowHardwarePopover(false)}
-                        className="rounded p-1 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
-
-                    {!currentPrinter ? (
-                      <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200">
-                        {isFa
-                          ? 'ابتدا یک پرینتر ویندوز را انتخاب کنید.'
-                          : 'Select an installed Windows printer first.'}
-                      </div>
-                    ) : (
-                      <div className="space-y-3">
-                        <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] dark:border-slate-800 dark:bg-slate-950/70">
-                          <div className="font-bold text-sky-700 dark:text-sky-300 truncate">{currentPrinter.name}</div>
-                          <div className="text-slate-500 dark:text-slate-400 truncate">
-                            {currentPrinter.driverName} • {currentPrinter.portName}
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <div>
-                            <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                              {isFa ? 'اندازه کاغذ درایور:' : 'Paper Size:'}
-                            </label>
-                            <select
-                              dir="ltr"
-                              value={selectedPaperValue}
-                              onChange={(e) => handleQuickPaperChange(e.target.value)}
-                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                            >
-                              {paperOptions.map((opt) => (
-                                <option key={opt.name} value={opt.name}>
-                                  {opt.name} ({Math.round(opt.widthMm)}×{Math.round(opt.heightMm)} mm)
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div>
-                            <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                              {isFa ? 'سینی کاغذ (Tray):' : 'Paper Tray:'}
-                            </label>
-                            <select
-                              value={currentPrinter.activeProfile.tray}
-                              onChange={(e) => handleTrayChange(e.target.value)}
-                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                            >
-                              {trays.map((tName) => (
-                                <option key={tName} value={tName}>
-                                  {tName}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div>
-                            <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                              {isFa ? 'جنس کاغذ (Media Type):' : 'Media Type:'}
-                            </label>
-                            <select
-                              value={currentPrinter.activeProfile.mediaType}
-                              onChange={(e) =>
-                                void updatePrinterProfile(currentPrinter.name, {
-                                  mediaType: e.target.value,
-                                })
-                              }
-                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                            >
-                              {mediaTypes.map((m) => (
-                                <option key={m} value={m}>
-                                  {m}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-
-                          <div>
-                            <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                              {isFa ? 'جهت چاپ:' : 'Orientation:'}
-                            </label>
-                            <select
-                              value={currentPrinter.activeProfile.orientation}
-                              onChange={(e) =>
-                                void updatePrinterProfile(currentPrinter.name, {
-                                  orientation: e.target.value as PageOrientation,
-                                })
-                              }
-                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                            >
-                              <option value="portrait">{isFa ? 'عمودی (Portrait)' : 'Portrait'}</option>
-                              <option value="landscape">{isFa ? 'افقی (Landscape)' : 'Landscape'}</option>
-                            </select>
-                          </div>
-
-                          <div>
-                            <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                              {isFa ? 'چاپ دورو (Duplex):' : 'Duplex Mode:'}
-                            </label>
-                            <select
-                              aria-label={isFa ? 'چاپ دورو سخت‌افزاری' : 'Hardware Duplex Mode'}
-                              value={currentPrinter.activeProfile.duplexMode}
-                              onChange={(e) =>
-                                void updatePrinterProfile(currentPrinter.name, {
-                                  duplexMode: e.target.value as DuplexMode,
-                                })
-                              }
-                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                            >
-                              <option value="none">{isFa ? 'تک‌رو (Simplex)' : 'Simplex'}</option>
-                              <option value="long-edge">{isFa ? 'دورو لبه بلند' : 'Long-Edge'}</option>
-                              <option value="short-edge">{isFa ? 'دورو لبه کوتاه' : 'Short-Edge'}</option>
-                            </select>
-                          </div>
-
-                          <div>
-                            <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                              {isFa ? 'رزولوشن و رنگ:' : 'DPI & Color:'}
-                            </label>
-                            <div className="flex gap-1">
-                              <select
-                                value={currentPrinter.activeProfile.dpi}
-                                onChange={(e) =>
-                                  void updatePrinterProfile(currentPrinter.name, {
-                                    dpi: Number(e.target.value),
-                                  })
-                                }
-                                className="w-1/2 rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                              >
-                                {dpis.map((d) => (
-                                  <option key={d} value={d}>
-                                    {d} DPI
-                                  </option>
-                                ))}
-                              </select>
-                              <select
-                                disabled={!currentPrinter.capabilities.supportsColor}
-                                value={
-                                  currentPrinter.capabilities.supportsColor
-                                    ? currentPrinter.activeProfile.colorMode
-                                    : 'monochrome'
-                                }
-                                onChange={(e) =>
-                                  void updatePrinterProfile(currentPrinter.name, {
-                                    colorMode: e.target.value as 'color' | 'grayscale' | 'monochrome',
-                                  })
-                                }
-                                className="w-1/2 rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-slate-900 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                              >
-                                <option value="color">{isFa ? 'رنگی' : 'Color'}</option>
-                                <option value="monochrome">{isFa ? 'سیاه‌وسفید' : 'Mono'}</option>
-                              </select>
-                            </div>
-                          </div>
-
-                          <div>
-                            <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                              {isFa ? 'کیفیت چاپ:' : 'Quality:'}
-                            </label>
-                            <select
-                              value={currentPrinter.activeProfile.quality}
-                              onChange={(e) =>
-                                void updatePrinterProfile(currentPrinter.name, {
-                                  quality: e.target.value as 'draft' | 'normal' | 'high',
-                                })
-                              }
-                              className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                            >
-                              <option value="draft">{isFa ? 'سریع (Draft)' : 'Draft'}</option>
-                              <option value="normal">{isFa ? 'معمولی (Normal)' : 'Normal'}</option>
-                              <option value="high">{isFa ? 'عالی (High)' : 'High'}</option>
-                            </select>
-                          </div>
-
-                          {currentPrinter.capabilities.supportedStapleModes?.length ? (
-                            <div>
-                              <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                                {isFa ? 'منگنه (Staple):' : 'Stapling:'}
-                              </label>
-                              <select
-                                value={currentPrinter.activeProfile.staple ?? ''}
-                                onChange={(e) =>
-                                  void updatePrinterProfile(currentPrinter.name, {
-                                    staple: e.target.value || undefined,
-                                  })
-                                }
-                                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                              >
-                                <option value="">{isFa ? 'بدون منگنه' : 'None'}</option>
-                                {currentPrinter.capabilities.supportedStapleModes.map((m) => (
-                                  <option key={m} value={m}>
-                                    {m}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          ) : null}
-
-                          {currentPrinter.capabilities.supportedHolePunchModes?.length ? (
-                            <div>
-                              <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                                {isFa ? 'پانچ (Hole Punch):' : 'Hole Punch:'}
-                              </label>
-                              <select
-                                value={currentPrinter.activeProfile.holePunch ?? ''}
-                                onChange={(e) =>
-                                  void updatePrinterProfile(currentPrinter.name, {
-                                    holePunch: e.target.value || undefined,
-                                  })
-                                }
-                                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                              >
-                                <option value="">{isFa ? 'بدون پانچ' : 'None'}</option>
-                                {currentPrinter.capabilities.supportedHolePunchModes.map((m) => (
-                                  <option key={m} value={m}>
-                                    {m}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          ) : null}
-
-                          {currentPrinter.capabilities.supportedOutputBins?.length ? (
-                            <div>
-                              <label className="mb-1 block text-[11px] text-slate-600 dark:text-slate-400">
-                                {isFa ? 'سینی خروجی (Output Bin):' : 'Output Bin:'}
-                              </label>
-                              <select
-                                value={currentPrinter.activeProfile.outputBin ?? ''}
-                                onChange={(e) =>
-                                  void updatePrinterProfile(currentPrinter.name, {
-                                    outputBin: e.target.value || undefined,
-                                  })
-                                }
-                                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
-                              >
-                                <option value="">{isFa ? 'پیش‌فرض' : 'Default'}</option>
-                                {currentPrinter.capabilities.supportedOutputBins.map((m) => (
-                                  <option key={m} value={m}>
-                                    {m}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          ) : null}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-3 pt-1">
-                          <label className="flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={quickPrintCollate}
-                              onChange={(e) => setQuickPrintCollate(e.target.checked)}
-                              className="accent-sky-600"
-                            />
-                            <span>{isFa ? 'مرتب‌سازی (Collate)' : 'Collate'}</span>
-                          </label>
-                          {currentPrinter.capabilities.supportsBorderless && (
-                            <label className="flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={Boolean(currentPrinter.activeProfile.borderless)}
-                                onChange={(e) =>
-                                  void updatePrinterProfile(currentPrinter.name, {
-                                    borderless: e.target.checked,
-                                  })
-                                }
-                                className="accent-sky-600"
-                              />
-                              <span>{isFa ? 'چاپ بدون حاشیه (Borderless)' : 'Borderless'}</span>
-                            </label>
-                          )}
-                          <label className="flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              data-quickbar-auto-portrait-duplex
-                              checked={isPrinterAutoPortraitDuplexEnabled(
-                                settings,
-                                currentPrinter.name
-                              )}
-                              onChange={(e) =>
-                                togglePrinterAutoPortraitDuplex(
-                                  currentPrinter.name,
-                                  e.target.checked
-                                )
-                              }
-                              className="accent-indigo-600"
-                            />
-                            <span className="text-indigo-700 dark:text-indigo-300 font-semibold">
-                              {isFa
-                                ? 'دوروی عمودی خودکار (عمودی/افقی)'
-                                : 'Auto Portrait-Duplex'}
-                            </span>
-                          </label>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void openPrinterPreferences(currentPrinter.name)}
-                              className="rounded-lg border border-emerald-500/40 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-600/15 dark:text-emerald-300 dark:hover:bg-emerald-600/25 whitespace-nowrap cursor-pointer"
-                            >
-                              {isFa ? 'تنظیمات درایور ویندوز' : 'Windows Driver UI'}
-                            </button>
-                            <button
-                              type="button"
-                              data-quickbar-open-printer-settings
-                              onClick={() => {
-                                setShowHardwarePopover(false);
-                                setModalState('settings', true);
-                              }}
-                              className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 whitespace-nowrap cursor-pointer"
-                            >
-                              {isFa ? 'پیش‌فرض‌ها در تنظیمات' : 'Settings Defaults'}
-                            </button>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={isExportingPdf || pages.length === 0}
-                            onClick={() => {
-                              setShowHardwarePopover(false);
-                              void silentPrintNow();
-                            }}
-                            className="flex items-center gap-1.5 rounded-lg bg-sky-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-sky-500 disabled:opacity-40 whitespace-nowrap cursor-pointer"
-                          >
-                            <Zap className="h-3.5 w-3.5" />
-                            <span>{isFa ? 'ارسال مستقیم به پرینتر' : 'Print Directly Now'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
 
               {/* Quick Print Copies */}

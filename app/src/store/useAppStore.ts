@@ -497,7 +497,7 @@ function cloneDefaultLayout(): LayoutSettings {
 
 export const DEFAULT_EFFECTS: EffectsSettings = {
   enabled: true,
-  scope: 'selected',
+  scope: 'all',
   invert: false,
   invertPdfStrategy: 'vector-blend',
   grayscale: false,
@@ -769,6 +769,8 @@ interface AppState {
   counterModalInitialTab: 'calculator' | 'tariffs' | 'files';
   showPrintModal: boolean;
   showSettingsModal: boolean;
+  settingsFocusSection: 'general' | 'printers' | null;
+  settingsFocusToken: number;
   showManualDuplexModal: boolean;
   showSplitModal: boolean;
   showPageSetupModal: boolean;
@@ -988,6 +990,7 @@ interface AppState {
   openPdfPreviewModal: () => Promise<void>;
   closePdfPreviewModal: () => void;
   openCounterModal: (tab?: 'calculator' | 'tariffs' | 'files') => void;
+  openSettingsModal: (section?: 'general' | 'printers') => void;
   openSaveAsModal: (defaultFormat?: 'pdf' | 'prsp') => void;
   openExportImagesModal: () => Promise<void>;
   setImageExportOptions: (patch: Partial<ImageExportOptions>) => void;
@@ -1677,6 +1680,8 @@ export const useAppStore = create<AppState>((set, get) => {
     counterModalInitialTab: 'calculator',
     showPrintModal: false,
     showSettingsModal: false,
+    settingsFocusSection: null,
+    settingsFocusToken: 0,
     showManualDuplexModal: false,
     showSplitModal: false,
     showPageSetupModal: false,
@@ -4626,7 +4631,7 @@ export const useAppStore = create<AppState>((set, get) => {
           captureSnapshot(get())
         );
       }
-      if (get().settings.autoSelectPrinterByPaperAndColor) {
+      if (paperOrOrientChanged && get().settings.autoSelectPrinterByPaperAndColor) {
         get().autoSelectBestPrinter();
       }
     },
@@ -7623,13 +7628,38 @@ export const useAppStore = create<AppState>((set, get) => {
                   ...(nextBooklet !== s.layout.booklet ? { booklet: nextBooklet } : {}),
                 }
               : s.layout;
+        let nextSettings = s.settings;
+        if (hasDuplexPatch) {
+          const currentDefaults = s.settings.printerHardwareDefaults ?? {};
+          const existingKey = findSavedPrinterConfigKey(currentDefaults, printerName);
+          if (
+            existingKey &&
+            currentDefaults[existingKey]?.duplexMode !== undefined &&
+            currentDefaults[existingKey]?.duplexMode !== nextProfile.duplexMode
+          ) {
+            nextSettings = {
+              ...s.settings,
+              printerHardwareDefaults: {
+                ...currentDefaults,
+                [existingKey]: {
+                  ...currentDefaults[existingKey],
+                  duplexMode: nextProfile.duplexMode,
+                },
+              },
+            };
+          }
+        }
         return {
           printers: updatedPrinters,
           ...(nextLayout !== s.layout ? { layout: nextLayout } : {}),
+          ...(nextSettings !== s.settings ? { settings: nextSettings } : {}),
         };
       });
 
       if (hasDuplexPatch) {
+        if (get().settings !== state.settings) {
+          void ipcBridge.saveSettings(get().settings);
+        }
         persistDuplexAcrossPrinters(get().printers, nextProfile.duplexMode, printerName);
       }
 
@@ -7818,7 +7848,6 @@ export const useAppStore = create<AppState>((set, get) => {
       const matched = nextPrinters.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
       if (matched) {
         get().selectPrinter(matched.name);
-        await ipcBridge.setDefaultPrinter(matched.name).catch(() => undefined);
       }
     },
 
@@ -7838,7 +7867,6 @@ export const useAppStore = create<AppState>((set, get) => {
       };
       set({ settings: nextSettings });
       void ipcBridge.saveSettings(nextSettings);
-      await ipcBridge.setDefaultPrinter(printerName).catch(() => undefined);
       const rawPrinters = await ipcBridge.listPrinters().catch(() => state.printers);
       const printers = applySavedHardwareDefaultsToPrinters(
         rawPrinters.map(sanitizePrinterInfo),
@@ -10517,7 +10545,12 @@ export const useAppStore = create<AppState>((set, get) => {
     setModalState: (modal, open) => {
       if (modal === 'counter') set({ showCounterModal: open, ...(open ? { counterModalInitialTab: 'calculator' } : {}) });
       if (modal === 'print') set({ showPrintModal: open });
-      if (modal === 'settings') set({ showSettingsModal: open });
+      if (modal === 'settings') {
+        set({
+          showSettingsModal: open,
+          ...(open ? {} : { settingsFocusSection: null }),
+        });
+      }
       if (modal === 'manualDuplex') set({ showManualDuplexModal: open });
       if (modal === 'split') set({ showSplitModal: open });
       if (modal === 'pageSetup') set({ showPageSetupModal: open });
@@ -10535,6 +10568,13 @@ export const useAppStore = create<AppState>((set, get) => {
     },
     openCounterModal: (tab = 'calculator') => {
       set({ counterModalInitialTab: tab, showCounterModal: true });
+    },
+    openSettingsModal: (section = 'general') => {
+      set((s) => ({
+        showSettingsModal: true,
+        settingsFocusSection: section,
+        settingsFocusToken: s.settingsFocusToken + 1,
+      }));
     },
     openSaveAsModal: (defaultFormat = 'pdf') => {
       set({ saveAsDefaultFormat: defaultFormat, showSaveAsModal: true });

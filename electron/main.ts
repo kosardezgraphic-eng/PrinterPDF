@@ -16,7 +16,6 @@ import { SessionStore } from './sessionStore';
 import { listInstalledSystemFonts, readInstalledSystemFontBytes } from './systemFonts';
 import { VirtualPrinterManager } from './virtualPrinter';
 import {
-  applyProfileToWindowsPrinterViaPowerShell,
   controlWindowsSpoolerJobViaPowerShell,
   diagnoseWindowsPrinterViaPowerShell,
   enrichVirtualPrinterInfo,
@@ -93,61 +92,12 @@ function stopLithoHotFolderWatcher(): void {
   }
 }
 
-interface QueuedProfileSync {
-  latestProfile: PrinterProfileSettings;
-  running: Promise<void> | null;
-  dirty: boolean;
-}
-const fallbackProfileSyncQueue = new Map<string, QueuedProfileSync>();
-
 function isPrintStudioVirtualPrinter(printerName: string): boolean {
   const configuredName = virtualPrinterManager?.getConfig().printerName || VIRTUAL_PRINTER_DEFAULT_NAME;
   return (
     printerName.trim().toLowerCase() === configuredName.toLowerCase() ||
     printerName.trim().toLowerCase() === VIRTUAL_PRINTER_DEFAULT_NAME.toLowerCase()
   );
-}
-
-function queueFallbackProfileSync(printerName: string, profile: PrinterProfileSettings): Promise<void> {
-  if (
-    process.platform !== 'win32' ||
-    sidecar.isRunning ||
-    (isVirtualPrinterName(printerName) && !isPrintStudioVirtualPrinter(printerName))
-  ) {
-    return Promise.resolve();
-  }
-  const key = printerName.toLowerCase();
-  let entry = fallbackProfileSyncQueue.get(key);
-  if (!entry) {
-    entry = { latestProfile: profile, running: null, dirty: true };
-    fallbackProfileSyncQueue.set(key, entry);
-  } else {
-    entry.latestProfile = profile;
-    entry.dirty = true;
-  }
-
-  if (!entry.running) {
-    entry.running = (async () => {
-      try {
-        while (entry.dirty) {
-          entry.dirty = false;
-          const toApply = entry.latestProfile;
-          await applyProfileToWindowsPrinterViaPowerShell(printerName, toApply).catch(() => false);
-        }
-      } finally {
-        entry.running = null;
-      }
-    })();
-  }
-  return entry.running;
-}
-
-async function flushFallbackProfileSync(printerName: string): Promise<void> {
-  const key = printerName.toLowerCase();
-  const entry = fallbackProfileSyncQueue.get(key);
-  while (entry?.running) {
-    await entry.running.catch(() => undefined);
-  }
 }
 
 /** Files that arrived before the renderer subscribed, drained when the app mounts. */
@@ -626,19 +576,7 @@ function registerIpcHandlers(): void {
           dpi: mergedProfile.dpi,
         });
       }
-      try {
-        if (sidecar.isRunning) {
-          const updated = await sidecar.updateProfile(payload.printerName, mergedProfile);
-          const enriched = enrichVirtualPrinterInfo(updated, virtualPrinterManager?.getConfig());
-          lastKnownPrinters = lastKnownPrinters.map((p) =>
-            p.name.toLowerCase() === payload.printerName.toLowerCase() ? enriched : p
-          );
-          return enriched;
-        }
-      } catch {
-        // Fall back to syncing Windows DEVMODE/UserPrintTicket via PowerShell
-      }
-      void queueFallbackProfileSync(payload.printerName, mergedProfile);
+      // App-only profile override: do NOT write PRINTER_INFO_9 or UserPrintTicket to Windows global defaults.
       const cachedMatch = lastKnownPrinters.find(
         (p) => p.name.toLowerCase() === payload.printerName.toLowerCase()
       );
@@ -682,7 +620,6 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.PRINTER_OPEN_PREFERENCES, async (_e, printerName: string) => {
     if (process.platform !== 'win32') throw new Error('Windows printer preferences are only available on Windows');
     if (typeof printerName !== 'string' || !printerName.trim()) throw new Error('A printer must be selected');
-    await flushFallbackProfileSync(printerName);
     await new Promise<void>((resolve, reject) => {
       execFile('rundll32.exe', ['printui.dll,PrintUIEntry', '/e', '/n', printerName], { windowsHide: false }, (error) => {
         if (error) reject(new Error(`Could not open Windows printer preferences: ${error.message}`));

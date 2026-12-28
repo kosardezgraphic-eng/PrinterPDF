@@ -69,6 +69,8 @@ export const ModalsAndToasts: React.FC = () => {
     counterModalInitialTab,
     showPrintModal,
     showSettingsModal,
+    settingsFocusSection,
+    settingsFocusToken,
     showManualDuplexModal,
     showSplitModal,
     showOnboardingTour,
@@ -199,10 +201,23 @@ export const ModalsAndToasts: React.FC = () => {
     setSaveAsOnlyHighlighted(false);
   }, [showSaveAsModal, saveAsDefaultFormat, documents, layout.rows, layout.cols]);
 
+  const printerSettingsSectionRef = React.useRef<HTMLDivElement>(null);
+
   React.useEffect(() => {
     if (!showSettingsModal) return;
     void refreshAutoBackupStatus();
   }, [showSettingsModal, refreshAutoBackupStatus]);
+
+  React.useEffect(() => {
+    if (!showSettingsModal || settingsFocusSection !== 'printers') return;
+    const timer = window.setTimeout(() => {
+      printerSettingsSectionRef.current?.scrollIntoView?.({
+        behavior: 'smooth',
+        block: 'start',
+      });
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [showSettingsModal, settingsFocusSection, settingsFocusToken]);
 
   React.useEffect(() => {
     if (!pendingDuplexPrint) return;
@@ -1681,7 +1696,17 @@ export const ModalsAndToasts: React.FC = () => {
               </div>
             </div>
 
-            <SettingsPrinterHardwareSection />
+            <div
+              ref={printerSettingsSectionRef}
+              data-settings-printer-anchor
+              className={
+                settingsFocusSection === 'printers'
+                  ? 'scroll-mt-2 rounded-xl ring-2 ring-sky-500/70 ring-offset-2 dark:ring-sky-400/70 dark:ring-offset-slate-900 transition-shadow'
+                  : 'scroll-mt-2'
+              }
+            >
+              <SettingsPrinterHardwareSection />
+            </div>
 
             <SettingsPresetPanel />
 

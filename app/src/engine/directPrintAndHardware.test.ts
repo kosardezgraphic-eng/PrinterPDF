@@ -516,12 +516,27 @@ describe('direct print & printer hardware integration', () => {
       );
     });
 
-    // Open QuickBar Hardware popover
-    const hwToggle = container.querySelector<HTMLButtonElement>('button[aria-label="تنظیمات سخت‌افزاری پرینتر"]');
+    // Click QuickBar printer preferences button -> opens the selected printer's own driver preferences window
+    const openPrefsSpy = vi
+      .spyOn(ipcBridge, 'openPrinterPreferences')
+      .mockResolvedValueOnce([printerA, printerB]);
+    const hwToggle = container.querySelector<HTMLButtonElement>('button[data-open-printer-settings]');
     expect(hwToggle).toBeTruthy();
-    act(() => {
+    await act(async () => {
       hwToggle!.click();
+      await Promise.resolve();
     });
+    expect(openPrefsSpy).toHaveBeenCalledTimes(1);
+    expect(openPrefsSpy).toHaveBeenCalledWith(printerA.name);
+    openPrefsSpy.mockRestore();
+
+    // Open app-only Printer Settings inside Settings modal to verify duplex sync across all surfaces
+    act(() => {
+      useAppStore.getState().openSettingsModal('printers');
+    });
+    expect(useAppStore.getState().showSettingsModal).toBe(true);
+    expect(useAppStore.getState().settingsFocusSection).toBe('printers');
+    expect(container.querySelector('[data-settings-printer-anchor]')).toBeTruthy();
 
     const sheetDuplexSelect = container.querySelector<HTMLSelectElement>('select[aria-label="حالت چاپ دورو شیت"]');
     const hwDuplexSelect = container.querySelector<HTMLSelectElement>('select[aria-label="چاپ دورو سخت‌افزاری"]');
@@ -563,7 +578,7 @@ describe('direct print & printer hardware integration', () => {
     state = useAppStore.getState();
     expect(state.layout.duplexMode).toBe('long-edge');
     expect(state.layout.booklet?.duplexMode).toBe('long-edge');
-    expect(state.printers.every((p) => p.activeProfile.duplexMode === 'long-edge')).toBe(true);
+    expect(state.printers.find((p) => p.name === printerB.name)?.activeProfile.duplexMode).toBe('long-edge');
     expect(sheetDuplexSelect!.value).toBe('long-edge');
     expect(modalDuplexSelect!.value).toBe('long-edge');
 
@@ -1604,5 +1619,59 @@ describe('direct print & printer hardware integration', () => {
     act(() => root.unmount());
     container.remove();
   });
+
+  it('keeps default printer changes strictly app-only and supports bilingual FeatureSearchBox with icons', async () => {
+    const winDefaultSpy = vi.spyOn(ipcBridge, 'setDefaultPrinter').mockResolvedValue(true);
+    const printerA = makePrinter({ name: 'Sharp MX-3140N', isDefault: true });
+    const printerB = makePrinter({ name: 'HP LaserJet Pro', isDefault: false });
+    useAppStore.setState({
+      printers: [printerA, printerB],
+      selectedPrinterName: printerA.name,
+      settings: { ...DEFAULT_SETTINGS, language: 'fa' },
+      showSettingsModal: false,
+      settingsFocusSection: null,
+    });
+
+    await useAppStore.getState().setAppDefaultPrinter(printerB.name);
+    await useAppStore.getState().setDefaultPrinter(printerB.name);
+    expect(useAppStore.getState().settings.defaultPrinterName).toBe(printerB.name);
+    expect(winDefaultSpy).not.toHaveBeenCalled();
+
+    const { QuickBar } = await import('../components/QuickBar');
+    (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    await act(async () => {
+      root.render(React.createElement(QuickBar));
+    });
+
+    // Feature search input finds Printer Settings in Persian with an icon and opens it on click
+    const input = host.querySelector<HTMLInputElement>('[data-feature-search-input]');
+    expect(input).toBeTruthy();
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+      setter.call(input, 'تنظیمات پرینتر');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+      input!.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    const printerResult = host.querySelector<HTMLButtonElement>('[data-feature-search-result="printer-settings"]');
+    expect(printerResult).toBeTruthy();
+    expect(printerResult!.querySelector('svg')).toBeTruthy();
+
+    await act(async () => {
+      printerResult!.click();
+    });
+
+    expect(useAppStore.getState().showSettingsModal).toBe(true);
+    expect(useAppStore.getState().settingsFocusSection).toBe('printers');
+
+    act(() => root.unmount());
+    host.remove();
+  });
 });
+
 
