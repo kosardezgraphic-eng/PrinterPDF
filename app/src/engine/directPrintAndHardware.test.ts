@@ -1672,6 +1672,88 @@ describe('direct print & printer hardware integration', () => {
     act(() => root.unmount());
     host.remove();
   });
+
+  it('applies fresh Windows Driver UI settings immediately without stale saved defaults overwriting them', async () => {
+    const stalePrinter = makePrinter({
+      name: 'SHARP MX-3140N PCL6',
+      activeProfile: {
+        ...makePrinter().activeProfile,
+        printerName: 'SHARP MX-3140N PCL6',
+        paperSize: 'Letter',
+        paperName: 'Letter',
+        paperWidthMm: 215.9,
+        paperHeightMm: 279.4,
+        orientation: 'landscape',
+        duplexMode: 'none',
+      },
+    });
+    const freshA4Printer = makePrinter({
+      name: 'SHARP MX-3140N PCL6',
+      activeProfile: {
+        ...makePrinter().activeProfile,
+        printerName: 'SHARP MX-3140N PCL6',
+        paperSize: 'A4',
+        paperName: 'A4',
+        paperWidthMm: 210,
+        paperHeightMm: 297,
+        orientation: 'portrait',
+        duplexMode: 'long-edge',
+      },
+    });
+
+    useAppStore.setState({
+      printers: [stalePrinter],
+      selectedPrinterName: stalePrinter.name,
+      layout: {
+        ...DEFAULT_LAYOUT,
+        paperSize: 'Letter',
+        customWidthMm: 215.9,
+        customHeightMm: 279.4,
+        orientation: 'landscape',
+        duplexMode: 'none',
+      },
+      settings: {
+        ...DEFAULT_SETTINGS,
+        printerHardwareDefaults: {
+          [stalePrinter.name]: {
+            paperSize: 'Letter',
+            paperName: 'Letter',
+            paperWidthMm: 215.9,
+            paperHeightMm: 279.4,
+            orientation: 'landscape',
+            duplexMode: 'none',
+            preferDirectGdi: true,
+            invertDuplexEdge: true,
+          },
+        },
+      },
+    });
+
+    const spy = vi.spyOn(ipcBridge, 'openPrinterPreferences').mockResolvedValueOnce([freshA4Printer]);
+    const saveSpy = vi.spyOn(ipcBridge, 'saveSettings').mockResolvedValueOnce(true);
+
+    await useAppStore.getState().openPrinterPreferences(stalePrinter.name);
+
+    const state = useAppStore.getState();
+    expect(state.layout.paperSize).toBe('A4');
+    expect(state.layout.orientation).toBe('portrait');
+    expect(state.layout.duplexMode).toBe('long-edge');
+    expect(state.printers[0].activeProfile.paperSize).toBe('A4');
+    expect(state.printers[0].activeProfile.orientation).toBe('portrait');
+    expect(state.settings.printerHardwareDefaults?.[stalePrinter.name]).toEqual({
+      preferDirectGdi: true,
+      invertDuplexEdge: true,
+    });
+    expect(saveSpy).toHaveBeenCalled();
+
+    // Selecting the printer again continues keeping the fresh A4 driver settings
+    state.selectPrinter(stalePrinter.name);
+    expect(useAppStore.getState().layout.paperSize).toBe('A4');
+    expect(useAppStore.getState().layout.orientation).toBe('portrait');
+
+    spy.mockRestore();
+    saveSpy.mockRestore();
+  });
 });
 
 

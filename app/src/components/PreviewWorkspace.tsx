@@ -964,7 +964,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 width: widthPx,
                 height: heightPx,
               }}
-              className="relative overflow-hidden rounded-sm bg-white shadow-[0_12px_36px_rgba(15,23,42,0.18)] ring-1 ring-slate-300/90 transition-shadow duration-150 dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)] dark:ring-slate-700"
+              className={`relative ${canvasTool === 'perspective-crop' ? 'overflow-visible' : 'overflow-hidden'} rounded-sm bg-white shadow-[0_12px_36px_rgba(15,23,42,0.18)] ring-1 ring-slate-300/90 transition-shadow duration-150 dark:shadow-[0_20px_50px_rgba(0,0,0,0.65)] dark:ring-slate-700`}
             >
               <SmartGuideProvider
                 sheet={sheetSide}
@@ -2804,7 +2804,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
       <div
         ref={viewportRef}
         data-preview-viewport
-        className={`relative z-10 min-h-0 min-w-0 flex-1 overflow-auto p-6 ${spaceDown ? (panning ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
+        className={`relative z-10 min-h-0 min-w-0 flex-1 overflow-auto ${canvasTool === 'perspective-crop' ? 'p-24 sm:p-32' : 'p-6'} ${spaceDown ? (panning ? 'cursor-grabbing' : 'cursor-grab') : ''}`}
         onPointerDown={(e) => {
           suppressNavigationScroll.current = false;
           if (!spaceDown || e.button !== 0) return;

@@ -756,5 +756,43 @@ describe('Deferred full-image Crop mode and Perspective Crop UI', () => {
     act(() => useAppStore.getState().undo());
     expect(useAppStore.getState().pages[0].overrides?.deskewInfo).toBeUndefined();
   });
+
+  it('allows dragging and selecting perspective corners outside the image bounds via the extended pasteboard', () => {
+    const perspBtn = container.querySelector<HTMLButtonElement>('[data-ribbon-tool="perspective-crop"]')!;
+    act(() => perspBtn.click());
+
+    const sheet = container.querySelector<HTMLElement>('[data-sheet-canvas-index="0"]')!;
+    const viewport = container.querySelector<HTMLElement>('[data-preview-viewport]')!;
+    const outsideZone = container.querySelector<HTMLElement>('[data-perspective-outside-zone]')!;
+    expect(sheet.className).toContain('overflow-visible');
+    expect(viewport.className).toContain('p-24');
+    expect(outsideZone).not.toBeNull();
+
+    // Drag TL corner outward beyond image bounds (negative x and y)
+    const tlHandle = container.querySelector<HTMLElement>('[data-perspective-corner="tl"]')!;
+    pointer(tlHandle, 'pointerdown', 0, 0);
+    pointer(tlHandle, 'pointermove', -35, -25);
+    pointer(tlHandle, 'pointerup', -35, -25);
+
+    const draftAfterDrag = useAppStore.getState().perspectiveDrafts['p1'];
+    expect(draftAfterDrag.quad.tl.x).toBeLessThan(0);
+    expect(draftAfterDrag.quad.tl.y).toBeLessThan(0);
+    expect(tlHandle.getAttribute('data-outside-image')).toBe('true');
+
+    // Click inside the extended pasteboard outside bottom-right to move the nearest corner (BR) there
+    const pageContent = container.querySelector<HTMLElement>('[data-page-content]')!;
+    const rect = pageContent.getBoundingClientRect();
+    const right = rect.width > 1 ? rect.right : parseFloat(pageContent.style.left) + parseFloat(pageContent.style.width);
+    const bottom = rect.height > 1 ? rect.bottom : parseFloat(pageContent.style.top) + parseFloat(pageContent.style.height);
+    const clickX = right + 20;
+    const clickY = bottom + 18;
+    pointer(outsideZone, 'pointerdown', clickX, clickY);
+    pointer(outsideZone, 'pointerup', clickX, clickY);
+
+    const draftAfterClick = useAppStore.getState().perspectiveDrafts['p1'];
+    expect(draftAfterClick.quad.br.x).toBeGreaterThan(1);
+    expect(draftAfterClick.quad.br.y).toBeGreaterThan(1);
+    expect(container.querySelector('[data-perspective-corner="br"]')?.getAttribute('data-outside-image')).toBe('true');
+  });
 });
 

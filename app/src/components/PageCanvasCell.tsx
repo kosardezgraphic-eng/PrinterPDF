@@ -21,12 +21,13 @@ import {
   type Rect,
 } from '../engine/pageGeometry';
 import {
-  clampPoint01,
+  clampPerspectivePoint,
   clonePerspectiveQuad,
   DEFAULT_PERSPECTIVE_QUAD,
   evaluateHomography,
   isConvexQuad,
   orderCornersClockwise,
+  PERSPECTIVE_OUTSIDE_MARGIN,
   solveUnitSquareToQuadHomography,
   sourcePointToDisplay,
   type PerspectiveCornerKey,
@@ -74,6 +75,7 @@ type Gesture = {
   centerX: number;
   centerY: number;
   marqueeStart?: { x: number; y: number };
+  movedOnDown?: boolean;
 };
 
 interface Props {
@@ -162,21 +164,23 @@ function updateQuadFromDrag(
   const next = clonePerspectiveQuad(startQuad);
 
   if (handle === 'move') {
+    const minBound = -PERSPECTIVE_OUTSIDE_MARGIN;
+    const maxBound = 1 + PERSPECTIVE_OUTSIDE_MARGIN;
     const pts = [next.tl, next.tr, next.br, next.bl];
     const minX = Math.min(...pts.map((p) => p.x));
     const maxX = Math.max(...pts.map((p) => p.x));
     const minY = Math.min(...pts.map((p) => p.y));
     const maxY = Math.max(...pts.map((p) => p.y));
-    const sx = Math.max(-minX, Math.min(1 - maxX, fx));
-    const sy = Math.max(-minY, Math.min(1 - maxY, fy));
-    next.tl = clampPoint01({ x: next.tl.x + sx, y: next.tl.y + sy });
-    next.tr = clampPoint01({ x: next.tr.x + sx, y: next.tr.y + sy });
-    next.br = clampPoint01({ x: next.br.x + sx, y: next.br.y + sy });
-    next.bl = clampPoint01({ x: next.bl.x + sx, y: next.bl.y + sy });
+    const sx = Math.max(minBound - minX, Math.min(maxBound - maxX, fx));
+    const sy = Math.max(minBound - minY, Math.min(maxBound - maxY, fy));
+    next.tl = clampPerspectivePoint({ x: next.tl.x + sx, y: next.tl.y + sy });
+    next.tr = clampPerspectivePoint({ x: next.tr.x + sx, y: next.tr.y + sy });
+    next.br = clampPerspectivePoint({ x: next.br.x + sx, y: next.br.y + sy });
+    next.bl = clampPerspectivePoint({ x: next.bl.x + sx, y: next.bl.y + sy });
     return next;
   }
 
-  next[handle] = clampPoint01({ x: next[handle].x + fx, y: next[handle].y + fy });
+  next[handle] = clampPerspectivePoint({ x: next[handle].x + fx, y: next[handle].y + fy });
   return next;
 }
 
@@ -535,6 +539,56 @@ export function PageCanvasCell({
     setActive(true);
   };
 
+  const beginOutsideCorner = (event: React.PointerEvent<HTMLElement>) => {
+    if (!canEdit || spaceDown || interaction.current || (event.pointerType === 'mouse' && event.button !== 0)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onCurrentPage(page.id, true, occurrenceKey);
+    const bounds = contentRef.current?.getBoundingClientRect();
+    const hasRealBounds = Boolean(bounds && bounds.width > 1 && bounds.height > 1);
+    const centerX = hasRealBounds ? bounds!.left + bounds!.width / 2 : effectiveBase.x + effectiveBase.width / 2;
+    const centerY = hasRealBounds ? bounds!.top + bounds!.height / 2 : effectiveBase.y + effectiveBase.height / 2;
+    const transform: PageTransform = perspFullRect ? IDENTITY_TRANSFORM : (cell.transform ?? IDENTITY_TRANSFORM);
+    const gAngle = normalizeAngle(transform.rotationDeg ?? 0);
+    const local = rotateVector(effPointerX(event.clientX, centerX) - centerX, event.clientY - centerY, -gAngle);
+    const boxW = hasRealBounds && Math.abs(gAngle) < 0.01 ? bounds!.width : effectiveBase.width;
+    const boxH = hasRealBounds && Math.abs(gAngle) < 0.01 ? bounds!.height : effectiveBase.height;
+    const target = clampPerspectivePoint({
+      x: local.x / Math.max(1, boxW) + 0.5,
+      y: local.y / Math.max(1, boxH) + 0.5,
+    });
+    const keys: PerspectiveCornerKey[] = ['tl', 'tr', 'br', 'bl'];
+    let nearest: PerspectiveCornerKey = 'tl';
+    let bestDist = Infinity;
+    for (const k of keys) {
+      const dist = Math.hypot(storedQuad[k].x - target.x, storedQuad[k].y - target.y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        nearest = k;
+      }
+    }
+    const nextQuad = clonePerspectiveQuad(storedQuad);
+    nextQuad[nearest] = target;
+    interaction.current = {
+      x: event.clientX,
+      y: event.clientY,
+      pointerId: event.pointerId,
+      handle: nearest,
+      rect: effectiveBase,
+      transform,
+      crop: { ...storedCrop },
+      cropAngle: baseCropAngle,
+      quad: nextQuad,
+      centerX,
+      centerY,
+      movedOnDown: true,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDelta({ x: 0, y: 0, shift: false });
+    setSnappedDisplay(null);
+    setActive(true);
+  };
+
   const move = (event: React.PointerEvent<HTMLElement>) => {
     const press = longPress.current;
     if (press && press.pointerId === event.pointerId) {
@@ -571,7 +625,7 @@ export function PageCanvasCell({
     setSnappedDisplay(null);
     smartGuides?.clearGuides();
     const minTravel = start.handle === 'marquee' ? (event.pointerType === 'touch' ? 8 : 2) : (event.pointerType === 'touch' ? 8 : 0.5);
-    if (canceled || Math.hypot(dx, dy) < minTravel) return;
+    if (canceled || (!start.movedOnDown && Math.hypot(dx, dy) < minTravel)) return;
 
     if (tool === 'move' && start.handle === 'rotate') {
       const rotationDeg = rotationFromPointer(
@@ -1259,8 +1313,20 @@ export function PageCanvasCell({
         </div>
       )}
 
-      {/* Perspective Crop Mode: 4-corner polygon + exact projective grid + corner handles */}
-      {canEdit && isPerspectiveMode && (
+      {/* Perspective Crop Mode: extended outside pasteboard + 4-corner polygon + exact projective grid + corner handles */}
+      {canEdit && isPerspectiveMode && (() => {
+        const quadPts = [liveQuad.tl, liveQuad.tr, liveQuad.br, liveQuad.bl];
+        const basePad = 0.22;
+        const padMinX = Math.max(-PERSPECTIVE_OUTSIDE_MARGIN - 0.08, Math.min(-basePad, ...quadPts.map((p) => p.x - 0.08)));
+        const padMaxX = Math.min(1 + PERSPECTIVE_OUTSIDE_MARGIN + 0.08, Math.max(1 + basePad, ...quadPts.map((p) => p.x + 0.08)));
+        const padMinY = Math.max(-PERSPECTIVE_OUTSIDE_MARGIN - 0.08, Math.min(-basePad, ...quadPts.map((p) => p.y - 0.08)));
+        const padMaxY = Math.min(1 + PERSPECTIVE_OUTSIDE_MARGIN + 0.08, Math.max(1 + basePad, ...quadPts.map((p) => p.y + 0.08)));
+        const hasOutsideCorner = quadPts.some((p) => p.x < -0.001 || p.x > 1.001 || p.y < -0.001 || p.y > 1.001);
+        const maskX0 = padMinX * 1000;
+        const maskY0 = padMinY * 1000;
+        const maskX1 = padMaxX * 1000;
+        const maskY1 = padMaxY * 1000;
+        return (
         <div
           data-perspective-overlay
           data-showing-original-source={perspSrc ? 'true' : undefined}
@@ -1272,19 +1338,48 @@ export function PageCanvasCell({
             height: effectiveDisplay.height,
             transform: `rotate(${effectiveDisplayAngle}deg)`,
           }}
-          className="pointer-events-none absolute z-20"
+          className="pointer-events-none absolute z-20 overflow-visible"
         >
+          {/* Extended pasteboard hit area so users can click/place/grab corners outside the image */}
+          <div
+            data-perspective-outside-zone
+            onPointerDown={beginOutsideCorner}
+            onClick={(e) => e.stopPropagation()}
+            {...pointerEvents}
+            style={{
+              left: `${padMinX * 100}%`,
+              top: `${padMinY * 100}%`,
+              width: `${(padMaxX - padMinX) * 100}%`,
+              height: `${(padMaxY - padMinY) * 100}%`,
+              touchAction: 'none',
+            }}
+            className="pointer-events-auto absolute rounded-md border border-dashed border-sky-400/50 bg-slate-900/12 cursor-crosshair"
+          />
           <svg
             viewBox="0 0 1000 1000"
             preserveAspectRatio="none"
             className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
           >
-            {/* Dark mask outside the quad */}
+            {/* Dark mask outside the quad across the entire extended pasteboard */}
             <path
               fillRule="evenodd"
-              fill="rgba(15, 23, 42, 0.58)"
-              d={`M0 0 H1000 V1000 H0 Z M${liveQuad.tl.x * 1000} ${liveQuad.tl.y * 1000} L${liveQuad.tr.x * 1000} ${liveQuad.tr.y * 1000} L${liveQuad.br.x * 1000} ${liveQuad.br.y * 1000} L${liveQuad.bl.x * 1000} ${liveQuad.bl.y * 1000} Z`}
+              fill="rgba(15, 23, 42, 0.52)"
+              d={`M${maskX0} ${maskY0} H${maskX1} V${maskY1} H${maskX0} Z M${liveQuad.tl.x * 1000} ${liveQuad.tl.y * 1000} L${liveQuad.tr.x * 1000} ${liveQuad.tr.y * 1000} L${liveQuad.br.x * 1000} ${liveQuad.br.y * 1000} L${liveQuad.bl.x * 1000} ${liveQuad.bl.y * 1000} Z`}
             />
+            {/* Real image bounds reference frame when any corner sits outside */}
+            {hasOutsideCorner && (
+              <rect
+                x={0}
+                y={0}
+                width={1000}
+                height={1000}
+                fill="none"
+                stroke="rgba(255, 255, 255, 0.55)"
+                strokeWidth={1.5}
+                strokeDasharray="6 4"
+                vectorEffect="non-scaling-stroke"
+              />
+            )}
             {/* Exact projective perspective interior grid */}
             {quadValid &&
               perspGridLines.map((ln, idx) => (
@@ -1323,6 +1418,7 @@ export function PageCanvasCell({
 
           {PERSPECTIVE_CORNERS.map((corner) => {
             const pt = liveQuad[corner.key];
+            const isOutside = pt.x < -0.001 || pt.x > 1.001 || pt.y < -0.001 || pt.y > 1.001;
             const isInspected =
               (active && gesture?.handle === corner.key) || hoveredCorner === corner.key;
             return (
@@ -1330,6 +1426,7 @@ export function PageCanvasCell({
                 key={corner.key}
                 type="button"
                 data-perspective-corner={corner.key}
+                data-outside-image={isOutside ? 'true' : undefined}
                 aria-label={`perspective ${corner.key}`}
                 onPointerDown={(e) => begin(e, corner.key)}
                 onPointerEnter={() => setHoveredCorner(corner.key)}
@@ -1345,8 +1442,12 @@ export function PageCanvasCell({
                   touchAction: 'none',
                   transform: 'translate(-50%, -50%)',
                 }}
-                className={`pointer-events-auto absolute flex h-6 w-6 items-center justify-center rounded-full border-2 border-white shadow-md ${
-                  quadValid ? 'bg-sky-500' : 'bg-rose-500'
+                className={`pointer-events-auto absolute z-10 flex h-6 w-6 items-center justify-center rounded-full border-2 shadow-md before:absolute before:-inset-2.5 before:content-[''] ${
+                  quadValid
+                    ? isOutside
+                      ? 'border-amber-200 bg-sky-500 ring-2 ring-amber-400/70'
+                      : 'border-white bg-sky-500'
+                    : 'border-white bg-rose-500'
                 } ${isInspected ? 'ring-2 ring-amber-300 ring-offset-1 ring-offset-slate-900' : ''}`}
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-white" />
@@ -1448,7 +1549,8 @@ export function PageCanvasCell({
             );
           })()}
         </div>
-      )}
+        );
+      })()}
 
       {menu &&
         createPortal(

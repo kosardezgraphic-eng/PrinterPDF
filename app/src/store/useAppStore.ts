@@ -7456,16 +7456,56 @@ export const useAppStore = create<AppState>((set, get) => {
       try {
         const rawPrinters = await ipcBridge.openPrinterPreferences(printerName);
         const printers = rawPrinters.map(sanitizePrinterInfo);
-        set({ printers });
-        get().selectPrinter(printerName);
+        const targetLower = printerName.trim().toLowerCase();
+        const refreshed = printers.find((p) => p.name.trim().toLowerCase() === targetLower);
+        const currentSettings = get().settings;
+        const currentDefaults = currentSettings.printerHardwareDefaults ?? {};
+        const existingKey = findSavedPrinterConfigKey(currentDefaults, refreshed?.name ?? printerName);
+        let nextSettings = currentSettings;
+        if (existingKey && currentDefaults[existingKey]) {
+          const prevCfg = currentDefaults[existingKey];
+          const keptFlags: SavedPrinterHardwareConfig = {
+            ...(prevCfg.autoPortraitDuplex !== undefined ? { autoPortraitDuplex: prevCfg.autoPortraitDuplex } : {}),
+            ...(prevCfg.preferDirectGdi !== undefined ? { preferDirectGdi: prevCfg.preferDirectGdi } : {}),
+            ...(prevCfg.invertDuplexEdge !== undefined ? { invertDuplexEdge: prevCfg.invertDuplexEdge } : {}),
+          };
+          const nextMap = { ...currentDefaults };
+          if (Object.keys(keptFlags).length > 0) {
+            nextMap[existingKey] = keptFlags;
+          } else {
+            delete nextMap[existingKey];
+          }
+          nextSettings = {
+            ...currentSettings,
+            printerHardwareDefaults: nextMap,
+          };
+        }
+        set({
+          printers,
+          ...(nextSettings !== currentSettings ? { settings: nextSettings } : {}),
+        });
+        if (nextSettings !== currentSettings) {
+          void ipcBridge.saveSettings(nextSettings);
+        }
+        get().selectPrinter(refreshed?.name ?? printerName);
+        const isFa = get().settings.language === 'fa';
+        const paperLabel = refreshed?.activeProfile?.paperName || refreshed?.activeProfile?.paperSize || '';
+        const orientLabel =
+          refreshed?.activeProfile?.orientation === 'landscape'
+            ? (isFa ? 'افقی' : 'Landscape')
+            : (isFa ? 'عمودی' : 'Portrait');
         get().addToast({
           type: 'success',
-          title: get().settings.language === 'fa'
-            ? 'تنظیمات درایور به‌روزرسانی شد'
-            : 'Printer driver settings refreshed',
-          message: get().settings.language === 'fa'
-            ? 'اندازه کاغذ و جهت صفحه از تنظیمات ویندوز خوانده شد.'
-            : 'Paper size and orientation were read again from Windows.',
+          title: isFa
+            ? 'تنظیمات درایور فوراً اعمال شد'
+            : 'Printer driver settings applied',
+          message: paperLabel
+            ? (isFa
+                ? `کاغذ ${paperLabel} (${orientLabel}) از تنظیمات خود پرینتر خوانده و اعمال شد.`
+                : `Applied ${paperLabel} (${orientLabel}) straight from the Windows driver.`)
+            : (isFa
+                ? 'اندازه کاغذ و جهت صفحه از تنظیمات ویندوز خوانده و اعمال شد.'
+                : 'Paper size and orientation were read and applied from Windows.'),
         });
       } catch (error) {
         get().addToast({

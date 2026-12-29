@@ -626,10 +626,38 @@ function registerIpcHandlers(): void {
         else resolve();
       });
     });
-    // Native Windows driver preferences take precedence; clear cached override so fresh driver settings load.
-    userProfileOverrides.delete(printerName);
+    // Native Windows driver preferences take precedence; clear cached override (case-insensitive) so fresh driver settings load.
+    const targetLower = printerName.trim().toLowerCase();
+    for (const key of Array.from(userProfileOverrides.keys())) {
+      if (key.trim().toLowerCase() === targetLower) {
+        userProfileOverrides.delete(key);
+      }
+    }
     if (sidecar.isRunning) {
-      await sidecar.reloadProfile(printerName).catch(() => undefined);
+      try {
+        const reloaded = await sidecar.reloadProfile(printerName);
+        if (Array.isArray(reloaded) && reloaded.length > 0) {
+          lastNativeFallbackWorked = false;
+          const resolved = applyCachedProfileOverrides(reloaded);
+          lastKnownPrinters = resolved;
+          return resolved;
+        }
+      } catch {
+        // Fall through to fast single-printer PowerShell refresh below
+      }
+    }
+    if (lastKnownPrinters.length > 0) {
+      const refreshedOne = await queryWindowsPrintersViaPowerShell(printerName).catch(() => []);
+      if (refreshedOne.length > 0) {
+        lastNativeFallbackWorked = true;
+        const fresh = refreshedOne[0];
+        const merged = lastKnownPrinters.some((p) => p.name.trim().toLowerCase() === targetLower)
+          ? lastKnownPrinters.map((p) => (p.name.trim().toLowerCase() === targetLower ? fresh : p))
+          : [...lastKnownPrinters, fresh];
+        const resolved = applyCachedProfileOverrides(merged);
+        lastKnownPrinters = resolved;
+        return resolved;
+      }
     }
     return listRealWindowsPrinters();
   });

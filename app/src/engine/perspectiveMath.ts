@@ -111,10 +111,24 @@ export function clonePerspectiveQuad(quad: PerspectiveQuad): PerspectiveQuad {
   };
 }
 
+export const PERSPECTIVE_OUTSIDE_MARGIN = 0.5;
+
 export function clampPoint01(p: NormalizedPoint): NormalizedPoint {
   return {
     x: Number.isFinite(p.x) ? Math.max(0, Math.min(1, p.x)) : 0,
     y: Number.isFinite(p.y) ? Math.max(0, Math.min(1, p.y)) : 0,
+  };
+}
+
+export function clampPerspectivePoint(
+  p: NormalizedPoint,
+  margin = PERSPECTIVE_OUTSIDE_MARGIN
+): NormalizedPoint {
+  const min = -margin;
+  const max = 1 + margin;
+  return {
+    x: Number.isFinite(p.x) ? Math.max(min, Math.min(max, p.x)) : 0,
+    y: Number.isFinite(p.y) ? Math.max(min, Math.min(max, p.y)) : 0,
   };
 }
 
