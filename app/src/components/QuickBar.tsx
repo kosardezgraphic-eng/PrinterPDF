@@ -578,7 +578,7 @@ export const QuickBar: React.FC = () => {
                 <span>{isFa ? 'Quick Print' : 'Quick Print'}</span>
               </button>
 
-              {/* Printer selector + direct Printer Settings button */}
+              {/* Printer selector + Windows Driver UI button */}
               <div
                 data-printer-selector-group
                 className="relative flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-1.5 dark:border-slate-700 dark:bg-slate-800/90 shrink-0"
@@ -634,22 +634,22 @@ export const QuickBar: React.FC = () => {
                   <span>{isFa ? 'خودکار' : 'Auto'}</span>
                 </button>
 
-                {/* Open the selected printer's own native driver preferences window */}
+                {/* Open the selected printer's Windows Driver UI (same as Settings -> Windows Driver UI (Optional)) */}
                 <button
                   type="button"
                   data-open-printer-settings
-                  disabled={!selectedPrinterName}
-                  aria-label={isFa ? 'تنظیمات درایور پرینتر انتخاب‌شده' : 'Selected printer driver preferences'}
+                  disabled={!currentPrinter}
+                  aria-label={isFa ? 'باز کردن درایور ویندوز' : 'Windows Driver UI (Optional)'}
                   title={
-                    selectedPrinterName
+                    currentPrinter
                       ? isFa
-                        ? `باز کردن تنظیمات خود پرینتر (${selectedPrinterName})`
-                        : `Open driver preferences for ${selectedPrinterName}`
+                        ? `باز کردن درایور ویندوز (${currentPrinter.name})`
+                        : `Windows Driver UI (${currentPrinter.name})`
                       : isFa
-                        ? 'ابتدا یک پرینتر انتخاب کنید'
-                        : 'Select a printer first'
+                        ? 'پرینتری متصل یا انتخاب نشده است'
+                        : 'No live printer selected'
                   }
-                  onClick={() => selectedPrinterName && void openPrinterPreferences(selectedPrinterName)}
+                  onClick={() => currentPrinter && void openPrinterPreferences(currentPrinter.name)}
                   className="flex h-5 items-center justify-center rounded px-1 text-slate-600 hover:bg-slate-200 hover:text-sky-700 disabled:opacity-40 disabled:cursor-not-allowed dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-sky-300 transition cursor-pointer"
                 >
                   <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
