@@ -142,10 +142,10 @@ const HANDLES: {id:OverlayHandle;left:string;top:string;cursor:string}[]=[
  {id:'sw',left:'0%',top:'100%',cursor:'nesw-resize'},{id:'w',left:'0%',top:'50%',cursor:'ew-resize'}];
 type Gesture={pointer:number;x:number;y:number;node:HTMLDivElement;visual:HTMLElement;copy:boolean;handle:OverlayHandle|'move'|'rotate';frame:number|null;dx:number;dy:number;
  startRotation:number;startAngle:number;centerX:number;centerY:number;lock?:boolean};
-function OverlayOccurrence({p,pxPerMm,selected,multiSelected,showIndividualHandles,selectedSiblings,mirrorPrint,enabled,sheetMm}:{p:OverlayPlacement;pxPerMm:number;selected:boolean;multiSelected:boolean;showIndividualHandles:boolean;selectedSiblings:OverlayPlacement[];mirrorPrint:boolean;enabled:boolean;sheetMm:{width:number;height:number}}){
+function OverlayOccurrence({p,pxPerMm,selected,multiSelected,showIndividualHandles,selectedSiblings,mirrorPrint:_mirrorPrint,enabled,sheetMm}:{p:OverlayPlacement;pxPerMm:number;selected:boolean;multiSelected:boolean;showIndividualHandles:boolean;selectedSiblings:OverlayPlacement[];mirrorPrint:boolean;enabled:boolean;sheetMm:{width:number;height:number}}){
  const item=targetOf(p);
- const mirrorSign=mirrorPrint?-1:1;
- const effClientX=(clientX:number,cx:number)=>mirrorPrint?2*cx-clientX:clientX;
+ const mirrorSign=1;
+ const effClientX=(clientX:number,_cx:number)=>clientX;
  const smartGuides=useSmartGuides();
  const smartGuidesRef=useRef(smartGuides);
  smartGuidesRef.current=smartGuides;
@@ -179,13 +179,13 @@ function OverlayOccurrence({p,pxPerMm,selected,multiSelected,showIndividualHandl
    const img=node.querySelector('img')?.getBoundingClientRect()??node.getBoundingClientRect();
    const image=(p as {image:PageOverlayImage}).image;
    let x=(clientX-img.left)/Math.max(1,img.width)*100, y=(clientY-img.top)/Math.max(1,img.height)*100;
-   if(Boolean(image.flipHorizontal)!==mirrorPrint)x=100-x;
+   if(image.flipHorizontal)x=100-x;
    if(image.flipVertical)y=100-y;
    return {x,y};
  };
  const moveRing=(node:HTMLElement,clientX:number,clientY:number)=>{
    const box=node.getBoundingClientRect();
-   const x=mirrorPrint?box.right-clientX:clientX-box.left,y=clientY-box.top;
+   const x=clientX-box.left,y=clientY-box.top;
    ringAt.current={x,y};
    const el=ring.current;if(el){el.style.left=`${x}px`;el.style.top=`${y}px`;}
  };
@@ -522,7 +522,7 @@ function OverlayOccurrence({p,pxPerMm,selected,multiSelected,showIndividualHandl
 
 type GroupDragState={pointer:number;x:number;y:number;dx:number;dy:number;handle:OverlayHandle;frame:number|null;lock:boolean;node:HTMLDivElement;
  startBounds:{xPercent:number;yPercent:number;widthPercent:number;heightPercent:number};startItems:PageOverlay[]};
-function GroupBoundingBox({placements,pxPerMm,sheetMm,mirrorPrint,enabled,lang}:{placements:OverlayPlacement[];pxPerMm:number;sheetMm:{width:number;height:number};mirrorPrint:boolean;enabled:boolean;lang:'fa'|'en'}){
+function GroupBoundingBox({placements,pxPerMm,sheetMm,mirrorPrint:_mirrorPrint,enabled,lang}:{placements:OverlayPlacement[];pxPerMm:number;sheetMm:{width:number;height:number};mirrorPrint:boolean;enabled:boolean;lang:'fa'|'en'}){
  const ref=useRef<HTMLDivElement>(null);
  const drag=useRef<GroupDragState|null>(null);
  const smartGuides=useSmartGuides();
@@ -536,7 +536,7 @@ function GroupBoundingBox({placements,pxPerMm,sheetMm,mirrorPrint,enabled,lang}:
  const groupIds=new Set(items.map(i=>i.groupId).filter((g):g is string=>Boolean(g)));
  const activeGroupId=groupIds.size===1&&items.every(i=>Boolean(i.groupId))?Array.from(groupIds)[0]:'multi';
  const lockedDefault=items.some(i=>Boolean(i.lockAspect)||i.kind==='numbering');
- const mirrorSign=mirrorPrint?-1:1;
+ const mirrorSign=1;
  const limits=overlayLimitsForBox({x:p0.parentX,y:p0.parentY,width:p0.parentWidth,height:p0.parentHeight},p0.clip,sheetMm);
 
  const computeResizedUnion=(g:GroupDragState,commit:boolean)=>{

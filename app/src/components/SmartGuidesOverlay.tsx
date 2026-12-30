@@ -220,7 +220,7 @@ function SmartGuidesLayer({
   sheetHeightMm,
   pxPerMm,
   unit,
-  mirrorPrint = false,
+  mirrorPrint: _mirrorPrint = false,
 }: {
   guides: ActiveSmartGuides;
   sheetWidthMm: number;
@@ -230,13 +230,12 @@ function SmartGuidesLayer({
   mirrorPrint?: boolean;
 }) {
   const matchedKeys = new Set(guides.lines.map(l => `${l.axis}-${l.positionMm.toFixed(2)}`));
-  const labelFlip = mirrorPrint ? { transform: 'scaleX(-1)' } : {};
+  const labelFlip: React.CSSProperties = {};
 
   return (
     <div
       data-smart-guides-overlay
       aria-hidden="true"
-      style={mirrorPrint ? { transform: 'scaleX(-1)' } : undefined}
       className="pointer-events-none absolute inset-0 z-[26] overflow-hidden"
     >
       {/* Subtle reference lines for middle (1/2) & thirds (1/3, 2/3) shown only while dragging */}

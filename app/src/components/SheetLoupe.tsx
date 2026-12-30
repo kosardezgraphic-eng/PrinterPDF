@@ -130,10 +130,7 @@ const SheetLoupeContent = React.memo(function SheetLoupeContent({
         />
       )}
 
-      <div
-        className="pointer-events-none absolute inset-0"
-        style={layout.mirrorPrint ? { transform: 'scaleX(-1)' } : undefined}
-      >
+      <div className="pointer-events-none absolute inset-0">
         {pairedBackSide &&
           pairedBackSide.cells.map((backCell) => {
             if (!backCell.page?.thumbnailDataUrl) return null;

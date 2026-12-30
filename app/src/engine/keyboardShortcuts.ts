@@ -166,8 +166,7 @@ function nudgeActiveImageByPixels(state: AppState, dirX: number, dirY: number, s
   if (!selectedCell?.page) return false;
 
   const basePxPerMm = PREVIEW_PX_PER_MM * (state.zoomPercent / 100);
-  const mirrorSign = state.layout.mirrorPrint ? -1 : 1;
-  const dxPx = dirX * mirrorSign * stepPx;
+  const dxPx = dirX * stepPx;
   const dyPx = dirY * stepPx;
   const isCellScoped =
     state.editScope === 'current' &&

@@ -890,7 +890,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 const dropRatioX = (e.clientX - rect.left) / rect.width;
                 movePictureHint(
                   sheetSide.sideIndex - 1,
-                  (layout.mirrorPrint ? 1 - dropRatioX : dropRatioX) * 100,
+                  dropRatioX * 100,
                   ((e.clientY - rect.top) / rect.height) * 100
                 );
                 // Which sheet is hovered changes when the drag crosses into it, and not before.
@@ -914,7 +914,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 if (!images.length) return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 const dropRatioX = (e.clientX - rect.left) / rect.width;
-                const xMm = (layout.mirrorPrint ? 1 - dropRatioX : dropRatioX) * sheetSide.widthMm;
+                const xMm = dropRatioX * sheetSide.widthMm;
                 const yMm = (e.clientY - rect.top) / rect.height * sheetSide.heightMm;
                 void addImageOverlayFiles(images, sheetSide, { xMm, yMm });
               }}
@@ -1484,11 +1484,7 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
                 });
               })()}
 
-              <div
-                data-mirror-preview={layout.mirrorPrint ? 'true' : 'false'}
-                className="pointer-events-none absolute inset-0"
-                style={layout.mirrorPrint ? { transform: 'scaleX(-1)' } : undefined}
-              >
+              <div className="pointer-events-none absolute inset-0">
               {/* Transparent Mode Back-Side Ghost Overlay (J2) */}
               {pairedBackSide &&
                 pairedBackSide.cells.map((backCell) => {

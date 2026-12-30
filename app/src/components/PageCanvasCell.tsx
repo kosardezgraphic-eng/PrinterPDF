@@ -197,8 +197,6 @@ export function PageCanvasCell({
 }: Props) {
   const effects = useAppStore((state) => state.effects);
   const mirrorPrint = useAppStore((state) => Boolean(state.layout.mirrorPrint));
-  const mirrorSign = mirrorPrint ? -1 : 1;
-  const effPointerX = (clientX: number, cx: number) => (mirrorPrint ? 2 * cx - clientX : clientX);
   const language = useAppStore((state) => state.settings.language);
   const unit = useAppStore((state) => state.settings.unit);
   const cornerMagnifierEnabled = useAppStore((state) => state.cornerMagnifierEnabled);
@@ -308,9 +306,9 @@ export function PageCanvasCell({
           gesture.transform.rotationDeg ?? 0,
           gesture.centerX,
           gesture.centerY,
-          effPointerX(gesture.x, gesture.centerX),
+          gesture.x,
           gesture.y,
-          effPointerX(gesture.x, gesture.centerX) + delta.x,
+          gesture.x + delta.x,
           gesture.y + delta.y,
           delta.shift
         )
@@ -413,9 +411,9 @@ export function PageCanvasCell({
             gesture.cropAngle,
             gesture.centerX,
             gesture.centerY,
-            effPointerX(gesture.x, gesture.centerX),
+            gesture.x,
             gesture.y,
-            effPointerX(gesture.x, gesture.centerX) + delta.x,
+            gesture.x + delta.x,
             gesture.y + delta.y,
             delta.shift
           ) * 10
@@ -511,7 +509,7 @@ export function PageCanvasCell({
     let marqueeStart: { x: number; y: number } | undefined;
     if (handle === 'marquee') {
       const gAngle = normalizeAngle(transform.rotationDeg ?? 0);
-      const localFromCenter = rotateVector(effPointerX(event.clientX, centerX) - centerX, event.clientY - centerY, -gAngle);
+      const localFromCenter = rotateVector(event.clientX - centerX, event.clientY - centerY, -gAngle);
       const boxW = hasRealBounds && Math.abs(gAngle) < 0.01 ? bounds!.width : effectiveBase.width;
       const boxH = hasRealBounds && Math.abs(gAngle) < 0.01 ? bounds!.height : effectiveBase.height;
       marqueeStart = {
@@ -550,7 +548,7 @@ export function PageCanvasCell({
     const centerY = hasRealBounds ? bounds!.top + bounds!.height / 2 : effectiveBase.y + effectiveBase.height / 2;
     const transform: PageTransform = perspFullRect ? IDENTITY_TRANSFORM : (cell.transform ?? IDENTITY_TRANSFORM);
     const gAngle = normalizeAngle(transform.rotationDeg ?? 0);
-    const local = rotateVector(effPointerX(event.clientX, centerX) - centerX, event.clientY - centerY, -gAngle);
+    const local = rotateVector(event.clientX - centerX, event.clientY - centerY, -gAngle);
     const boxW = hasRealBounds && Math.abs(gAngle) < 0.01 ? bounds!.width : effectiveBase.width;
     const boxH = hasRealBounds && Math.abs(gAngle) < 0.01 ? bounds!.height : effectiveBase.height;
     const target = clampPerspectivePoint({
@@ -606,7 +604,7 @@ export function PageCanvasCell({
     if (!start || start.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
-    const dx = mirrorSign * (event.clientX - start.x);
+    const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
     setDelta({ x: dx, y: dy, shift: event.shiftKey });
     setSnappedDisplay(computeSnappedRect(start, dx, dy, false));
@@ -617,7 +615,7 @@ export function PageCanvasCell({
     if (!start || start.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
-    const dx = mirrorSign * (event.clientX - start.x);
+    const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
     interaction.current = null;
     setActive(false);
@@ -632,9 +630,9 @@ export function PageCanvasCell({
         start.transform.rotationDeg ?? 0,
         start.centerX,
         start.centerY,
-        effPointerX(start.x, start.centerX),
+        start.x,
         start.y,
-        effPointerX(event.clientX, start.centerX),
+        event.clientX,
         event.clientY,
         event.shiftKey
       );
@@ -647,9 +645,9 @@ export function PageCanvasCell({
           start.cropAngle,
           start.centerX,
           start.centerY,
-          effPointerX(start.x, start.centerX),
+          start.x,
           start.y,
-          effPointerX(event.clientX, start.centerX),
+          event.clientX,
           event.clientY,
           event.shiftKey
         ) * 10
@@ -916,66 +914,72 @@ export function PageCanvasCell({
             }`}
           >
             <div
+              data-mirror-preview={mirrorPrint ? 'true' : 'false'}
               className="absolute inset-0"
-              style={
-                pageEraseMask
-                  ? {
-                      maskImage: pageEraseMask,
-                      WebkitMaskImage: pageEraseMask,
-                      maskSize: '100% 100%',
-                      WebkitMaskSize: '100% 100%',
-                      maskRepeat: 'no-repeat',
-                      WebkitMaskRepeat: 'no-repeat',
-                      maskPosition: '0 0',
-                      WebkitMaskPosition: '0 0',
-                      maskMode: 'alpha',
-                    }
-                  : undefined
-              }
+              style={mirrorPrint ? { transform: 'scaleX(-1)' } : undefined}
             >
-              <PageContentImage
-                page={displayPage}
-                effects={effects}
-                cellEffects={cell.cellEffects}
-                cropBoxOverride={showFullUncropped ? undefined : cell.cropBoxMm}
-                rotation={effectivePageRotation}
-                width={effectiveDisplay.width}
-                height={effectiveDisplay.height}
-              />
-              {crispEnabled && (
-                <CrispPageCanvas
+              <div
+                className="absolute inset-0"
+                style={
+                  pageEraseMask
+                    ? {
+                        maskImage: pageEraseMask,
+                        WebkitMaskImage: pageEraseMask,
+                        maskSize: '100% 100%',
+                        WebkitMaskSize: '100% 100%',
+                        maskRepeat: 'no-repeat',
+                        WebkitMaskRepeat: 'no-repeat',
+                        maskPosition: '0 0',
+                        WebkitMaskPosition: '0 0',
+                        maskMode: 'alpha',
+                      }
+                    : undefined
+                }
+              >
+                <PageContentImage
                   page={displayPage}
                   effects={effects}
                   cellEffects={cell.cellEffects}
+                  cropBoxOverride={showFullUncropped ? undefined : cell.cropBoxMm}
+                  rotation={effectivePageRotation}
                   width={effectiveDisplay.width}
                   height={effectiveDisplay.height}
-                  frame={crisp.frame}
-                  onStaleFrame={crisp.askAgain}
-                  style={pageImageStyle(
-                    displayPage,
-                    effectivePageRotation,
-                    effectiveDisplay.width,
-                    effectiveDisplay.height,
-                    showFullUncropped ? undefined : cell.cropBoxMm
-                  )}
+                />
+                {crispEnabled && (
+                  <CrispPageCanvas
+                    page={displayPage}
+                    effects={effects}
+                    cellEffects={cell.cellEffects}
+                    width={effectiveDisplay.width}
+                    height={effectiveDisplay.height}
+                    frame={crisp.frame}
+                    onStaleFrame={crisp.askAgain}
+                    style={pageImageStyle(
+                      displayPage,
+                      effectivePageRotation,
+                      effectiveDisplay.width,
+                      effectiveDisplay.height,
+                      showFullUncropped ? undefined : cell.cropBoxMm
+                    )}
+                  />
+                )}
+              </div>
+              {(eraseTool === 'off' || readOnly) && pageErasePaint && (
+                <div
+                  aria-hidden="true"
+                  data-page-paint
+                  className="pointer-events-none absolute inset-0 z-[4]"
+                  style={{
+                    backgroundImage: pageErasePaint,
+                    backgroundSize: '100% 100%',
+                    backgroundRepeat: 'no-repeat',
+                  }}
                 />
               )}
+              {eraseTool !== 'off' && !readOnly && (
+                <PageEraserLayer page={page} width={display.width} height={display.height} pxPerMm={pxPerMm} mirrorPrint={mirrorPrint} />
+              )}
             </div>
-            {(eraseTool === 'off' || readOnly) && pageErasePaint && (
-              <div
-                aria-hidden="true"
-                data-page-paint
-                className="pointer-events-none absolute inset-0 z-[4]"
-                style={{
-                  backgroundImage: pageErasePaint,
-                  backgroundSize: '100% 100%',
-                  backgroundRepeat: 'no-repeat',
-                }}
-              />
-            )}
-            {eraseTool !== 'off' && !readOnly && (
-              <PageEraserLayer page={page} width={display.width} height={display.height} pxPerMm={pxPerMm} />
-            )}
           </div>
         );
 

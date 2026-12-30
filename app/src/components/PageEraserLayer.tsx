@@ -10,7 +10,7 @@ type DragState = { pointerId: number; anchor: Point; shape: EraseShape };
  * Interactive eraser surface for the actual imported page. Marks remain vector geometry on PageItem,
  * so they can be undone and are exported with the page rather than being a transient screen overlay.
  */
-export function PageEraserLayer({ page, width, height, pxPerMm }: { page: PageItem; width: number; height: number; pxPerMm: number }) {
+export function PageEraserLayer({ page, width, height, pxPerMm, mirrorPrint = false }: { page: PageItem; width: number; height: number; pxPerMm: number; mirrorPrint?: boolean }) {
   const tool = useAppStore(s => s.eraseTool);
   const brushMm = useAppStore(s => s.eraseBrushMm);
   const color = useAppStore(s => s.eraseColor);
@@ -63,8 +63,9 @@ export function PageEraserLayer({ page, width, height, pxPerMm }: { page: PageIt
 
   const pointAt = (event: React.PointerEvent<HTMLDivElement>): Point => {
     const rect = event.currentTarget.getBoundingClientRect();
+    const rawX = (event.clientX - rect.left) / Math.max(1, rect.width) * 100;
     return {
-      x: Math.max(0, Math.min(100, (event.clientX - rect.left) / Math.max(1, rect.width) * 100)),
+      x: Math.max(0, Math.min(100, mirrorPrint ? 100 - rawX : rawX)),
       y: Math.max(0, Math.min(100, (event.clientY - rect.top) / Math.max(1, rect.height) * 100)),
     };
   };
@@ -78,7 +79,8 @@ export function PageEraserLayer({ page, width, height, pxPerMm }: { page: PageIt
     const sourceHeight = crisp?.height || image?.naturalHeight || 0;
     if (!sourceWidth || !sourceHeight) return;
     const rect = event.currentTarget.getBoundingClientRect();
-    const x = Math.max(0, Math.min(sourceWidth - 1, Math.floor((event.clientX - rect.left) / rect.width * sourceWidth)));
+    const rawRatioX = (event.clientX - rect.left) / rect.width;
+    const x = Math.max(0, Math.min(sourceWidth - 1, Math.floor((mirrorPrint ? 1 - rawRatioX : rawRatioX) * sourceWidth)));
     const y = Math.max(0, Math.min(sourceHeight - 1, Math.floor((event.clientY - rect.top) / rect.height * sourceHeight)));
     try {
       const canvas = document.createElement('canvas');
@@ -131,7 +133,7 @@ export function PageEraserLayer({ page, width, height, pxPerMm }: { page: PageIt
       style={{ left: region.x + '%', top: region.y + '%', width: region.width + '%', height: region.height + '%' }} />}
     {cursor && tool === 'brush' && <div aria-hidden="true" className="pointer-events-none absolute rounded-full border border-slate-900 bg-white/10 shadow-[0_0_0_1px_white]"
       style={{ width: Math.max(2, brushPixels), height: Math.max(2, brushPixels), left: cursor.x + '%', top: cursor.y + '%', transform: 'translate(-50%,-50%)' }} />}
-    {pending && <div data-erase-pending="true" className="absolute inset-x-2 top-2 rounded bg-slate-950/90 px-2 py-1 text-center text-xs text-white shadow">
+    {pending && <div data-erase-pending="true" style={mirrorPrint ? { transform: 'scaleX(-1)' } : undefined} className="absolute inset-x-2 top-2 rounded bg-slate-950/90 px-2 py-1 text-center text-xs text-white shadow">
       {page && (useAppStore.getState().settings.language === 'fa' ? 'ناحیه انتخاب شد؛ برای اعمال پاک‌کردن Delete را بزنید و برای لغو Escape را.' : 'Region selected — press Delete to erase or Escape to cancel.')}
     </div>}
   </div>;

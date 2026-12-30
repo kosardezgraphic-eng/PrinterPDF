@@ -1249,12 +1249,6 @@ async function exportImposedPdfCore(
     const sheetHeightPt = sheetSide.heightMm * MM_TO_PT;
 
     const outPage = outPdf.addPage([sheetWidthPt, sheetHeightPt]);
-    if (layout.mirrorPrint) {
-      outPage.pushOperators(
-        pushGraphicsState(),
-        concatTransformationMatrix(-1, 0, 0, 1, sheetWidthPt, 0)
-      );
-    }
 
     for (const cell of sortCellsByLayer(sheetSide.cells)) {
       if (!cell.page) continue;
@@ -1313,6 +1307,9 @@ async function exportImposedPdfCore(
       outPage.pushOperators(pushGraphicsState());
       if (enforceClip) outPage.pushOperators(rectangle(clipXPt, clipYPt, clipWPt, clipHPt), clip(), endPath());
       rotateContent();
+      if (layout.mirrorPrint) {
+        outPage.pushOperators(concatTransformationMatrix(-1, 0, 0, 1, 2 * cx, 0));
+      }
       let bakedSrcImageInvert = false;
       const renderSourcePdfViaRaster = async (applyEffectsToPixels: boolean): Promise<boolean> => {
         if (!sourceDoc?.rawBytes) return false;
@@ -2001,10 +1998,6 @@ async function exportImposedPdfCore(
           outPage.pushOperators(popGraphicsState());
         }
       }
-    }
-
-    if (layout.mirrorPrint) {
-      outPage.pushOperators(popGraphicsState());
     }
 
     const pct = Math.min(95, Math.max(5, Math.round(5 + ((sIdx + 1) / totalSides) * 90)));

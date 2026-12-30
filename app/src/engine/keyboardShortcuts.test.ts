@@ -266,12 +266,12 @@ describe('handleStudioShortcutKey', () => {
       transform: { ...IDENTITY_TRANSFORM, x: 0, y: expectedStepY10 },
     });
 
-    // Respects mirrorPrint sign flip on X axis
+    // Sheet coordinates stay unflipped when mirrorPrint only mirrors image content
     state.layout = { ...state.layout, mirrorPrint: true };
     expect(handleStudioShortcutKey(makeKey({ key: 'ArrowRight' }), state as never)).toBe(true);
     expect(state.applyPageGeometry).toHaveBeenLastCalledWith('p1', 'selected', {
       kind: 'transform',
-      transform: { ...IDENTITY_TRANSFORM, x: -expectedStepX, y: 0 },
+      transform: { ...IDENTITY_TRANSFORM, x: expectedStepX, y: 0 },
     });
 
     // Does not nudge when an overlay is selected or not in move mode
