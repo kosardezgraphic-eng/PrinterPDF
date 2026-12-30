@@ -617,17 +617,20 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle(IPC_CHANNELS.PRINTER_OPEN_PREFERENCES, async (_e, printerName: string) => {
+  const openNativeWindowsPrinterPreferences = async (printerName: string): Promise<PrinterInfo[]> => {
     if (process.platform !== 'win32') throw new Error('Windows printer preferences are only available on Windows');
-    if (typeof printerName !== 'string' || !printerName.trim()) throw new Error('A printer must be selected');
+    const cleanName = typeof printerName === 'string' ? printerName.trim() : '';
+    if (!cleanName) throw new Error('A printer must be selected');
     await new Promise<void>((resolve, reject) => {
-      execFile('rundll32.exe', ['printui.dll,PrintUIEntry', '/e', '/n', printerName], { windowsHide: false }, (error) => {
+      execFile('rundll32.exe', ['printui.dll,PrintUIEntry', '/e', '/n', cleanName], { windowsHide: false }, (error) => {
         if (error) reject(new Error(`Could not open Windows printer preferences: ${error.message}`));
         else resolve();
       });
     });
+    // Allow Windows spooler / PrintTicket store a brief moment to flush the dialog changes.
+    await new Promise((res) => setTimeout(res, 150));
     // Native Windows driver preferences take precedence; clear cached override (case-insensitive) so fresh driver settings load.
-    const targetLower = printerName.trim().toLowerCase();
+    const targetLower = cleanName.toLowerCase();
     for (const key of Array.from(userProfileOverrides.keys())) {
       if (key.trim().toLowerCase() === targetLower) {
         userProfileOverrides.delete(key);
@@ -635,7 +638,7 @@ function registerIpcHandlers(): void {
     }
     if (sidecar.isRunning) {
       try {
-        const reloaded = await sidecar.reloadProfile(printerName);
+        const reloaded = await sidecar.reloadProfile(cleanName);
         if (Array.isArray(reloaded) && reloaded.length > 0) {
           lastNativeFallbackWorked = false;
           const resolved = applyCachedProfileOverrides(reloaded);
@@ -647,7 +650,7 @@ function registerIpcHandlers(): void {
       }
     }
     if (lastKnownPrinters.length > 0) {
-      const refreshedOne = await queryWindowsPrintersViaPowerShell(printerName).catch(() => []);
+      const refreshedOne = await queryWindowsPrintersViaPowerShell(cleanName).catch(() => []);
       if (refreshedOne.length > 0) {
         lastNativeFallbackWorked = true;
         const fresh = refreshedOne[0];
@@ -660,6 +663,10 @@ function registerIpcHandlers(): void {
       }
     }
     return listRealWindowsPrinters();
+  };
+
+  ipcMain.handle(IPC_CHANNELS.PRINTER_OPEN_PREFERENCES, async (_e, printerName: string) => {
+    return openNativeWindowsPrinterPreferences(printerName);
   });
 
   ipcMain.handle(
@@ -675,9 +682,7 @@ function registerIpcHandlers(): void {
         sidecar.forceRestart();
         await new Promise((res) => setTimeout(res, 250));
       } else if (autoFixAction === 'open-preferences' && process.platform === 'win32' && printerName) {
-        await new Promise<void>((resolve) => {
-          execFile('rundll32.exe', ['printui.dll,PrintUIEntry', '/e', '/n', printerName], { windowsHide: false }, () => resolve());
-        });
+        await openNativeWindowsPrinterPreferences(printerName).catch(() => {});
       }
 
       if (printerName && isPrintStudioVirtualPrinter(printerName)) {

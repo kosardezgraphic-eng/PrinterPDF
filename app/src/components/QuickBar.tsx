@@ -16,7 +16,6 @@ import {
   CheckCircle2,
   AlertCircle,
   Cpu,
-  SlidersHorizontal,
   Zap,
   Layers,
   FileText,
@@ -31,6 +30,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { PrinterRetryButton } from './PrinterStatus';
+import { WindowsDriverUIButton } from './WindowsDriverUIButton';
 import { FeatureSearchBox } from './FeatureSearchBox';
 import { t } from '../i18n/translations';
 import { getSheetDimensionsMm } from '../engine/layoutEngine';
@@ -82,7 +82,6 @@ export const QuickBar: React.FC = () => {
     savePspProject,
     openPspProjectFile,
     updateSettings,
-    openPrinterPreferences,
     setModalState,
   } = useAppStore();
 
@@ -634,26 +633,12 @@ export const QuickBar: React.FC = () => {
                   <span>{isFa ? 'خودکار' : 'Auto'}</span>
                 </button>
 
-                {/* Open the selected printer's Windows Driver UI (same as Settings -> Windows Driver UI (Optional)) */}
-                <button
-                  type="button"
-                  data-open-printer-settings
-                  disabled={!currentPrinter}
-                  aria-label={isFa ? 'باز کردن درایور ویندوز' : 'Windows Driver UI (Optional)'}
-                  title={
-                    currentPrinter
-                      ? isFa
-                        ? `باز کردن درایور ویندوز (${currentPrinter.name})`
-                        : `Windows Driver UI (${currentPrinter.name})`
-                      : isFa
-                        ? 'پرینتری متصل یا انتخاب نشده است'
-                        : 'No live printer selected'
-                  }
-                  onClick={() => currentPrinter && void openPrinterPreferences(currentPrinter.name)}
-                  className="flex h-5 items-center justify-center rounded px-1 text-slate-600 hover:bg-slate-200 hover:text-sky-700 disabled:opacity-40 disabled:cursor-not-allowed dark:text-slate-300 dark:hover:bg-slate-700 dark:hover:text-sky-300 transition cursor-pointer"
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                </button>
+                {/* Unified Windows Driver UI button */}
+                <WindowsDriverUIButton
+                  printerName={currentPrinter?.name}
+                  variant="icon"
+                  dataOpenPrinterSettings
+                />
               </div>
 
               {/* Quick Print Copies */}

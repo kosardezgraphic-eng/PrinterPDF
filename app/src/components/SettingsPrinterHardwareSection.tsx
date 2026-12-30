@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { PrinterDiagnosticsCard, PrinterRetryButton } from './PrinterStatus';
+import { WindowsDriverUIButton } from './WindowsDriverUIButton';
 import {
   STANDARD_PAPER_SIZES,
   findSavedPrinterConfigKey,
@@ -35,7 +36,6 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
     savePrinterHardwareDefault,
     resetPrinterHardwareDefault,
     setAppDefaultPrinter,
-    openPrinterPreferences,
     printerDiagnostics,
   } = useAppStore();
 
@@ -849,13 +849,7 @@ export const SettingsPrinterHardwareSection: React.FC = () => {
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2 dark:border-slate-800">
                 <div className="flex items-center gap-2">
                   {livePrinter && (
-                    <button
-                      type="button"
-                      onClick={() => void openPrinterPreferences(livePrinter.name)}
-                      className="rounded-lg border border-emerald-400/50 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300 cursor-pointer"
-                    >
-                      {isFa ? 'باز کردن درایور ویندوز (اختیاری)' : 'Windows Driver UI (Optional)'}
-                    </button>
+                    <WindowsDriverUIButton printerName={livePrinter.name} variant="compact" />
                   )}
                 </div>
                 <button

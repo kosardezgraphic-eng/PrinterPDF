@@ -676,6 +676,7 @@ interface AppState {
   /** What the desktop app says about its print sidecar when no call has failed (e.g. it died). */
   printerServiceNote: string | null;
   isRefreshingPrinters: boolean;
+  openingPrinterPrefsName: string | null;
   printerDiagnostics: PrinterDiagnosticsResult | null;
   isDiagnosingPrinter: boolean;
 
@@ -1579,6 +1580,7 @@ export const useAppStore = create<AppState>((set, get) => {
     printerServiceError: null,
     printerServiceNote: null,
     isRefreshingPrinters: false,
+    openingPrinterPrefsName: null,
     printerDiagnostics: null,
     isDiagnosingPrinter: false,
 
@@ -7453,14 +7455,93 @@ export const useAppStore = create<AppState>((set, get) => {
     },
 
     openPrinterPreferences: async (printerName) => {
+      const cleanName = printerName.trim();
+      if (!cleanName || get().openingPrinterPrefsName) return;
+      set({ openingPrinterPrefsName: cleanName });
       try {
-        const rawPrinters = await ipcBridge.openPrinterPreferences(printerName);
-        const printers = rawPrinters.map(sanitizePrinterInfo);
-        const targetLower = printerName.trim().toLowerCase();
-        const refreshed = printers.find((p) => p.name.trim().toLowerCase() === targetLower);
+        const rawPrinters = await ipcBridge.openPrinterPreferences(cleanName);
         const currentSettings = get().settings;
+        const defaultKey = currentSettings.defaultPrinterName?.trim().toLowerCase() ?? '';
+        const printers = rawPrinters.map((raw) => {
+          const clean = sanitizePrinterInfo(raw);
+          const prof = clean.activeProfile;
+          const caps = clean.capabilities;
+          // Ensure every active value reported by Windows Driver UI exists in capabilities so all app dropdowns show & select it.
+          const nextTrays =
+            prof.tray && !caps.supportedTrays.some((t) => t.toLowerCase() === prof.tray.toLowerCase())
+              ? [prof.tray, ...caps.supportedTrays]
+              : caps.supportedTrays;
+          const nextMedia =
+            prof.mediaType && !caps.supportedMediaTypes.some((m) => m.toLowerCase() === prof.mediaType.toLowerCase())
+              ? [prof.mediaType, ...caps.supportedMediaTypes]
+              : caps.supportedMediaTypes;
+          const nextDpi =
+            prof.dpi >= 72 && prof.dpi <= 9600 && !caps.supportedDpi.includes(prof.dpi)
+              ? [...caps.supportedDpi, prof.dpi].sort((a, b) => a - b)
+              : caps.supportedDpi;
+          const nextPapers =
+            prof.paperSize && !caps.supportedPapers.includes(prof.paperSize)
+              ? [prof.paperSize, ...caps.supportedPapers]
+              : caps.supportedPapers;
+          let nextPaperOptions = caps.paperOptions;
+          if (prof.paperWidthMm && prof.paperHeightMm && prof.paperWidthMm > 0 && prof.paperHeightMm > 0) {
+            const pName = prof.paperName || prof.paperSize;
+            const list = caps.paperOptions ? [...caps.paperOptions] : [];
+            const exists = list.some(
+              (o) =>
+                o.name.toLowerCase() === pName.toLowerCase() ||
+                (Math.abs(Math.min(o.widthMm, o.heightMm) - Math.min(prof.paperWidthMm!, prof.paperHeightMm!)) <= 1.5 &&
+                  Math.abs(Math.max(o.widthMm, o.heightMm) - Math.max(prof.paperWidthMm!, prof.paperHeightMm!)) <= 1.5)
+            );
+            if (!exists) {
+              list.unshift({
+                id: prof.paperSize,
+                name: pName,
+                widthMm: Math.min(prof.paperWidthMm, prof.paperHeightMm),
+                heightMm: Math.max(prof.paperWidthMm, prof.paperHeightMm),
+              });
+              nextPaperOptions = list;
+            }
+          }
+          const nextStaples =
+            prof.staple && !(caps.supportedStapleModes ?? []).some((v) => v.toLowerCase() === prof.staple!.toLowerCase())
+              ? [prof.staple, ...(caps.supportedStapleModes ?? [])]
+              : caps.supportedStapleModes;
+          const nextPunches =
+            prof.holePunch && !(caps.supportedHolePunchModes ?? []).some((v) => v.toLowerCase() === prof.holePunch!.toLowerCase())
+              ? [prof.holePunch, ...(caps.supportedHolePunchModes ?? [])]
+              : caps.supportedHolePunchModes;
+          const nextFolds =
+            prof.fold && !(caps.supportedFoldModes ?? []).some((v) => v.toLowerCase() === prof.fold!.toLowerCase())
+              ? [prof.fold, ...(caps.supportedFoldModes ?? [])]
+              : caps.supportedFoldModes;
+          const nextBins =
+            prof.outputBin && !(caps.supportedOutputBins ?? []).some((v) => v.toLowerCase() === prof.outputBin!.toLowerCase())
+              ? [prof.outputBin, ...(caps.supportedOutputBins ?? [])]
+              : caps.supportedOutputBins;
+          const appIsDefault = defaultKey ? clean.name.trim().toLowerCase() === defaultKey : clean.isDefault;
+          return {
+            ...clean,
+            isDefault: appIsDefault,
+            capabilities: {
+              ...caps,
+              supportedPapers: nextPapers,
+              ...(nextPaperOptions ? { paperOptions: nextPaperOptions } : {}),
+              supportedTrays: nextTrays,
+              supportedMediaTypes: nextMedia,
+              supportedDpi: nextDpi,
+              ...(nextStaples ? { supportedStapleModes: nextStaples, supportsStaple: true } : {}),
+              ...(nextPunches ? { supportedHolePunchModes: nextPunches } : {}),
+              ...(nextFolds ? { supportedFoldModes: nextFolds } : {}),
+              ...(nextBins ? { supportedOutputBins: nextBins } : {}),
+              ...(prof.borderless ? { supportsBorderless: true } : {}),
+            },
+          };
+        });
+        const targetLower = cleanName.toLowerCase();
+        const refreshed = printers.find((p) => p.name.trim().toLowerCase() === targetLower);
         const currentDefaults = currentSettings.printerHardwareDefaults ?? {};
-        const existingKey = findSavedPrinterConfigKey(currentDefaults, refreshed?.name ?? printerName);
+        const existingKey = findSavedPrinterConfigKey(currentDefaults, refreshed?.name ?? cleanName);
         let nextSettings = currentSettings;
         if (existingKey && currentDefaults[existingKey]) {
           const prevCfg = currentDefaults[existingKey];
@@ -7487,25 +7568,41 @@ export const useAppStore = create<AppState>((set, get) => {
         if (nextSettings !== currentSettings) {
           void ipcBridge.saveSettings(nextSettings);
         }
-        get().selectPrinter(refreshed?.name ?? printerName);
+        get().selectPrinter(refreshed?.name ?? cleanName);
+        if (get().layout.marginMode === 'printer') {
+          refreshPrinterMargins();
+        }
         const isFa = get().settings.language === 'fa';
-        const paperLabel = refreshed?.activeProfile?.paperName || refreshed?.activeProfile?.paperSize || '';
-        const orientLabel =
-          refreshed?.activeProfile?.orientation === 'landscape'
-            ? (isFa ? 'افقی' : 'Landscape')
-            : (isFa ? 'عمودی' : 'Portrait');
+        const prof = refreshed?.activeProfile;
+        const details: string[] = [];
+        if (prof) {
+          const paperLabel = prof.paperName || prof.paperSize;
+          const orientLabel =
+            prof.orientation === 'landscape'
+              ? (isFa ? 'افقی' : 'Landscape')
+              : (isFa ? 'عمودی' : 'Portrait');
+          if (paperLabel) details.push(`${paperLabel} (${orientLabel})`);
+          if (prof.duplexMode === 'long-edge') details.push(isFa ? 'دورو (لبه بلند)' : 'Duplex Long-Edge');
+          else if (prof.duplexMode === 'short-edge') details.push(isFa ? 'دورو (لبه کوتاه)' : 'Duplex Short-Edge');
+          else details.push(isFa ? 'یک‌رو' : 'Simplex');
+          if (prof.tray) details.push(prof.tray);
+          if (prof.dpi) details.push(`${prof.dpi} DPI`);
+          details.push(
+            prof.colorMode === 'monochrome'
+              ? (isFa ? 'سیاه‌وسفید' : 'Grayscale')
+              : (isFa ? 'رنگی' : 'Color')
+          );
+        }
         get().addToast({
           type: 'success',
           title: isFa
-            ? 'تنظیمات درایور فوراً اعمال شد'
-            : 'Printer driver settings applied',
-          message: paperLabel
-            ? (isFa
-                ? `کاغذ ${paperLabel} (${orientLabel}) از تنظیمات خود پرینتر خوانده و اعمال شد.`
-                : `Applied ${paperLabel} (${orientLabel}) straight from the Windows driver.`)
-            : (isFa
-                ? 'اندازه کاغذ و جهت صفحه از تنظیمات ویندوز خوانده و اعمال شد.'
-                : 'Paper size and orientation were read and applied from Windows.'),
+            ? 'تنظیمات درایور ویندوز در برنامه اعمال شد'
+            : 'Windows Driver UI settings applied',
+          message: details.length
+            ? details.join(' · ')
+            : isFa
+              ? 'تمام تنظیمات از درایور ویندوز خوانده و در برنامه اعمال شد.'
+              : 'All settings were read from Windows Driver UI and applied.',
         });
       } catch (error) {
         get().addToast({
@@ -7513,6 +7610,8 @@ export const useAppStore = create<AppState>((set, get) => {
           title: get().settings.language === 'fa' ? 'بازکردن تنظیمات پرینتر ناموفق بود' : 'Could not open printer preferences',
           message: error instanceof Error ? error.message : String(error),
         });
+      } finally {
+        set({ openingPrinterPrefsName: null });
       }
     },
 
@@ -7542,7 +7641,9 @@ export const useAppStore = create<AppState>((set, get) => {
         if (autoFixAction && result) {
           const currentSettings = get().settings;
           const [refreshedPrinters, refreshedJobs] = await Promise.all([
-            ipcBridge.listPrinters().catch(() => null),
+            autoFixAction === 'open-preferences'
+              ? Promise.resolve(null)
+              : ipcBridge.listPrinters().catch(() => null),
             ipcBridge.listSpoolerJobs(targetName).catch(() => null),
           ]);
           set((s) => ({

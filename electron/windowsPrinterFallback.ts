@@ -456,11 +456,23 @@ export async function queryWindowsPrintersViaPowerShell(targetPrinterName?: stri
     '          $utDup = [string]$ut.Duplexing',
     '          if ($utDup -eq "TwoSidedLongEdge") { $defDuplex = "Vertical" }',
     '          elseif ($utDup -eq "TwoSidedShortEdge") { $defDuplex = "Horizontal" }',
-    '          elseif ($utDup -eq "OneSided" -and (-not $ps.IsValid)) { $defDuplex = "Simplex" }',
+    '          elseif ($utDup -eq "OneSided") { $defDuplex = "Simplex" }',
+    '        }',
+    '        if ($ut.OutputColor) {',
+    '          $utColor = [string]$ut.OutputColor',
+    '          if ($utColor -eq "Monochrome" -or $utColor -eq "Grayscale") { $defColor = $false }',
+    '          elseif ($utColor -eq "Color") { $defColor = $true }',
+    '        }',
+    '        if ($ut.PageResolution -and ($ut.PageResolution.X -gt 0 -or $ut.PageResolution.Y -gt 0)) {',
+    '          $utRx = if ($ut.PageResolution.X) { [int]$ut.PageResolution.X } else { 0 }',
+    '          $utRy = if ($ut.PageResolution.Y) { [int]$ut.PageResolution.Y } else { 0 }',
+    '          $utDpi = [Math]::Max($utRx, $utRy)',
+    '          if ($utDpi -ge 72 -and $utDpi -le 9600) { $defDpi = $utDpi }',
     '        }',
     '        if ($ut.OutputQuality) { $defQuality = [string]$ut.OutputQuality }',
     '        if ($ut.Collation) { $defCollate = ($ut.Collation -eq [System.Printing.Collation]::Collated) }',
     '        if ($ut.PageBorderless -eq [System.Printing.PageBorderless]::Borderless) { $defBorderless = $true }',
+    '        elseif ($ut.PageBorderless -eq [System.Printing.PageBorderless]::None) { $defBorderless = $false }',
     '        $xmlStaple = & $readTicketDn $tXml "Staple"',
     '        if ($xmlStaple) { $defStaple = $xmlStaple } elseif ($ut.Stapling -and $ut.Stapling -ne [System.Printing.Stapling]::None) { $defStaple = [string]$ut.Stapling }',
     '        $xmlPunch = & $readTicketDn $tXml "HolePunch"; if ($xmlPunch) { $defPunch = $xmlPunch }',
@@ -572,24 +584,71 @@ export async function queryWindowsPrintersViaPowerShell(targetPrinterName?: stri
         }
       }
 
+      if (defW > 0 && defH > 0) {
+        const cleanName = defPaperName || (activePaperId !== 'Custom' ? activePaperId : 'Custom');
+        const hasMatch = paperOptions.some(
+          (o) =>
+            o.name.toLowerCase() === cleanName.toLowerCase() ||
+            (Math.abs(Math.min(o.widthMm, o.heightMm) - Math.min(defW, defH)) <= 1.5 &&
+              Math.abs(Math.max(o.widthMm, o.heightMm) - Math.max(defW, defH)) <= 1.5)
+        );
+        if (!hasMatch) {
+          paperOptions.unshift({
+            id: activePaperId,
+            name: cleanName,
+            widthMm: Math.round(Math.min(defW, defH) * 10) / 10,
+            heightMm: Math.round(Math.max(defW, defH) * 10) / 10,
+          });
+          if (!supportedPapers.includes(activePaperId)) {
+            supportedPapers.unshift(activePaperId);
+          }
+        }
+      }
+
       const cleanDefTray = sanitizeDriverText(raw.DefaultTray);
+      const matchedTray = cleanDefTray
+        ? supportedTrays.find((t) => t.toLowerCase() === cleanDefTray.toLowerCase())
+        : undefined;
       const activeTray =
-        cleanDefTray && supportedTrays.includes(cleanDefTray)
-          ? cleanDefTray
-          : supportedTrays.find((t) => /auto|automatically/i.test(t)) ?? supportedTrays[0] ?? 'Auto Select';
+        matchedTray ??
+        (cleanDefTray
+          ? (supportedTrays.unshift(cleanDefTray), cleanDefTray)
+          : supportedTrays.find((t) => /auto|automatically/i.test(t)) ?? supportedTrays[0] ?? 'Auto Select');
 
       const cleanDefMedia = sanitizeDriverText(raw.DefaultMediaType);
+      const matchedMedia = cleanDefMedia
+        ? supportedMediaTypes.find((m) => m.toLowerCase() === cleanDefMedia.toLowerCase())
+        : undefined;
       const activeMedia =
-        cleanDefMedia && supportedMediaTypes.includes(cleanDefMedia)
-          ? cleanDefMedia
-          : supportedMediaTypes[0] ?? 'Plain Paper';
+        matchedMedia ??
+        (cleanDefMedia
+          ? (supportedMediaTypes.unshift(cleanDefMedia), cleanDefMedia)
+          : supportedMediaTypes[0] ?? 'Plain Paper');
 
+      const rawDefDpi = Number(raw.DefaultDpi) || 0;
       const activeDpi =
-        raw.DefaultDpi && raw.DefaultDpi > 0 && supportedDpi.includes(raw.DefaultDpi)
-          ? raw.DefaultDpi
+        rawDefDpi >= 72 && rawDefDpi <= 9600
+          ? (supportedDpi.includes(rawDefDpi) ? rawDefDpi : (supportedDpi.push(rawDefDpi), supportedDpi.sort((a, b) => a - b), rawDefDpi))
           : supportedDpi.includes(600)
             ? 600
             : supportedDpi[0] ?? 300;
+
+      const cleanDefStaple = sanitizeDriverText(raw.DefaultStaple);
+      if (cleanDefStaple && !stapleModes.some((s) => s.toLowerCase() === cleanDefStaple.toLowerCase())) {
+        stapleModes.unshift(cleanDefStaple);
+      }
+      const cleanDefPunch = sanitizeDriverText(raw.DefaultHolePunch);
+      if (cleanDefPunch && !holePunchModes.some((s) => s.toLowerCase() === cleanDefPunch.toLowerCase())) {
+        holePunchModes.unshift(cleanDefPunch);
+      }
+      const cleanDefFold = sanitizeDriverText(raw.DefaultFold);
+      if (cleanDefFold && !foldModes.some((s) => s.toLowerCase() === cleanDefFold.toLowerCase())) {
+        foldModes.unshift(cleanDefFold);
+      }
+      const cleanDefBin = sanitizeDriverText(raw.DefaultOutputBin);
+      if (cleanDefBin && !outputBins.some((s) => s.toLowerCase() === cleanDefBin.toLowerCase())) {
+        outputBins.unshift(cleanDefBin);
+      }
 
       const duplexMode = mapWin32Duplex(raw.DefaultDuplex, supportsDuplex);
       const colorMode: PrinterProfileSettings['colorMode'] = supportsColor

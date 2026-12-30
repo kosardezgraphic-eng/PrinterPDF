@@ -25,6 +25,7 @@ import {
 import { useAppStore } from '../store/useAppStore';
 import { VirtualPrinterCard } from './VirtualPrinterCard';
 import { PrinterRetryButton, PrinterServiceStatus } from './PrinterStatus';
+import { WindowsDriverUIButton } from './WindowsDriverUIButton';
 import {
   estimateBatchJobMetrics,
   resolveBatchJobPageNumbers,
@@ -68,7 +69,6 @@ export const BatchPrintWorkspace: React.FC = () => {
     autoSelectBestPrinter,
     updatePrinterProfile,
     togglePrinterAutoPortraitDuplex,
-    openPrinterPreferences,
     controlSpoolerJob,
     purgePrinterQueue,
   } = useAppStore();
@@ -988,14 +988,7 @@ export const BatchPrintWorkspace: React.FC = () => {
                     </option>
                   ))}
                 </select>
-                <button
-                  type="button"
-                  disabled={!activePrinter}
-                  onClick={() => activePrinter && void openPrinterPreferences(activePrinter.name)}
-                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 dark:border-emerald-500/40 dark:bg-emerald-600/15 dark:text-emerald-300 cursor-pointer whitespace-nowrap"
-                >
-                  {isFa ? 'درایور ویندوز' : 'Driver UI'}
-                </button>
+                <WindowsDriverUIButton printerName={activePrinter?.name} variant="compact" />
               </div>
 
               {activePrinter && caps && prof && (

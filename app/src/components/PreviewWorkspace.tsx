@@ -31,6 +31,7 @@ import { useAppStore, type CanvasTool, type PageEditScope } from '../store/useAp
 import { VirtualPrinterCard } from './VirtualPrinterCard';
 import { PageCanvasCell } from './PageCanvasCell';
 import { PrinterRetryButton, PrinterServiceStatus } from './PrinterStatus';
+import { WindowsDriverUIButton } from './WindowsDriverUIButton';
 import { LayoutGuides, MeasurementTool } from './SheetTools';
 import { SheetLoupe, type LoupeCursorCoords } from './SheetLoupe';
 import { RulerGuideProvider, SheetRuler, GuidePaperRef, UserGuideLines } from './RulerGuides';
@@ -182,7 +183,6 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
     commitLayoutGuides,
     selectPrinter,
     setDefaultPrinter,
-    openPrinterPreferences,
     updatePrinterProfile,
     togglePrinterAutoPortraitDuplex,
     refreshPrinterMargins,
@@ -3132,16 +3132,11 @@ export const PreviewWorkspace: React.FC<PreviewWorkspaceProps> = ({
 
                     <div className="flex items-center gap-2">
                       {renderPrinterStatusBadge(p.status)}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void openPrinterPreferences(p.name);
-                        }}
-                        className="rounded border border-slate-200 bg-slate-100 px-2 py-1 text-[10px] text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer"
-                      >
-                        {lang === 'fa' ? 'تنظیمات درایور' : 'Preferences'}
-                      </button>
+                      <WindowsDriverUIButton
+                        printerName={p.name}
+                        variant="compact"
+                        stopPropagation
+                      />
                       {!p.isDefault && (
                         <button
                           type="button"

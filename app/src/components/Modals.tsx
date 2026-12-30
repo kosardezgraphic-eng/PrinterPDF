@@ -30,6 +30,7 @@ import {
   PrinterRetryButton,
   PrinterServiceStatus,
 } from './PrinterStatus';
+import { WindowsDriverUIButton } from './WindowsDriverUIButton';
 import { SettingsPresetPanel } from './SettingsPresets';
 import { SettingsPrinterHardwareSection } from './SettingsPrinterHardwareSection';
 import { PageSetupModal } from './PageSetupModal';
@@ -94,7 +95,6 @@ export const ModalsAndToasts: React.FC = () => {
     updateLayout,
     updatePrinterProfile,
     setQuickPrintCollate,
-    openPrinterPreferences,
     diagnosePrinter,
     submitPrintJob,
     confirmDuplexPrint,
@@ -490,14 +490,7 @@ export const ModalsAndToasts: React.FC = () => {
                       ))}
                     </select>
                     <PrinterRetryButton />
-                    <button
-                      type="button"
-                      disabled={!selectedPrinter}
-                      onClick={() => selectedPrinter && void openPrinterPreferences(selectedPrinter.name)}
-                      className="rounded-xl border border-emerald-500/40 bg-emerald-50 px-2.5 py-2 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 dark:bg-emerald-600/15 dark:text-emerald-300 dark:hover:bg-emerald-600/25 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {isFa ? 'تنظیمات درایور ویندوز' : 'Driver Preferences'}
-                    </button>
+                    <WindowsDriverUIButton printerName={selectedPrinter?.name} variant="button" />
                     <button
                       type="button"
                       data-print-open-settings

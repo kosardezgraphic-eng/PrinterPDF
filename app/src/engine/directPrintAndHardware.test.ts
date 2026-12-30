@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { PDFDocument } from 'pdf-lib';
@@ -470,8 +472,9 @@ describe('direct print & printer hardware integration', () => {
     expect(useAppStore.getState().printers[0].activeProfile.tray).toBe('Bypass Tray');
     expect(container.querySelector('[data-testid="status-tray"]')?.textContent).toContain('Bypass Tray');
 
-    // Print Modal exposes full hardware settings including Driver Paper Size and Media Type
-    expect(container.textContent).toContain('تنظیمات درایور ویندوز');
+    // Print Modal exposes full hardware settings including unified Windows Driver UI button, Driver Paper Size, and Media Type
+    expect(container.querySelector('[data-windows-driver-ui]')).toBeTruthy();
+    expect(container.textContent).toContain('درایور ویندوز');
     expect(container.textContent).toContain('سایز کاغذ درایور');
     expect(container.textContent).toContain('جنس کاغذ (Media)');
 
@@ -1689,6 +1692,12 @@ describe('direct print & printer hardware integration', () => {
     });
     const freshA4Printer = makePrinter({
       name: 'SHARP MX-3140N PCL6',
+      capabilities: {
+        ...makePrinter().capabilities,
+        supportedTrays: ['Auto Select', 'Tray 1'],
+        supportedMediaTypes: ['Plain Paper'],
+        supportedDpi: [300, 600],
+      },
       activeProfile: {
         ...makePrinter().activeProfile,
         printerName: 'SHARP MX-3140N PCL6',
@@ -1698,6 +1707,17 @@ describe('direct print & printer hardware integration', () => {
         paperHeightMm: 297,
         orientation: 'portrait',
         duplexMode: 'long-edge',
+        tray: 'Bypass Tray OEM',
+        mediaType: 'Heavyweight 250g',
+        dpi: 1200,
+        colorMode: 'monochrome',
+        quality: 'high',
+        collate: false,
+        staple: 'TopLeft',
+        outputBin: 'Finisher Tray',
+        holePunch: 'TwoHole',
+        fold: 'HalfFold',
+        borderless: true,
       },
     });
 
@@ -1735,11 +1755,34 @@ describe('direct print & printer hardware integration', () => {
     await useAppStore.getState().openPrinterPreferences(stalePrinter.name);
 
     const state = useAppStore.getState();
+    const updatedPrinter = state.printers[0];
     expect(state.layout.paperSize).toBe('A4');
     expect(state.layout.orientation).toBe('portrait');
     expect(state.layout.duplexMode).toBe('long-edge');
-    expect(state.printers[0].activeProfile.paperSize).toBe('A4');
-    expect(state.printers[0].activeProfile.orientation).toBe('portrait');
+    expect(state.quickPrintCollate).toBe(false);
+    expect(state.openingPrinterPrefsName).toBeNull();
+    expect(updatedPrinter.activeProfile.paperSize).toBe('A4');
+    expect(updatedPrinter.activeProfile.orientation).toBe('portrait');
+    expect(updatedPrinter.activeProfile.tray).toBe('Bypass Tray OEM');
+    expect(updatedPrinter.activeProfile.mediaType).toBe('Heavyweight 250g');
+    expect(updatedPrinter.activeProfile.dpi).toBe(1200);
+    expect(updatedPrinter.activeProfile.colorMode).toBe('monochrome');
+    expect(updatedPrinter.activeProfile.quality).toBe('high');
+    expect(updatedPrinter.activeProfile.collate).toBe(false);
+    expect(updatedPrinter.activeProfile.staple).toBe('TopLeft');
+    expect(updatedPrinter.activeProfile.outputBin).toBe('Finisher Tray');
+    expect(updatedPrinter.activeProfile.holePunch).toBe('TwoHole');
+    expect(updatedPrinter.activeProfile.fold).toBe('HalfFold');
+    expect(updatedPrinter.activeProfile.borderless).toBe(true);
+    // Unlisted values returned by Windows Driver UI must be injected into capabilities so dropdowns show them.
+    expect(updatedPrinter.capabilities.supportedTrays).toContain('Bypass Tray OEM');
+    expect(updatedPrinter.capabilities.supportedMediaTypes).toContain('Heavyweight 250g');
+    expect(updatedPrinter.capabilities.supportedDpi).toContain(1200);
+    expect(updatedPrinter.capabilities.supportedStapleModes).toContain('TopLeft');
+    expect(updatedPrinter.capabilities.supportedOutputBins).toContain('Finisher Tray');
+    expect(updatedPrinter.capabilities.supportedHolePunchModes).toContain('TwoHole');
+    expect(updatedPrinter.capabilities.supportedFoldModes).toContain('HalfFold');
+    expect(updatedPrinter.capabilities.supportsBorderless).toBe(true);
     expect(state.settings.printerHardwareDefaults?.[stalePrinter.name]).toEqual({
       preferDirectGdi: true,
       invertDuplexEdge: true,
@@ -1753,6 +1796,17 @@ describe('direct print & printer hardware integration', () => {
 
     spy.mockRestore();
     saveSpy.mockRestore();
+  });
+
+  it('captures OneSided duplex, OutputColor, PageResolution, and borderless reset in PowerShell fallback reader', () => {
+    const src = readFileSync(
+      resolve(process.cwd(), 'electron/windowsPrinterFallback.ts'),
+      'utf8'
+    );
+    expect(src).toContain('elseif ($utDup -eq "OneSided") { $defDuplex = "Simplex" }');
+    expect(src).toContain('$ut.OutputColor');
+    expect(src).toContain('$ut.PageResolution');
+    expect(src).toContain('elseif ($ut.PageBorderless -eq [System.Printing.PageBorderless]::None) { $defBorderless = $false }');
   });
 });
 

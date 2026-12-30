@@ -43,6 +43,7 @@ import { AutoPackPanel } from './AutoPackPanel';
 import { SegmentedControl } from './SegmentedControl';
 import { CrossMarginWidget } from './CrossMarginWidget';
 import { SettingsPresetMenu } from './SettingsPresets';
+import { WindowsDriverUIButton } from './WindowsDriverUIButton';
 import { MarginPresetsMenu } from './MarginPresetsMenu';
 import { ShapePicker } from './ShapeControlPanel';
 import { GlobalScopeBar } from './GlobalScopeBar';
@@ -141,7 +142,6 @@ export const Ribbon: React.FC<RibbonProps> = ({
     insertBlankPageAfter,
     reversePageOrder,
     setModalState,
-    openPrinterPreferences,
     updatePrinterProfile,
     addCurrentWorkspaceToBatch,
     runBatchQueue,
@@ -1594,14 +1594,7 @@ export const Ribbon: React.FC<RibbonProps> = ({
                 <Printer className="h-4 w-4" />
                 <span>{lang === 'fa' ? 'تنظیمات پرینترها (سخت‌افزار و دورو)' : 'Printer Settings'}</span>
               </button>
-              <button
-                type="button"
-                disabled={!selectedPrinterName}
-                onClick={() => void openPrinterPreferences(selectedPrinterName)}
-                className="flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 font-semibold text-emerald-700 hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-emerald-500/40 dark:bg-emerald-600/15 dark:text-emerald-300 dark:hover:bg-emerald-600/25 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                {lang === 'fa' ? 'تنظیمات درایور ویندوز و همگام‌سازی شیت' : 'Windows Driver Preferences'}
-              </button>
+              <WindowsDriverUIButton printerName={selectedPrinterName} variant="toolbar" />
               {selectedPrinter && (
                 <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-[11px] text-slate-700 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300 tabular-nums">
                   <span className="font-bold text-sky-700 dark:text-sky-300">{selectedPrinter.activeProfile.paperName || selectedPrinter.activeProfile.paperSize}</span>
